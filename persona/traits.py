@@ -111,6 +111,8 @@ def signature(trait):
 	for k in ("images_plus", "images_minus", "poles_plus", "poles_minus"):
 		if trait.get(k):
 			data[k] = trait[k]
+	if trait.get("image_prompt") is not None:
+		data["image_prompt"] = trait["image_prompt"]
 	blob = json.dumps(data, ensure_ascii=False, sort_keys=True)
 	return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
 

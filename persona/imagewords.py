@@ -13,6 +13,7 @@ PROMPT = "Look at this image. What feeling, mood and qualities does it convey?"
 WHERE = ("after", "image", "both")
 STOP = set(re.findall(r"[a-z]+", PROMPT.lower())) | {"image", "images", "picture", "pictures", "feelings", "emotion", "emotions", "emotional", "evoke", "evokes", "conveys", "conveyed", "describe", "described", "vibe", "vibes", "atmosphere", "based", "overall", "sense", "quality", "assistant", "user", "the", "and", "its", "with", "kind", "closely", "characteristics", "traits", "attributes", "depict", "depicts", "depicting", "depiction", "depicted", "imagery", "visuals", "visual", "conveying", "sensations"}
 POLE_WEIGHT = 3.0
+MAX_TOKENS = 1024
 CHUNK = 64
 POOL = 400
 TOP = 16
@@ -35,6 +36,19 @@ def pole_paths(trait, pole):
 
 def has_images(trait):
 	return bool(trait.get("images_plus") or trait.get("images_minus"))
+
+
+def prompt_of(trait):
+	p = (trait or {}).get("image_prompt")
+	return PROMPT if p is None else str(p).strip()
+
+
+def read_tag(prompt, cap):
+	return f"{cap}|{prompt}"
+
+
+def stop_words(prompt):
+	return STOP | set(re.findall(r"[a-z]+", (prompt or "").lower()))
 
 
 def store_images(tid, pole, sources):
@@ -81,7 +95,7 @@ def save_reads(path, entries):
 		layers = sorted(e["agg"]["sums"])
 		arrays[f"s{i}"] = np.stack([e["agg"]["sums"][l] for l in layers]).astype(np.float32)
 		arrays[f"n{i}"] = np.array([e["agg"]["norms"][l] for l in layers], dtype=np.float64)
-		meta.append({"pole": e["pole"], "name": e["name"], "size": e["size"], "mtime": e["mtime"], "rows": e["agg"]["n"], "layers": layers})
+		meta.append({"pole": e["pole"], "name": e["name"], "size": e["size"], "mtime": e["mtime"], "rows": e["agg"]["n"], "layers": layers, "tag": e.get("tag", "")})
 	arrays["meta"] = np.array(json.dumps(meta))
 	tmp = path + ".tmp"
 	with open(tmp, "wb") as f:
@@ -105,7 +119,7 @@ def load_reads(path):
 	return out
 
 
-def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weights=None):
+def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weights=None, prompt=PROMPT):
 	layers = extract_layers(band, engine.n_layer)
 	sums = {p: {l: np.zeros(engine.n_embd, dtype=np.float64) for l in layers} for p in ("plus", "minus")}
 	norms = {l: 0.0 for l in layers}
@@ -114,6 +128,7 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 	done, span = 0, []
 
 	def add(pole, agg, w=1.0):
+		w = w / max(1, agg["n"])
 		for l in layers:
 			sums[pole][l] += w * agg["sums"][l]
 			norms[l] += w * agg["norms"][l]
@@ -131,7 +146,7 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 	empty = [p for p in ("plus", "minus") if not counts[p]]
 	if empty:
 		check(stop)
-		toks = engine.chat_tokens([{"role": "user", "content": PROMPT}])
+		toks = engine.chat_tokens([{"role": "user", "content": prompt}])
 		engine.reset()
 		engine.set_capture(layers)
 		try:
@@ -140,7 +155,7 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 		finally:
 			engine.set_capture(None)
 			engine.reset()
-		n = int(round(sum(span) / max(1, len(span)))) or len(toks)
+		n = min(len(toks), int(round(sum(span) / max(1, len(span)))) or len(toks))
 		add(empty[0], aggregate(caps, list(range(max(0, len(toks) - n), len(toks))), layers))
 	if on_progress:
 		on_progress(1.0)
@@ -188,7 +203,7 @@ def top_tokens(p, strings, mask, k=12):
 	return [strings[i].strip() for i in idx]
 
 
-def contrast(p_plus, p_minus, strings, mask, top=TOP):
+def contrast(p_plus, p_minus, strings, mask, top=TOP, stop=STOP):
 	out = {}
 	for pole, a, b in (("plus", p_plus, p_minus), ("minus", p_minus, p_plus)):
 		cand = a.masked_fill(~mask, 0).topk(POOL).indices
@@ -199,7 +214,7 @@ def contrast(p_plus, p_minus, strings, mask, top=TOP):
 		words, seen = [], set()
 		for i in order:
 			w = strings[i].strip().lower()
-			if w in seen or w in STOP:
+			if w in seen or w in stop:
 				continue
 			seen.add(w)
 			words.append(w)

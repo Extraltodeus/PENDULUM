@@ -2653,8 +2653,6 @@ class ChatPanel(QWidget):
 			self.history_requested.emit()
 
 	def _retry(self):
-		if not any(m[0] == "user" for m in self.msgs):
-			return
 		self.retry.emit()
 
 	def take_back(self):
@@ -3442,8 +3440,9 @@ def _human(n):
 class LensPicker(EvaDialog):
 	train = Signal()
 
-	def __init__(self, model, rows, current, parent=None):
+	def __init__(self, model, rows, current, parent=None, start_dir=""):
 		super().__init__(parent)
+		self.start_dir = start_dir if start_dir and os.path.isdir(start_dir) else ""
 		self.setWindowTitle("Lens")
 		self.setStyleSheet(theme.STYLE)
 		self.resize(820, 560)
@@ -3513,9 +3512,12 @@ class LensPicker(EvaDialog):
 					self.tree.setCurrentItem(it)
 		row = QHBoxLayout()
 		b_file = button("BROWSE .pt…", "use a lens file from disk")
+		b_dir = button("ADD A FOLDER…", "remember a folder of lenses: every .pt under it joins this list, now and at each start\n(⚙ settings → LENSES lists the folders)")
 		b_train = button("TRAIN A LENS…", "fit a Jacobian lens for this model (hours, GPU)")
 		row.addWidget(b_file)
+		row.addWidget(b_dir)
 		row.addWidget(b_train)
+		b_dir.clicked.connect(self._folder)
 		row.addStretch(1)
 		b_cancel = button("CANCEL")
 		b_logit = button("LOGIT LENS", "no Jacobian lens: read the residual with the unembedding only")
@@ -3544,9 +3546,14 @@ class LensPicker(EvaDialog):
 			self._done(("entry", e))
 
 	def _browse(self):
-		path, _f = QFileDialog.getOpenFileName(self, "Jacobian lens file", "", "PyTorch lens (*.pt)")
+		path, _f = QFileDialog.getOpenFileName(self, "Jacobian lens file", self.start_dir, "PyTorch lens (*.pt)")
 		if path:
 			self._done(("file", path))
+
+	def _folder(self):
+		d = QFileDialog.getExistingDirectory(self, "Folder with Jacobian lenses (.pt)", self.start_dir)
+		if d:
+			self._done(("folder", d.replace("\\", "/")))
 
 	def _filter(self, text):
 		t = text.lower().strip()
@@ -3980,6 +3987,9 @@ class SettingsDialog(EvaDialog):
 		refresh = button("REFRESH", "re-read the lens list from the Hub now")
 		refresh.clicked.connect(self.refresh_lenses.emit)
 		row("lens_repos", "Hub lens repositories", QLineEdit(", ".join(settings.get("lens_repos") or ["neuronpedia/jacobian-lens"])), "comma separated Hugging Face repos holding *_jacobian_lens*.pt files", refresh)
+		ldirs = QPlainTextEdit("\n".join(settings.get("lens_dirs") or []))
+		ldirs.setFixedHeight(44)
+		row("lens_dirs", "lens folders (one per line)", ldirs, "every .pt lens under these folders shows up in the lens list and is matched to the models by name\nthe lens window can add one too (ADD A FOLDER…)")
 		pm = guard_wheel(QComboBox())
 		for k, label in (("read_write", "READ + WRITE"), ("read", "READ"), ("write", "WRITE")):
 			pm.addItem(label, k)
@@ -4292,6 +4302,7 @@ class SettingsDialog(EvaDialog):
 			"profile_mode": w["profile_mode"].currentData() or "read_write",
 			"load": {k: (int(w["load_" + k].currentData() or 0) if k == "main_gpu" else w["load_" + k].currentData()) for k in ("split_mode", "main_gpu", "flash_attn", "kv_type")},
 			"lens_repos": [r.strip() for r in w["lens_repos"].text().split(",") if r.strip()],
+			"lens_dirs": [d.strip().replace("\\", "/") for d in w["lens_dirs"].toPlainText().splitlines() if d.strip()],
 			"coherence": {**(self.settings.get("coherence") or {}), "calibrate": self.c_cal.isChecked(), "guard": self.c_guard.isChecked(), "tolerance": int(w["tolerance"].value()), "absurdity": int(w["absurdity"].value()), "judge": w["judge"].currentData() or "", "guard_mode": w["guard_mode"].currentData() or "uniform", "individual": int(w["individual"].value()), "guard_optimized": self.c_gopt.isChecked(), "judge_temperature": round(w["judge_temperature"].value(), 3), "judge_prompt": w["judge_prompt"].toPlainText().strip(), "test_prompts": [l.strip() for l in w["test_prompts"].toPlainText().splitlines() if l.strip()], "test_system": w["test_system"].text().strip(), "test_tokens": int(w["test_tokens"].value()), "test_samples": int(w["test_samples"].value())},
 			"sampling": {"temperature": round(w["temperature"].value(), 3), "top_p": round(w["top_p"].value(), 3), "top_k": int(w["top_k"].value()), "repeat_penalty": round(w["repeat_penalty"].value(), 3), "max_tokens": int(w["max_tokens"].value())},
 		}
@@ -4519,6 +4530,14 @@ class TraitDialog(EvaDialog):
 		self.img_name.setPlaceholderText("e.g. Dread")
 		hscroll(self.img_name)
 		v.addWidget(self.img_name)
+		tip = "the text sent with each image while the model looks at it: the lever is read on what follows the image\nempty: the image alone, nothing asked (the lever then leans on what the image shows rather than on a mood)"
+		v.addWidget(self._caption("QUESTION ASKED WITH EACH IMAGE (can be empty)", tip))
+		self.img_prompt = QLineEdit(self._trait.get("image_prompt", vision.get("prompt", "")))
+		self.img_prompt.setFont(theme.mono(9))
+		self.img_prompt.setPlaceholderText("nothing: the image alone")
+		self.img_prompt.setToolTip(tip)
+		hscroll(self.img_prompt)
+		v.addWidget(self.img_prompt)
 		self.img_lists = {}
 		for pole, cap in (("plus", "PLUS IMAGES"), ("minus", "MINUS IMAGES")):
 			row = QHBoxLayout()
@@ -4565,6 +4584,7 @@ class TraitDialog(EvaDialog):
 			for pole in ("plus", "minus"):
 				v[f"images_{pole}"] = self.img_lists[pole].paths()
 				v[f"poles_{pole}"] = self.img_lists[pole].poles()
+			v["image_prompt"] = self.img_prompt.text().strip()
 			return v
 		v = {k: e.text().strip() for k, e in self.fields.items()}
 		for k in ("seeds_plus", "seeds_minus"):

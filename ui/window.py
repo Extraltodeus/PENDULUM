@@ -905,10 +905,15 @@ class MainWindow(Frameless, QMainWindow):
 		sd = getattr(self, "shutdown", None)
 		if sd is not None:
 			sd.note_work()
-		if it.get("on_start") is not None:
-			it["on_start"](it)
-		run = (lambda s, r=it["run"]: s.deferred(r)) if it["instant"] else it["run"]
-		it["job"] = self.worker.submit(it["kind"], run, it["label"], soft=it["kind"] in ("levers", "measure", "align", "read_scale"))
+		try:
+			if it.get("on_start") is not None:
+				it["on_start"](it)
+			run = (lambda s, r=it["run"]: s.deferred(r)) if it["instant"] else it["run"]
+			it["job"] = self.worker.submit(it["kind"], run, it["label"], soft=it["kind"] in ("levers", "measure", "align", "read_scale"))
+		except Exception as exc:
+			p.finish(it, "failed", str(exc))
+			self.log.add(f"{it['label']}: could not start ({exc})", "error")
+			QTimer.singleShot(0, self.plan_changed)
 
 	def held_back(self, it):
 		wait = float(it.get("hold_until") or 0.0) - time.monotonic()
@@ -996,6 +1001,7 @@ class MainWindow(Frameless, QMainWindow):
 				plan.finish(it, "stopped")
 				self.hold_again(it)
 		else:
+			self.requeue.pop(it["id"], None)
 			plan.finish(it, "done")
 		self.update_skip()
 		QTimer.singleShot(0, self.plan_changed)
@@ -1273,11 +1279,18 @@ class MainWindow(Frameless, QMainWindow):
 		if not m:
 			return
 		cur = self.drawer.lens.entry if self.drawer.lens.mode == "entry" else None
-		dlg = LensPicker(m, rank(self.lens_index, m), cur, self)
+		dlg = LensPicker(m, rank(self.lens_index, m), cur, self, self.ui.get("lens_dir") or "")
 		dlg.train.connect(lambda: QTimer.singleShot(0, self.open_trainer))
 		if not dlg.exec() or not dlg.choice:
 			return
 		kind, val = dlg.choice
+		if kind == "folder":
+			self.ui["lens_dir"] = val
+			self.save_ui()
+			self.add_lens_folder(val)
+			return
+		if kind == "file":
+			self.ui["lens_dir"] = os.path.dirname(val).replace("\\", "/")
 		choices = self.ui.setdefault("lens_choice", {})
 		if kind == "auto":
 			choices.pop(m["path"], None)
@@ -1416,6 +1429,18 @@ class MainWindow(Frameless, QMainWindow):
 
 		self.worker.light("catalog", job)
 
+	def add_lens_folder(self, d):
+		def job(s, d=d):
+			dirs = list(s.settings.get("lens_dirs") or [])
+			if d not in dirs:
+				s.settings = dict(s.settings, lens_dirs=dirs + [d])
+				config.save_settings(s.settings)
+			return s.catalog()
+
+		self.reopen_lens = True
+		self.log.add(f"lens folder remembered: {d} · reading its lenses…")
+		self.worker.light("catalog_refresh", job)
+
 	def calibrate_all(self, only=None):
 		gen = config.load_settings()["coherence"]["calibrate"]
 		todo = [t["id"] for t in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if t["id"] not in self.inactive and (only is None or t["id"] in only) and (t["id"] not in self.levers or (gen and self.levers[t["id"]].get("gen_mult") is None))]
@@ -1545,6 +1570,7 @@ class MainWindow(Frameless, QMainWindow):
 		it = self.todo_plan.mergeable("align") if at is None else None
 		if it is not None:
 			it.update(label=label, run=run, params={"targets": dict(self.targets)})
+			it.pop("held", None)
 			if go and not (self.todo_plan.auto or self.todo_plan.going):
 				self.todo_plan.until = it["id"]
 			self.plan_changed()
@@ -1638,6 +1664,7 @@ class MainWindow(Frameless, QMainWindow):
 		it = self.todo_plan.mergeable("levers") if at is None else None
 		if it is not None:
 			it.update(label=label, run=run, params={"strengths": snap})
+			it.pop("held", None)
 		else:
 			it = self.todo_plan.add("levers", label, run, {"strengths": snap}, model=self.model_path(), at=at)
 		delay = 0.0 if go else self.apply_delay()
@@ -1794,7 +1821,8 @@ class MainWindow(Frameless, QMainWindow):
 		loaded = bool(self.snap.get("loaded"))
 		mm = pick_mmproj(self.model_path(), config.load_settings().get("mmproj")) if loaded else ""
 		why = "" if mm else ("load a model first: its mmproj*.gguf (next to it) lets it see images" if not loaded else "this model has no mmproj*.gguf next to it: it cannot see images")
-		dlg = TraitDialog(self, t, mode, {"mmproj": os.path.basename(mm) if mm else "", "why": why})
+		from persona.imagewords import PROMPT
+		dlg = TraitDialog(self, t, mode, {"mmproj": os.path.basename(mm) if mm else "", "why": why, "prompt": PROMPT})
 		self.trait_dlg = dlg
 		try:
 			return dlg if dlg.exec() else None
@@ -1805,7 +1833,7 @@ class MainWindow(Frameless, QMainWindow):
 		dlg = self.trait_dialog()
 		if dlg:
 			v = dlg.data()
-			self.plan_add("add_trait", f"build the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus")))
+			self.plan_add("add_trait", f"build the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt")))
 
 	def trait_row(self, tid):
 		return next((t for t in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if t["id"] == tid), None)
@@ -1929,6 +1957,7 @@ class MainWindow(Frameless, QMainWindow):
 		it = self.todo_plan.mergeable("system") if at is None else None
 		if it is not None:
 			it.update(label=label, run=run, params={"text": text})
+			it.pop("held", None)
 			if go and not (self.todo_plan.auto or self.todo_plan.going):
 				self.todo_plan.until = it["id"]
 			self.plan_changed()
@@ -1953,7 +1982,9 @@ class MainWindow(Frameless, QMainWindow):
 			self.chat.add_note("waits in TO DO after what is planned before it (APPLY runs it): " + label)
 
 	def retry_chat(self, now=None):
-		if not self.snap.get("loaded"):
+		planned = any(i["kind"] == "chat" and i["params"].get("text") and i["state"] in ("pending", "running") for i in self.todo_plan.items)
+		if not planned and not (self.snap.get("loaded") and any(m[0] == "user" for m in self.chat.msgs)):
+			self.chat.add_note("nothing to retry yet: send a message first")
 			return
 		now = self.nothing_waits() if now is None else now
 		live = self.live.isChecked()
@@ -2005,7 +2036,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def lmstudio_note(self, res):
 		if res.get("lmstudio"):
-			self.log.add("LM Studio override written to lmstudio_override.txt in the export folder: copy its ```json block, then use the llama.cpp override import button when loading the model in LM Studio", "ok")
+			self.log.add("LM Studio override written to lmstudio_override.txt in the export folder: copy its ```json block, then use the llama.cpp override import button when loading the model in LM Studio · folder or files moved or renamed later: run lmstudio_refresh.bat in that folder, it rewrites the paths", "ok")
 
 	def open_exports(self):
 		try:
@@ -2035,6 +2066,9 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if name in ("catalog", "catalog_refresh") and isinstance(res, dict):
 			self.use_catalog(res, name == "catalog")
+			if getattr(self, "reopen_lens", False):
+				self.reopen_lens = False
+				QTimer.singleShot(0, self.open_lens_picker)
 		elif name == "defs" and isinstance(res, dict):
 			if not res.get("loaded") and not self.snap.get("loaded"):
 				self.use_unloaded(res)
@@ -2198,7 +2232,8 @@ class MainWindow(Frameless, QMainWindow):
 		cur_all = {t["id"]: t["value"] for t in cur["traits"]} if cur else {}
 		act = np.asarray(main["delta"], dtype=np.float32) if main and main.get("delta") else None
 		scale = float((self.snap.get("guard") or {}).get("scale", 1.0)) if any(self.applied.values()) else 1.0
-		concepts = (main or {}).get("concepts", [])
+		slot = {t["id"]: k for k, t in enumerate(traits)}
+		concepts = [dict(c, trait=slot.get(c["tid"], -1)) if "tid" in c else c for c in (main or {}).get("concepts", [])]
 		n_concepts = int(self.prefs.get("concept_count", 120))
 		cards = []
 		for k, t in enumerate(traits):

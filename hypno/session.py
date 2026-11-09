@@ -189,7 +189,7 @@ class Session:
 		return {"models": models, "lenses": self.lens_index, "llama_dir": self.engine.lib.dir, "margin": int(self.settings.get("vram_reserve_mb", 900))}
 
 	def update_settings(self, values, light=False):
-		before = (self.model_dirs(), list(self.settings.get("lens_repos") or []), self.coh_settings())
+		before = (self.model_dirs(), [list(self.settings.get(k) or []) for k in ("lens_repos", "lens_dirs")], self.coh_settings())
 		self.settings = {**self.settings, **values}
 		self.sampling = dict(self.settings["sampling"])
 		config.save_settings(self.settings)
@@ -201,7 +201,7 @@ class Session:
 		self.log("settings saved")
 		loaded = self.engine is not None and self.engine.loaded
 		stale = self.judge_engine is not None and self.judge_engine.loaded and (self.judge_engine.info or {}).get("path") != self.coh_settings()["judge"]
-		res = {"rescan": before[0] != self.model_dirs(), "relens": before[1] != list(self.settings.get("lens_repos") or []), "coherence": before[2] != self.coh_settings(), "stale": bool(not loaded and stale)}
+		res = {"rescan": before[0] != self.model_dirs(), "relens": before[1] != [list(self.settings.get(k) or []) for k in ("lens_repos", "lens_dirs")], "coherence": before[2] != self.coh_settings(), "stale": bool(not loaded and stale)}
 		if not light:
 			self.apply_settings()
 		return res
@@ -220,7 +220,7 @@ class Session:
 			self.set_judge_state(state="off")
 
 	def index_lenses(self, online=True, refresh=False):
-		return build_index(online=online, refresh=refresh, extra=self.settings.get("extra_lenses") or [], repos=self.settings.get("lens_repos") or None)
+		return build_index(online=online, refresh=refresh, extra=self.settings.get("extra_lenses") or [], repos=self.settings.get("lens_repos") or None, dirs=self.settings.get("lens_dirs") or [])
 
 	def pick_lens(self, s, lens_entry):
 		if lens_entry == "auto":
@@ -384,11 +384,11 @@ class Session:
 
 	def trait_rows(self):
 		lex = self.lexicons or {}
-		return [{"id": d["id"], "name": d["name"], "plus": d["plus"], "minus": d["minus"], "custom": d.get("custom", False), "edited": d.get("edited", False), "seeds_plus": d.get("seeds_plus", []), "seeds_minus": d.get("seeds_minus", []), "desc_plus": d.get("desc_plus", ""), "desc_minus": d.get("desc_minus", ""), "images_plus": IW.image_paths(d, "plus"), "images_minus": IW.image_paths(d, "minus"), "poles_plus": IW.pole_paths(d, "plus"), "poles_minus": IW.pole_paths(d, "minus"), "lexicon": {p: lex[d["id"]][p]["strs"][:24] for p in ("plus", "minus")} if d["id"] in lex else {}} for d in self.trait_defs()]
+		return [{"id": d["id"], "name": d["name"], "plus": d["plus"], "minus": d["minus"], "custom": d.get("custom", False), "edited": d.get("edited", False), "seeds_plus": d.get("seeds_plus", []), "seeds_minus": d.get("seeds_minus", []), "desc_plus": d.get("desc_plus", ""), "desc_minus": d.get("desc_minus", ""), "images_plus": IW.image_paths(d, "plus"), "images_minus": IW.image_paths(d, "minus"), "poles_plus": IW.pole_paths(d, "plus"), "poles_minus": IW.pole_paths(d, "minus"), "image_prompt": IW.prompt_of(d), "lexicon": {p: lex[d["id"]][p]["strs"][:24] for p in ("plus", "minus")} if d["id"] in lex else {}} for d in self.trait_defs()]
 
 	def extra_rows(self):
 		measured = {d["id"] for d in self.trait_defs()}
-		return [{"id": d["id"], "name": d["name"], "plus": d["plus"], "minus": d["minus"], "custom": True, "lever_only": True, "from_goal": d.get("from_goal", ""), "no_lexicon": bool(d.get("seeds_plus") and d.get("seeds_minus")), "seeds_plus": d.get("seeds_plus", []), "seeds_minus": d.get("seeds_minus", []), "desc_plus": d.get("desc_plus", ""), "desc_minus": d.get("desc_minus", ""), "images_plus": IW.image_paths(d, "plus"), "images_minus": IW.image_paths(d, "minus"), "poles_plus": IW.pole_paths(d, "plus"), "poles_minus": IW.pole_paths(d, "minus"), "lexicon": {}} for d in self.defs if d.get("custom") and d["id"] not in measured]
+		return [{"id": d["id"], "name": d["name"], "plus": d["plus"], "minus": d["minus"], "custom": True, "lever_only": True, "from_goal": d.get("from_goal", ""), "no_lexicon": bool(d.get("seeds_plus") and d.get("seeds_minus")), "seeds_plus": d.get("seeds_plus", []), "seeds_minus": d.get("seeds_minus", []), "desc_plus": d.get("desc_plus", ""), "desc_minus": d.get("desc_minus", ""), "images_plus": IW.image_paths(d, "plus"), "images_minus": IW.image_paths(d, "minus"), "poles_plus": IW.pole_paths(d, "plus"), "poles_minus": IW.pole_paths(d, "minus"), "image_prompt": IW.prompt_of(d), "lexicon": {}} for d in self.defs if d.get("custom") and d["id"] not in measured]
 
 	def snapshot(self):
 		if not self.engine or not self.engine.loaded:
@@ -576,6 +576,7 @@ class Session:
 		best_t, best_v = self.axis_best
 		for c in summ["concepts"]:
 			c["trait"] = int(best_t[c["id"]])
+			c["tid"] = self.scorer.ids[c["trait"]]
 			c["tv"] = float(best_v[c["id"]])
 		self.translate(summ["concepts"])
 		summ["strengths"] = dict(self.strengths)
@@ -1028,7 +1029,10 @@ class Session:
 
 	def set_strengths(self, strengths, stop=None):
 		off = self.inactive()
-		wanted = {k: (0.0 if GO.base_id(k) in off else max(-TG.HARD, min(TG.HARD, float(v)))) for k, v in strengths.items() if not k.endswith(GO.LORA) or GO.base_id(k) in self.levers}
+		gone = sorted(k for k in strengths if self.trait_by_id(GO.base_id(k)) is None)
+		if any(strengths[k] for k in gone):
+			self.log("ignored, these levers no longer exist: " + ", ".join(gone), "warn")
+		wanted = {k: (0.0 if GO.base_id(k) in off else max(-TG.HARD, min(TG.HARD, float(v)))) for k, v in strengths.items() if k not in gone and (not k.endswith(GO.LORA) or GO.base_id(k) in self.levers)}
 		unplaced = [k for k, v in wanted.items() if v and GO.is_goal(k) and GO.base_id(k) not in self.levers]
 		if unplaced:
 			self.log("not placed on this model: " + ", ".join((self.trait_by_id(GO.base_id(k)) or {}).get("name", k) for k in unplaced) + " · TRAIN or ALIGN it in GOALS first (kept at 0 here)", "warn")
@@ -1063,32 +1067,34 @@ class Session:
 			raise RuntimeError(f"'{trait['name']}' is made from images: this model has no mmproj*.gguf next to it to see them")
 		plus, minus = IW.image_paths(trait, "plus"), IW.image_paths(trait, "minus")
 		layers = IW.extract_layers(self.band, self.engine.n_layer)
+		prompt, cap = IW.prompt_of(trait), self.image_cap()
+		tag = IW.read_tag(prompt, cap)
 		saved = IW.load_reads(self.image_reads_path(trait["id"]))
 		where = {p: (pole, os.path.basename(p)) for pole, paths in (("plus", plus), ("minus", minus)) for p in paths}
-		missing = [p for p in plus + minus if not os.path.isfile(p) and not self.saved_read(saved, where[p], p, layers)]
+		missing = [p for p in plus + minus if not os.path.isfile(p) and not self.saved_read(saved, where[p], p, layers, tag)]
 		if missing:
 			raise RuntimeError(f"'{trait['name']}': {len(missing)} image(s) missing in {os.path.dirname(missing[0])}, never read on this model")
 		vis, hits = [None], [0]
 
 		def read(path):
-			agg = self.image_cache.get(self.image_key(path, layers)) if os.path.isfile(path) else None
+			agg = self.image_cache.get(self.image_key(path, layers, tag)) if os.path.isfile(path) else None
 			if agg is None:
-				agg = self.saved_read(saved, where[path], path, layers)
+				agg = self.saved_read(saved, where[path], path, layers, tag)
 				if agg is not None and os.path.isfile(path):
-					self.keep_image(path, layers, agg)
+					self.keep_image(path, layers, agg, tag)
 			if agg is not None:
 				hits[0] += 1
 				return agg
 			if vis[0] is None:
-				vis[0] = Vision(self.engine, mm)
-			caps, spans = vis[0].read(path, IW.PROMPT, layers)
+				vis[0] = Vision(self.engine, mm, cap)
+			caps, spans = vis[0].read(path, prompt, layers)
 			agg = IW.aggregate(caps, IW.rows_of(spans, "after"), layers)
-			self.keep_image(path, layers, agg)
+			self.keep_image(path, layers, agg, tag)
 			return agg
 
 		try:
 			poles = set(IW.pole_paths(trait, "plus") + IW.pole_paths(trait, "minus"))
-			ex = IW.extract(read, self.engine, plus, minus, self.band, stop, on_progress, {p: IW.POLE_WEIGHT for p in poles})
+			ex = IW.extract(read, self.engine, plus, minus, self.band, stop, on_progress, {p: IW.POLE_WEIGHT for p in poles}, prompt)
 		finally:
 			if vis[0] is not None:
 				vis[0].close()
@@ -1100,9 +1106,13 @@ class Session:
 	def image_reads_path(self, tid):
 		return os.path.join(self.state_dir(), "image_reads", f"{tid}.npz")
 
-	def saved_read(self, saved, ref, path, layers):
+	def image_cap(self):
+		want = int(self.settings.get("image_max_tokens") or IW.MAX_TOKENS)
+		return max(64, min(want, int(self.engine.n_ctx) // 2))
+
+	def saved_read(self, saved, ref, path, layers, tag):
 		e = saved.get(ref)
-		if e is None or e["layers"] != list(layers):
+		if e is None or e["layers"] != list(layers) or (e.get("tag") or IW.read_tag(IW.PROMPT, 0)).split("|", 1)[1] != tag.split("|", 1)[1]:
 			return None
 		if os.path.isfile(path):
 			st = os.stat(path)
@@ -1112,32 +1122,33 @@ class Session:
 
 	def save_image_reads(self, trait, layers, saved=None):
 		saved = saved if saved is not None else IW.load_reads(self.image_reads_path(trait["id"]))
+		tag = IW.read_tag(IW.prompt_of(trait), self.image_cap())
 		entries = []
 		for pole in ("plus", "minus"):
 			for path in IW.image_paths(trait, pole):
 				name = os.path.basename(path)
 				if os.path.isfile(path):
-					agg = self.image_cache.get(self.image_key(path, layers))
+					agg = self.image_cache.get(self.image_key(path, layers, tag))
 					st = os.stat(path)
 					if agg is not None:
-						entries.append({"pole": pole, "name": name, "size": st.st_size, "mtime": st.st_mtime_ns, "agg": agg})
+						entries.append({"pole": pole, "name": name, "size": st.st_size, "mtime": st.st_mtime_ns, "agg": agg, "tag": tag})
 						continue
-				e = saved.get((pole, name))
-				if e is not None and e["layers"] == list(layers):
-					entries.append({k: e[k] for k in ("pole", "name", "size", "mtime")} | {"agg": e["agg"]})
+				if self.saved_read(saved, (pole, name), path, layers, tag) is not None:
+					e = saved[(pole, name)]
+					entries.append({k: e[k] for k in ("pole", "name", "size", "mtime")} | {"agg": e["agg"], "tag": e.get("tag") or tag})
 		try:
 			IW.save_reads(self.image_reads_path(trait["id"]), entries)
 		except OSError as exc:
 			self.log(f"'{trait['name']}': its image readings could not be saved ({exc})", "warn")
 
-	def image_key(self, path, layers):
+	def image_key(self, path, layers, tag):
 		st = os.stat(path)
-		return ((self.info or {}).get("path", ""), os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns, tuple(layers))
+		return ((self.info or {}).get("path", ""), os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns, tuple(layers), tag)
 
-	def keep_image(self, path, layers, agg):
+	def keep_image(self, path, layers, agg, tag):
 		if len(self.image_cache) >= 256:
 			self.image_cache.clear()
-		self.image_cache[self.image_key(path, layers)] = agg
+		self.image_cache[self.image_key(path, layers, tag)] = agg
 
 	def mmproj(self):
 		return pick_mmproj((self.info or {}).get("path", ""), self.settings.get("mmproj")) if self.engine is not None and self.engine.loaded else ""
@@ -1152,7 +1163,10 @@ class Session:
 		self.log(f"vision of {os.path.basename(path)}: " + ({"": "automatic (an mmproj*.gguf next to it)", "none": "off"}.get(choice) or os.path.basename(choice)))
 		return self.catalog()
 
-	def image_words(self, plus, minus, where="after", stop=None):
+	def image_words(self, plus, minus, where="after", stop=None, prompt=None):
+		prompt = IW.PROMPT if prompt is None else str(prompt).strip()
+		cap = self.image_cap() if self.engine is not None and self.engine.loaded else 0
+		tag = IW.read_tag(prompt, cap)
 		if self.engine is None or not self.engine.loaded or self.readout is None:
 			raise RuntimeError("load a model first")
 		mm = self.mmproj()
@@ -1168,15 +1182,15 @@ class Session:
 		done = 0
 		self.engine.set_steering(None)
 		self.log(f"reading {len(plus)} + {len(minus)} images through {os.path.basename(mm)} (lens on L{lo}–L{hi}, {where} tokens)")
-		vis = Vision(self.engine, mm)
+		vis = Vision(self.engine, mm, cap)
 		profiles, tops = {}, {}
 		try:
 			for pole, paths in (("plus", plus), ("minus", minus)):
 				acc = None
 				for path in paths:
 					check(stop)
-					caps, spans = vis.read(path, IW.PROMPT, sorted(set(layers) | set(wide)))
-					self.keep_image(path, wide, IW.aggregate(caps, IW.rows_of(spans, "after"), wide))
+					caps, spans = vis.read(path, prompt, sorted(set(layers) | set(wide)))
+					self.keep_image(path, wide, IW.aggregate(caps, IW.rows_of(spans, "after"), wide), tag)
 					if where == "both":
 						p = (IW.profile(self.readout, caps, IW.rows_of(spans, "image"), layers) + IW.profile(self.readout, caps, IW.rows_of(spans, "after"), layers)) / 2
 					else:
@@ -1188,7 +1202,7 @@ class Session:
 				profiles[pole] = acc / len(paths) if acc is not None else None
 			if profiles["plus"] is None or profiles["minus"] is None:
 				check(stop)
-				toks = self.engine.chat_tokens([{"role": "user", "content": IW.PROMPT}])
+				toks = self.engine.chat_tokens([{"role": "user", "content": prompt}])
 				self.engine.reset()
 				self.engine.set_capture(layers)
 				try:
@@ -1202,7 +1216,7 @@ class Session:
 		finally:
 			vis.close()
 			self.resteer()
-		words = IW.contrast(profiles["plus"], profiles["minus"], self.strings, mask)
+		words = IW.contrast(profiles["plus"], profiles["minus"], self.strings, mask, stop=IW.stop_words(prompt))
 		words = {k: (v if (plus if k == "plus" else minus) else []) for k, v in words.items()}
 		self.log(f"image words · + {', '.join(words['plus'][:8])} · − {', '.join(words['minus'][:8])}", "ok")
 		res = {"plus": words["plus"], "minus": words["minus"], "where": where, "per_image": tops, "mmproj": os.path.basename(mm)}
@@ -1687,12 +1701,12 @@ class Session:
 		self.log(f"recalibrating {len(ids)} lever(s) with the current judge…")
 		self.calibrate_all(ids, stop)
 
-	def add_trait(self, name, seeds_plus, seeds_minus, plus="", minus="", desc_plus="", desc_minus="", images_plus=None, images_minus=None, poles_plus=None, poles_minus=None):
+	def add_trait(self, name, seeds_plus, seeds_minus, plus="", minus="", desc_plus="", desc_minus="", images_plus=None, images_minus=None, poles_plus=None, poles_minus=None, image_prompt=None):
 		t = make_trait(name, seeds_plus, seeds_minus, plus, minus, taken={d["id"] for d in builtin_definitions()})
 		for k, v in (("desc_plus", desc_plus), ("desc_minus", desc_minus)):
 			if (v or "").strip():
 				t[k] = v.strip()
-		self.set_images(t, {"images_plus": images_plus, "images_minus": images_minus, "poles_plus": poles_plus, "poles_minus": poles_minus})
+		self.set_images(t, {"images_plus": images_plus, "images_minus": images_minus, "poles_plus": poles_plus, "poles_minus": poles_minus, "image_prompt": image_prompt})
 		self.levers.pop(t["id"], None)
 		self.strengths.pop(t["id"], None)
 		custom = [c for c in load_custom() if c["id"] != t["id"]] + [t]
@@ -1800,7 +1814,7 @@ class Session:
 		for k in ("system_plus", "system_minus", "prompts"):
 			if src.get(k):
 				t[k] = list(src[k]) if isinstance(src[k], list) else src[k]
-		self.set_images(t, values if values and ("images_plus" in values or "images_minus" in values) else {**{f"images_{p}": IW.image_paths(src, p) for p in ("plus", "minus")}, **{f"poles_{p}": IW.pole_paths(src, p) for p in ("plus", "minus")}})
+		self.set_images(t, values if values and ("images_plus" in values or "images_minus" in values) else {**{f"images_{p}": IW.image_paths(src, p) for p in ("plus", "minus")}, **{f"poles_{p}": IW.pole_paths(src, p) for p in ("plus", "minus")}, "image_prompt": src.get("image_prompt")})
 		save_custom([c for c in load_custom() if c["id"] != t["id"]] + [t])
 		self.reload_traits()
 		self.log(f"lever '{src['name']}' duplicated as '{t['name']}'")
@@ -1822,6 +1836,10 @@ class Session:
 					t[key] = val
 				else:
 					t.pop(key, None)
+		if touched and values.get("image_prompt") is not None:
+			t["image_prompt"] = str(values["image_prompt"]).strip()
+		if not IW.has_images(t):
+			t.pop("image_prompt", None)
 		if touched and IW.has_images(t):
 			self.image_seeds(t)
 
@@ -1834,7 +1852,7 @@ class Session:
 			return
 		if self.mmproj() and self.readout is not None:
 			try:
-				words = self.image_words(IW.image_paths(t, "plus"), IW.image_paths(t, "minus"), "after")
+				words = self.image_words(IW.image_paths(t, "plus"), IW.image_paths(t, "minus"), "after", prompt=IW.prompt_of(t))
 				self.save_image_reads(t, IW.extract_layers(self.band or (0, self.engine.n_layer - 1), self.engine.n_layer))
 			except Exception as exc:
 				self.log(f"'{t['name']}': the words of its images could not be read ({exc}): it steers without being measured", "warn")

@@ -64,7 +64,7 @@ def pick_mmproj(model_path, choices=None):
 
 
 class Vision:
-	def __init__(self, engine, mmproj):
+	def __init__(self, engine, mmproj, max_tokens=0):
 		self.engine = engine
 		self.lib = ctypes.CDLL(os.path.join(engine.lib.dir, lib_file("mtmd")), mode=ctypes.DEFAULT_MODE if system() == "win" else ctypes.RTLD_GLOBAL)
 		for name, sig in SIGNATURES.items():
@@ -75,6 +75,10 @@ class Vision:
 		p.use_gpu = True
 		p.print_timings = False
 		p.warmup = False
+		if max_tokens and max_tokens > 0:
+			p.image_max_tokens = int(max_tokens)
+			if p.image_min_tokens > p.image_max_tokens:
+				p.image_min_tokens = p.image_max_tokens
 		self.ctx = self.lib.mtmd_init_from_file(os.path.abspath(mmproj).encode("utf-8"), engine.model, p)
 		if not self.ctx:
 			raise RuntimeError(f"could not load the vision projector {os.path.basename(mmproj)}: {engine._last_error()}")
@@ -96,7 +100,7 @@ class Vision:
 			raise RuntimeError(f"could not read the image {os.path.basename(image)}")
 		chunks = self.lib.mtmd_input_chunks_init()
 		try:
-			text = e.template.render([{"role": "user", "content": self.marker + "\n" + prompt}], add_generation_prompt=True)
+			text = e.template.render([{"role": "user", "content": self.marker + ("\n" + prompt if prompt else "")}], add_generation_prompt=True)
 			raw = text.encode("utf-8")
 			it = InputText(raw, len(raw), True, True)
 			bitmaps = (c_void_p * 1)(bw.bitmap)

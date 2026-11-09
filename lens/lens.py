@@ -101,10 +101,19 @@ def cached_files():
 	return out
 
 
-def local_entries(extra=()):
+def local_entries(extra=(), dirs=()):
 	out = []
-	paths = glob.glob(os.path.join(config.LENSES_DIR, "**", "*.pt"), recursive=True)
-	paths += [p for p in extra or [] if os.path.isfile(p) and os.path.normcase(os.path.abspath(p)) not in {os.path.normcase(os.path.abspath(x)) for x in paths}]
+	found = glob.glob(os.path.join(config.LENSES_DIR, "**", "*.pt"), recursive=True)
+	for d in dirs or []:
+		if os.path.isdir(d):
+			found += glob.glob(os.path.join(d, "**", "*.pt"), recursive=True)
+	found += [p for p in extra or [] if os.path.isfile(p)]
+	paths, seen = [], set()
+	for p in found:
+		k = os.path.normcase(os.path.abspath(p))
+		if k not in seen:
+			seen.add(k)
+			paths.append(p)
 	for path in paths:
 		meta = _read_json(os.path.join(os.path.dirname(path), "meta.json"), {}) or {}
 		base, n, tag = lens_base(path)
@@ -135,7 +144,7 @@ def lens_shape(path):
 	return shape
 
 
-def build_index(online=True, refresh=False, extra=(), repos=HUB_REPOS):
+def build_index(online=True, refresh=False, extra=(), repos=HUB_REPOS, dirs=()):
 	hub = hub_entries(online, refresh, repos or HUB_REPOS)
 	files = cached_files()
 	out, used, seen = [], set(), set()
@@ -152,7 +161,7 @@ def build_index(online=True, refresh=False, extra=(), repos=HUB_REPOS):
 	for (repo, rel), path in files.items():
 		if (repo, rel) not in used:
 			out.append(_entry("cached", repo, "", rel, path, os.path.getsize(path)))
-	out += local_entries(extra)
+	out += local_entries(extra, dirs)
 	for e in out:
 		if e["path"] and os.path.exists(e["path"]):
 			shape = lens_shape(e["path"])

@@ -226,7 +226,51 @@ def lmstudio_file(out_dir, lm):
 	text = "```json\n" + json.dumps(lm, ensure_ascii=False, indent=2) + "\n```\n"
 	with open(os.path.join(out_dir, "lmstudio_override.txt"), "w", encoding="utf-8") as f:
 		f.write(text)
+	lmstudio_refresher(out_dir, lm)
 	return text
+
+
+REFRESH_SPEC = "lmstudio.json"
+REFRESH_BAT = "lmstudio_refresh.bat"
+REFRESH_PS = r"""
+$dir = Split-Path -Parent $env:PENDULUM_SELF
+$spec = Get-Content -LiteralPath (Join-Path $dir 'lmstudio.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$files = @(Get-ChildItem -LiteralPath $dir -Filter *.gguf -File)
+$used = @()
+$groups = [ordered]@{}
+function Unc($p) { if ($p -match '^([A-Za-z]):(.*)$') { '\\localhost\' + $Matches[1].ToUpper() + '$' + $Matches[2] } else { $p } }
+foreach ($e in $spec.files) {
+	$pool = @($files | Where-Object { $used -notcontains $_.FullName })
+	$hit = $pool | Where-Object { $_.Name -eq $e.file } | Select-Object -First 1
+	if (-not $hit) { $hit = $pool | Where-Object { $_.Length -eq $e.bytes } | Select-Object -First 1 }
+	if (-not $hit) { Write-Host ('not found: ' + $e.file); continue }
+	$used += $hit.FullName
+	$v = (Unc $hit.FullName) + ':' + $e.strength
+	if ($groups.Contains($e.key)) { $groups[$e.key] += ',' + $v } else { $groups[$e.key] = $v }
+}
+$over = @($groups.GetEnumerator() | ForEach-Object { [ordered]@{ key = $_.Key; value = $_.Value } })
+$lm = [ordered]@{ enabled = $true; disabledParameters = @(); overrideParameters = $over; excludeAllConfig = $false }
+$text = '```json' + "`n" + ($lm | ConvertTo-Json -Depth 5) + "`n" + '```' + "`n"
+[IO.File]::WriteAllText((Join-Path $dir 'lmstudio_override.txt'), $text, (New-Object Text.UTF8Encoding $false))
+Write-Host ('lmstudio_override.txt now points to ' + $dir)
+"""
+
+
+def lmstudio_refresher(out_dir, lm):
+	if system() != "win":
+		return
+	files = []
+	for o in lm["overrideParameters"]:
+		for part in o["value"].split(","):
+			path, s = part.rsplit(":", 1)
+			name = os.path.basename(path.replace("\\", "/"))
+			local = os.path.join(out_dir, name)
+			files.append({"key": o["key"], "file": name, "bytes": os.path.getsize(local) if os.path.exists(local) else 0, "strength": s})
+	with open(os.path.join(out_dir, REFRESH_SPEC), "w", encoding="utf-8") as f:
+		json.dump({"files": files}, f, ensure_ascii=False, indent=1)
+	head = ["@echo off", "rem moved or renamed this folder or its files? run this: it rewrites lmstudio_override.txt with the paths as they are now", 'set "PENDULUM_SELF=%~f0"', "powershell -NoProfile -ExecutionPolicy Bypass -Command \"iex (((Get-Content -LiteralPath $env:PENDULUM_SELF -Raw) -split ('#PEN' + 'DULUM#'), 2)[1])\"", "pause", "exit /b", "#PENDULUM#"]
+	with open(os.path.join(out_dir, REFRESH_BAT), "w", encoding="utf-8", newline="\r\n") as f:
+		f.write("\n".join(head) + REFRESH_PS)
 
 
 def export_saved_lora(src, name, model="", model_name="", arch="", goal="", scale=1.0, llama_dir="", n_ctx=None):

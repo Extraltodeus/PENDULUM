@@ -20,3 +20,4 @@ start.bat
 *.safetensors
 *.wav
 models/
+TODO*.txt

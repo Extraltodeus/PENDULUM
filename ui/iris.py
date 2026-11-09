@@ -295,12 +295,21 @@ class IrisView(QWidget):
 		self.timer.start(max(8, int(1000 / max(fps, 1))))
 
 	def set_state(self, state):
+		old = [t.get("id") for t in (getattr(self, "state", None) or {}).get("traits") or []]
+		new = [t.get("id") for t in state.get("traits") or []]
+		same = lambda k: new.index(old[k]) if 0 <= k < len(old) and old[k] in new else -1
+		pinned, hover = same(self.pinned), same(self.hover)
+		if old != new:
+			self.live = None
+			self.cpinned = self.chover = -1
 		self.state = state
 		self.slot = self._slots()
 		self._auto_key = None
 		self.dirty = self.ov_dirty = True
-		if self.pinned >= len(state.get("traits") or []):
-			self.pinned = -1
+		self.hover = hover
+		if pinned != self.pinned:
+			self.pinned = pinned
+			self.traitPinned.emit(pinned)
 
 	def _slots(self):
 		K = len(self.state.get("traits") or [])
