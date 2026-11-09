@@ -2031,8 +2031,8 @@ class MainWindow(Frameless, QMainWindow):
 		dlg = ExportDialog(rows, model_tag(info), bakeable(arch), "_".join(r["name"].lower().replace(" ", "-") for r in rows[:3]), self, arch_ok(arch, info.get("n_expert", 0)))
 		if not dlg.exec():
 			return
-		name, dose, kind, style, prefix = dlg.values()
-		self.plan_add("export", f"export {name}" + (" as a LoRA" if kind == "lora" else ""), lambda s, n=name, d=dose, k=kind, st=style, px=prefix: export(s, n, d, k, on_progress=lambda v: s.emit("progress", {"task": "export", "value": v}), style=st, prefix=px))
+		name, dose, kind, style, prefix, split = dlg.values()
+		self.plan_add("export", f"export {name}" + (" as a LoRA" if kind == "lora" else "") + (", one file per lever" if split else ""), lambda s, n=name, d=dose, k=kind, st=style, px=prefix, sp=split: export(s, n, d, k, on_progress=lambda v: s.emit("progress", {"task": "export", "value": v}), style=st, prefix=px, split=sp))
 
 	def lmstudio_note(self, res):
 		if res.get("lmstudio"):
@@ -2518,6 +2518,12 @@ class MainWindow(Frameless, QMainWindow):
 				self.worker.light("catalog", lambda s: s.catalog())
 			elif name == "shot":
 				QTimer.singleShot(1500, self._shot)
+			elif name == "export" and isinstance(res, dict) and res.get("split"):
+				sp = res["split"]
+				files = [c["file"] for c in sp["control_vectors"]] + [lo["gguf"] for lo in sp["loras"]]
+				self.log.add(f"exported → {res['dir']} · one file per lever ({len(files)}): " + ", ".join(files[:6]) + ("…" if len(files) > 6 else "") + (" · corrected against each other (DECOUPLED)" if sp["mix"] == "decoupled" else " · as they are (SUM): stacking them pushes what they share once per file"), "ok")
+				self.lmstudio_note(res)
+				SFX.play("done")
 			elif name == "export" and isinstance(res, dict) and res.get("lora"):
 				lo = res["lora"]
 				fid = (lo.get("report") or {}).get("fidelity") or {}

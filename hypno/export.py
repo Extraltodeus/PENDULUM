@@ -33,12 +33,14 @@ def strength(v):
 
 def lmstudio(out_dir, cvec, adapters, lora, dose):
 	over = []
-	if cvec:
-		over.append({"key": "--control-vector-scaled", "value": f"{unc(cvec)}:{strength(dose)}"})
+	cvecs = [cvec] if isinstance(cvec, str) else list(cvec or [])
+	loras = [lora] if isinstance(lora, dict) else list(lora or [])
+	if cvecs:
+		over.append({"key": "--control-vector-scaled", "value": ",".join(f"{unc(c)}:{strength(dose)}" for c in cvecs)})
 	if adapters:
 		over.append({"key": "--lora-scaled", "value": ",".join(f"{unc(os.path.join(out_dir, a['file']))}:{strength(a['scale'] * dose)}" for a in adapters)})
-	if lora:
-		over.append({"key": "--lora-scaled", "value": f"{unc(os.path.join(out_dir, lora['gguf']))}:1.0"})
+	if loras:
+		over.append({"key": "--lora-scaled", "value": ",".join(f"{unc(os.path.join(out_dir, lo['gguf']))}:1.0" for lo in loras)})
 	if not over:
 		return None
 	return {"enabled": True, "disabledParameters": [], "overrideParameters": over, "excludeAllConfig": False}
@@ -127,8 +129,54 @@ def bake(src, dst, vectors, llama_dir="", note="", on_progress=None):
 APPROX = "a lever adds a fixed vector to the activations; a LoRA changes weights, so it can only approximate it: rank 1 per layer on the MLP output weight, fitted on sample prompts (closed form), fidelity measured on unseen prompts"
 
 
-def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyui", prefix=None):
+def slug(text):
+	return re.sub(r"[^0-9a-z]+", "-", (text or "").lower()).strip("-")[:40] or "lever"
+
+
+def lever_parts(session):
+	parts, taken = [], set()
+	for tid, vecs in sorted(session.lever_vectors().items()):
+		if not vecs:
+			continue
+		base = slug((session.trait_by_id(tid) or {}).get("name", tid))
+		tag, n = base, 1
+		while tag in taken:
+			n += 1
+			tag = f"{base}-{n}"
+		taken.add(tag)
+		parts.append({"id": tid, "tag": tag, "vectors": vecs})
+	return parts
+
+
+def export_split(session, out_dir, name, dose, kind, style, prefix, on_progress):
+	info = session.engine.info
+	parts = lever_parts(session)
+	goals = dict((session.active_vectors().get(LORA) or {}))
+	cvecs, loras = [], []
+	total = max(1, len(parts) + (len(goals) if kind == "lora" else 0))
+	for i, p in enumerate(parts):
+		step = (lambda v, i=i: on_progress((i + v) / total)) if on_progress else None
+		if kind == "lora":
+			lo = export_lora(session, out_dir, f"{name}.{p['tag']}", dose, style, prefix, step, only=p["vectors"], levers={p["id"]})
+			loras.append(dict(lo, lever=p["id"], tag=p["tag"]))
+		else:
+			path = os.path.join(out_dir, f"{name}.{p['tag']}.cvec.gguf")
+			write_cvec(path, p["vectors"], info["arch"], session.engine.lib.dir)
+			cvecs.append({"file": os.path.basename(path), "lever": p["id"], "tag": p["tag"]})
+			if step:
+				step(1.0)
+	if kind == "lora":
+		for k, (path, scale) in enumerate(sorted(goals.items())):
+			step = (lambda v, k=k: on_progress((len(parts) + k + v) / total)) if on_progress else None
+			tag = slug(os.path.splitext(os.path.basename(path))[0].replace(".lora", ""))
+			lo = export_lora(session, out_dir, f"{name}.{tag}", dose, style, prefix, step, only={LORA: {path: scale}}, levers=set())
+			loras.append(dict(lo, lever=tag, tag=tag))
+	return cvecs, loras
+
+
+def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyui", prefix=None, split=False):
 	baked = kind == "baked"
+	split = bool(split) and not baked
 	name = safe_name(name)
 	out_dir = os.path.join(config.EXPORTS_DIR, name)
 	os.makedirs(out_dir, exist_ok=True)
@@ -139,7 +187,7 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 	if not vectors and not loras:
 		raise ValueError("no active lever: move at least one slider before exporting")
 	dose = float(dose)
-	cvec = os.path.join(out_dir, f"{name}.cvec.gguf") if vectors and kind != "lora" else None
+	cvec = os.path.join(out_dir, f"{name}.cvec.gguf") if vectors and kind != "lora" and not split else None
 	if cvec:
 		write_cvec(cvec, vectors, info["arch"], session.engine.lib.dir)
 	adapters = []
@@ -147,7 +195,8 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 		dst = os.path.join(out_dir, f"{name}.{i + 1}.lora.gguf")
 		shutil.copyfile(src, dst)
 		adapters.append({"file": os.path.basename(dst), "scale": float(scale)})
-	lora = export_lora(session, out_dir, name, dose, style, prefix, on_progress) if kind == "lora" else None
+	lora = export_lora(session, out_dir, name, dose, style, prefix, on_progress) if kind == "lora" and not split else None
+	cvecs, split_loras = export_split(session, out_dir, name, dose, kind, style, prefix, on_progress) if split else ([], [])
 	manifest = {
 		"name": name,
 		"created": datetime.now().isoformat(timespec="seconds"),
@@ -164,6 +213,7 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 		"control_vector": os.path.basename(cvec) if cvec else None,
 		"lora_adapters": adapters,
 		"lora": lora,
+		"split": {"mix": session.mix_settings()["mode"], "control_vectors": cvecs, "loras": split_loras} if split else None,
 		"levers": {tid: {"layers": lv["layers"], "gain": lv["gain"], "kind": lv.get("kind", "persona"), "carrier": lv.get("carrier", "vector"), "reads_as": lv.get("reads_as", [])} for tid, lv in session.levers.items() if session.strengths.get(tid)},
 		"profile_before": session.profile_values("baseline"),
 		"profile_after": session.profile_values("current"),
@@ -185,11 +235,15 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 		flags.append("--lora-scaled " + '"' + ",".join(f"{a['file']}:{a['scale'] * dose:g}" for a in adapters) + '"')
 	if lora:
 		flags.append(f'--lora-scaled "{lora["gguf"]}:1"')
-	notes = ([f"levers baked into the model (dose {dose:g})"] if baked else []) + ([f"levers converted to a LoRA (dose {dose:g} included, approximation: see pendulum.json)"] if lora else [])
+	if cvecs:
+		flags.append('--control-vector-scaled "' + ",".join(f"{c['file']}:{dose:g}" for c in cvecs) + '"')
+	if split_loras:
+		flags.append('--lora-scaled "' + ",".join(f"{lo['gguf']}:1" for lo in split_loras) + '"')
+	notes = ([f"levers baked into the model (dose {dose:g})"] if baked else []) + ([f"levers converted to a LoRA (dose {dose:g} included, approximation: see pendulum.json)"] if lora or split_loras else []) + (["one file per lever: remove a file from the line below, or change its number, to drop or dose that lever alone"] if split else [])
 	launcher(out_dir, session.engine.lib.dir, model, flags, notes, info["n_ctx"])
-	lm = lmstudio(out_dir, cvec if not baked else None, adapters, lora, dose)
+	lm = lmstudio(out_dir, (cvec if not baked else None) or [os.path.join(out_dir, c["file"]) for c in cvecs], adapters, lora or split_loras, dose)
 	text = lmstudio_file(out_dir, lm)
-	return {"dir": out_dir, "cvec": cvec, "manifest": manifest, "baked": model if baked else None, "adapters": adapters, "lora": lora, "lmstudio": lm, "lmstudio_text": text}
+	return {"dir": out_dir, "cvec": cvec, "manifest": manifest, "baked": model if baked else None, "adapters": adapters, "lora": lora, "split": manifest["split"], "lmstudio": lm, "lmstudio_text": text}
 
 
 def launcher(out_dir, llama_dir, model, flags, notes, n_ctx):
@@ -289,18 +343,18 @@ def export_saved_lora(src, name, model="", model_name="", arch="", goal="", scal
 	return {"dir": out_dir, "manifest": manifest, "adapters": adapters, "lmstudio": lm, "lmstudio_text": lmstudio_file(out_dir, lm)}
 
 
-def export_lora(session, out_dir, name, dose, style="comfyui", prefix=None, on_progress=None):
+def export_lora(session, out_dir, name, dose, style="comfyui", prefix=None, on_progress=None, only=None, levers=None):
 	from hypno import lorafit
 
 	info = session.engine.info
 	style = style if style in lorafit.STYLES else "comfyui"
 	prefix = lorafit.STYLES[style][0] if prefix is None else prefix
-	modules, rank, steer, report, held = lorafit.build(session, dose, on_progress)
+	modules, rank, steer, report, held = lorafit.build(session, dose, on_progress, only)
 	tensors = {}
 	for (l, g), (a, b) in sorted(modules.items()):
 		tensors[f"blk.{l}.{g}.weight.lora_a"] = a
 		tensors[f"blk.{l}.{g}.weight.lora_b"] = b
-	strengths = {k: v for k, v in session.strengths.items() if v}
+	strengths = {k: v for k, v in session.strengths.items() if v and (levers is None or k in levers)}
 	gguf_path = os.path.join(out_dir, f"{name}.lora.gguf")
 	write_lora(gguf_path, tensors, info["arch"], float(rank), session.engine.lib.dir, note=json.dumps({"levers": strengths, "dose": dose}))
 	if held:

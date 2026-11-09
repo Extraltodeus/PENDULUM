@@ -27,6 +27,7 @@ from lens.workspace import analyze, detect_band
 from engine.mtmd import Vision, pick_mmproj
 from persona import imagewords as IW
 from persona import levers as LV
+from persona import mix as MX
 from persona.coherence import CALIB_TARGET, EXTRA_DEFAULTS as COH_EXTRA, GUARD_MODES, LEGACY_MODES, JUDGE_MIN_AUC, Coherence, Judge, Stopped, check, judge_key, question_list, threshold
 from persona import goals as GO
 from persona import optimize as OPT
@@ -53,6 +54,8 @@ def _jsonable(x):
 
 
 PROFILE_MODES = ("write", "read", "read_write")
+LEVER_TYPES = ("words", "images", "goals")
+OVERCOUNT = 1.5
 SEED_LOCK = 42
 READ_GAIN_DEFAULT = 1.6
 MIX_DRIFT = 0.5
@@ -189,7 +192,7 @@ class Session:
 		return {"models": models, "lenses": self.lens_index, "llama_dir": self.engine.lib.dir, "margin": int(self.settings.get("vram_reserve_mb", 900))}
 
 	def update_settings(self, values, light=False):
-		before = (self.model_dirs(), [list(self.settings.get(k) or []) for k in ("lens_repos", "lens_dirs")], self.coh_settings())
+		before = (self.model_dirs(), [list(self.settings.get(k) or []) for k in ("lens_repos", "lens_dirs")], self.coh_settings(), self.mix_settings())
 		self.settings = {**self.settings, **values}
 		self.sampling = dict(self.settings["sampling"])
 		config.save_settings(self.settings)
@@ -201,7 +204,9 @@ class Session:
 		self.log("settings saved")
 		loaded = self.engine is not None and self.engine.loaded
 		stale = self.judge_engine is not None and self.judge_engine.loaded and (self.judge_engine.info or {}).get("path") != self.coh_settings()["judge"]
-		res = {"rescan": before[0] != self.model_dirs(), "relens": before[1] != [list(self.settings.get(k) or []) for k in ("lens_repos", "lens_dirs")], "coherence": before[2] != self.coh_settings(), "stale": bool(not loaded and stale)}
+		res = {"rescan": before[0] != self.model_dirs(), "relens": before[1] != [list(self.settings.get(k) or []) for k in ("lens_repos", "lens_dirs")], "coherence": before[2] != self.coh_settings() or before[3] != self.mix_settings(), "stale": bool(not loaded and stale)}
+		if before[3] != self.mix_settings():
+			self.judged, self.guard_basis = {}, None
 		if not light:
 			self.apply_settings()
 		return res
@@ -218,6 +223,23 @@ class Session:
 				self.coh.judge = None
 			self.log("judge unloaded" + (": the new one loads at the first coherence check" if self.coh_settings()["judge"] else ""))
 			self.set_judge_state(state="off")
+
+	def mix_settings(self):
+		mult = self.settings.get("lever_mult") or {}
+		return {"mode": self.settings.get("lever_mix") if self.settings.get("lever_mix") in MX.MODES else "sum", "mult": {k: max(0.0, min(3.0, float(mult.get(k, 1.0)))) for k in LEVER_TYPES}}
+
+	def lever_type(self, tid):
+		if GO.is_goal(tid):
+			return "goals"
+		return "images" if IW.has_images(self.trait_by_id(tid) or {}) else "words"
+
+	def type_mult(self, tid):
+		return self.mix_settings()["mult"][self.lever_type(GO.base_id(tid))]
+
+	def mix_setup(self):
+		ms = self.mix_settings()
+		MX.configure(ms["mode"], {t: ms["mult"][self.lever_type(t)] for t in self.levers})
+		return ms
 
 	def index_lenses(self, online=True, refresh=False):
 		return build_index(online=online, refresh=refresh, extra=self.settings.get("extra_lenses") or [], repos=self.settings.get("lens_repos") or None, dirs=self.settings.get("lens_dirs") or [])
@@ -746,6 +768,7 @@ class Session:
 			return 1.0
 		cs = self.coh_settings()
 		use_gen = max(0.0, min(1.0, float(cs["individual"]) / 100.0)) if cs["calibrate"] else 0.0
+		self.mix_setup()
 		v = LV.combine(self.levers, {k: TG.PROBE}, 1.0, use_gen)
 		summ = base["summary"]
 		system = summ.get("system", self.system_prompt) or None
@@ -1239,6 +1262,7 @@ class Session:
 			self.current_vectors, self.guard_scale, self.coherence_kl, self.coherence_info, self.blame, self.guard_free, self.guard_basis, self.judged = keep
 			raise
 		finally:
+			MX.within(None)
 			self.soft = False
 
 	def judge_auto(self):
@@ -1296,6 +1320,8 @@ class Session:
 		active, free, guarded = self.split_levers()
 		self.guard_free = sorted(free)
 		use_gen = self.use_gen()
+		ms = self.mix_setup()
+		MX.within(active)
 		self.current_vectors = {}
 		self.coherence_kl = 0.0
 		if active and self.probe is None:
@@ -1326,16 +1352,39 @@ class Session:
 				continue
 			path = self.lora_path(t)
 			out = t in exempt or (not cs["guard_optimized"] and lv.get("kind") == "optimized")
-			loras[path] = loras.get(path, 0.0) + s * (1.0 if out else self.guard_scale * self.blame.get(t, 1.0))
+			loras[path] = loras.get(path, 0.0) + s * ms["mult"]["goals"] * (1.0 if out else self.guard_scale * self.blame.get(t, 1.0))
 		if loras:
 			self.current_vectors = {**self.current_vectors, LORA: loras}
 			if self.probe is None:
 				self.probe = LV.KLProbe(self.engine, self.readout)
 		if active or loras:
 			self.coherence_kl = self.probe.kl(self.current_vectors)
+		self.mix_note(active, how, cs)
 		self.resteer()
 		self.emit("levers", {"strengths": dict(self.strengths), "guard": self.guard_info(), "layers": self.engine.steering_layers, "by": self.lever_source})
 		self.persist()
+
+	def lever_vectors(self):
+		active, free, _guarded = self.split_levers()
+		self.mix_setup()
+		MX.within(active)
+		try:
+			doses = {t: s * (1.0 if t in free else self.guard_scale * self.blame.get(t, 1.0)) for t, s in active.items()}
+			return LV.separate(self.levers, doses, 1.0, self.use_gen())
+		finally:
+			MX.within(None)
+
+	def mix_note(self, active, how, cs):
+		ms = self.mix_settings()
+		ov = MX.overlap(self.levers, sorted(active), LV.unit_vectors) if len(active) > 1 else {"overcount": 1.0, "pairs": []}
+		self.mix_info = {"mode": ms["mode"], "mult": ms["mult"], "overcount": round(ov["overcount"], 2), "kl": float(self.coherence_kl), "kl_limit": LV.GUARD_KL}
+		name = lambda t: (self.trait_by_id(t) or {}).get("name", t)
+		if ov["overcount"] >= OVERCOUNT and ms["mode"] == "sum":
+			a, b, c = ov["pairs"][0]
+			self.log(f"these levers overlap: what they share is pushed ×{ov['overcount']:.1f} (closest: '{name(a)}' and '{name(b)}', cos {c:+.2f}) · ⚙ settings → LEVERS → DECOUPLED keeps each one to its own share", "warn")
+		unguarded = how == "manual" or not cs["guard"]
+		if unguarded and self.coherence_kl > LV.GUARD_KL:
+			self.log(f"the mix moves the model far from itself (KL {self.coherence_kl:.2f}, the guard would stop at {LV.GUARD_KL:g}): expect derailing · lower the doses, or let the guard scale them", "warn")
 
 	def guard_full(self, cs, guarded, use_gen):
 		basis = self.guard_basis
@@ -1505,6 +1554,7 @@ class Session:
 		name = (self.trait_by_id(k) or {}).get("name", k)
 		self.trace_ctx = f"alignment: what '{name}' moves on its own"
 		self.log(f"measuring what '{name}' moves on its own (alone at {TG.PROBE:+.2f}, {len(PR.QUICK)} prompts)…")
+		self.mix_setup()
 		sc = self.scores_with(LV.combine(self.levers, {k: TG.PROBE}, 1.0, use_gen), stop, {k: TG.PROBE})
 		col = (sc - base) / TG.PROBE
 		self.jcols[k] = {"sig": self.jsig(k), "ids": ids, "col": [round(float(x), 5) for x in col]}
@@ -1685,7 +1735,7 @@ class Session:
 
 	def guard_info(self):
 		_active, _free, guarded = self.split_levers()
-		return {"scale": self.guard_scale, "kl": self.coherence_kl, "factors": dict(self.blame), "free": list(self.guard_free), "auto": self.judge_auto(), "unjudged": sorted(self.unjudged(guarded)), "dose_max": self.dose_max(), **(self.coherence_info or {})}
+		return {"scale": self.guard_scale, "kl": self.coherence_kl, "factors": dict(self.blame), "free": list(self.guard_free), "auto": self.judge_auto(), "unjudged": sorted(self.unjudged(guarded)), "dose_max": self.dose_max(), "mix": dict(getattr(self, "mix_info", None) or {}), **(self.coherence_info or {})}
 
 	def recalibrate_levers(self, ids=None, stop=None):
 		ids = [t for t in (ids or list(self.levers)) if t in self.levers and self.levers[t].get("kind") != "optimized"]

@@ -3911,6 +3911,15 @@ class SettingsDialog(EvaDialog):
 		self.c_guard = check("coherence guard: test the levers on 2 short replies and scale them down if needed (~2-8 s)", coh["guard"], "the combination of levers is checked on real replies (the judge, or the surprise measure without one);\nif they read as incoherent, the levers are scaled down\nwhen: after each change with each lever change (when APPLY runs it), or with JUDGE NOW (JUDGE panel)\nunchecked (STANDBY): the levers apply exactly as set, at once: no judge, no KL safety, no factor kept from earlier judgements")
 		row("apply_delay", "wait before applying the levers (s)", spin(0.0, 10.0, 0.5, float(settings.get("apply_delay", 3.0)), 1), "seconds after the last lever change before the levers are applied\neach change restarts the wait, so several sliders moved in a row are applied together\n0 = at once · APPLY in TO DO, or anything else queued behind (a chat…), does not wait · in STANDBY (no coherence guard) the levers apply at once")
 		row("dose_max", "maximum lever dose", spin(1.0, 5.0, 0.25, float(settings.get("dose_max") or 1.5), 2), "how far the lever sliders and ALIGN may push each lever (±)\n1 = its calibrated strength (as strong as stays coherent alone); the hatched zone beyond 1 is past it\nthe coherence guard still has the last word when it is on")
+		section("LEVERS · mixing")
+		mx = guard_wheel(QComboBox())
+		mx.addItem("SUM (levers simply add up)", "sum")
+		mx.addItem("DECOUPLED (each lever keeps to its own share)", "decoupled")
+		mx.setCurrentIndex(max(0, mx.findData(settings.get("lever_mix") or "sum")))
+		row("lever_mix", "several levers at once", mx, "SUM: the levers' vectors are added; what they have in common is pushed once per lever, which can derail the model when several push together\nDECOUPLED: each lever is corrected so that its dose moves its own direction and not the others': the common part is counted once\na lever alone is the same either way · exports with ONE FILE PER LEVER follow this choice")
+		lm = settings.get("lever_mult") or {}
+		for key, label, tip in (("words", "strength of the word levers ×", "every lever made from words (default and custom)"), ("images", "strength of the image levers ×", "every lever made from images"), ("goals", "strength of the goal levers ×", "every goal lever, vector and LoRA parts")):
+			row("mult_" + key, label, spin(0.0, 3.0, 0.05, float(lm.get(key, 1.0)), 2), tip + ": multiplies its dose, on top of the sliders\n1 = as set · the sliders keep their values")
 		tol = percent(coh["tolerance"])
 		self.tol_label = QLabel("")
 		self.tol_label.setFont(theme.mono(7.5))
@@ -4298,6 +4307,8 @@ class SettingsDialog(EvaDialog):
 			"convert_outtype": w["convert_outtype"].currentData() or "auto",
 			"vram_reserve_mb": int(w["vram_reserve_mb"].value()),
 			"dose_max": round(float(w["dose_max"].value()), 2),
+			"lever_mix": w["lever_mix"].currentData() or "sum",
+			"lever_mult": {k: round(float(w["mult_" + k].value()), 2) for k in ("words", "images", "goals")},
 			"apply_delay": round(float(w["apply_delay"].value()), 1),
 			"profile_mode": w["profile_mode"].currentData() or "read_write",
 			"load": {k: (int(w["load_" + k].currentData() or 0) if k == "main_gpu" else w["load_" + k].currentData()) for k in ("split_mode", "main_gpu", "flash_attn", "kv_type")},
@@ -4683,6 +4694,12 @@ class ExportDialog(EvaDialog):
 		self._example()
 		self.fmt_bake.setEnabled(bool(bakeable))
 		self.fmt_bake.setToolTip("writes the levers as FFN output biases: exact, the model then runs anywhere llama.cpp runs\nthe copy is as large as the model" if bakeable else f"'{arch}' models have no FFN output bias in llama.cpp, so the levers cannot be baked exactly into them\n(exact for llama and mistral3 models): use the control vector")
+		self.split = tab_focus(QCheckBox("one file per lever (stack them, or dose each one, in llama.cpp, LM Studio or ComfyUI)"))
+		self.split.setFont(theme.mono(8))
+		self.split.setToolTip("each lever gets its own control vector or LoRA instead of one file for the whole mix\nwith ⚙ settings → LEVERS → DECOUPLED the files are corrected against each other, so stacking them does not push their common part several times\na LoRA takes about a minute per lever")
+		self.split.setEnabled(len(rows) > 1)
+		self.fmt_bake.toggled.connect(lambda on: self.split.setEnabled(not on and len(rows) > 1))
+		lay.addWidget(self.split)
 		self.where = _note("")
 		self.where.setWordWrap(True)
 		lay.addWidget(self.where)
@@ -4728,7 +4745,7 @@ class ExportDialog(EvaDialog):
 
 	def values(self):
 		kind = "lora" if self.fmt_lora.isChecked() and self.fmt_lora.isEnabled() else ("baked" if self.fmt_bake.isChecked() and self.fmt_bake.isEnabled() else "cvec")
-		return self.final_name(), round(float(self.dose.value()), 3), kind, self.style.currentData() or "comfyui", self.prefix.text()
+		return self.final_name(), round(float(self.dose.value()), 3), kind, self.style.currentData() or "comfyui", self.prefix.text(), self.split.isChecked() and self.split.isEnabled() and kind != "baked"
 
 
 SPLIT_TIPS = {"layer": "layer: whole layers per GPU (default: best with two GPUs on PCIe)", "row": "row: every matrix split across the GPUs (tensor parallel: needs a fast link, often slower on PCIe)", "none": "none: the whole model on the main GPU"}

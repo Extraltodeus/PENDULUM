@@ -190,10 +190,10 @@ def peft_config(modules, rank, model_name):
 	return {"peft_type": "LORA", "task_type": "CAUSAL_LM", "base_model_name_or_path": model_name, "r": rank, "lora_alpha": rank, "lora_dropout": 0.0, "bias": "none", "fan_in_fan_out": False, "use_rslora": False, "target_modules": targets, "layers_to_transform": sorted({l for l, _g in modules}), "inference_mode": True}
 
 
-def build(session, dose, on_progress=None):
+def build(session, dose, on_progress=None, only=None):
 	engine = session.engine
 	stop = session.stop_event
-	active = session.active_vectors()
+	active = session.active_vectors() if only is None else only
 	vectors = {int(l): np.asarray(v, dtype=np.float32) * float(dose) for l, v in active.items() if l != LORA}
 	goals = dict(active.get(LORA) or {})
 	ok, why = support(engine)

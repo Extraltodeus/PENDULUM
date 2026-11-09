@@ -2,6 +2,7 @@ import numpy as np
 import torch
 
 from lens.workspace import CORPUS
+from persona import mix as MX
 from persona.coherence import read_score
 
 KL_TEXT = CORPUS[0] + " " + CORPUS[4]
@@ -116,15 +117,11 @@ def effective_gain(lever, use_gen=True):
 
 
 def combine(levers, strengths, global_scale=1.0, use_gen=True):
-	out = {}
-	for tid, s in strengths.items():
-		lever = levers.get(tid)
-		if not lever or not s:
-			continue
-		g = effective_gain(lever, use_gen) * s * global_scale
-		for l, v in unit_vectors(lever).items():
-			out[l] = out.get(l, 0.0) + g * v
-	return {l: np.asarray(v, dtype=np.float32) for l, v in out.items()}
+	return MX.combine(levers, strengths, unit_vectors, lambda lever: effective_gain(lever, use_gen), global_scale)
+
+
+def separate(levers, strengths, global_scale=1.0, use_gen=True):
+	return MX.separate(levers, strengths, unit_vectors, lambda lever: effective_gain(lever, use_gen), global_scale)
 
 
 def calibrate_gen(coh, lever, target, steps=5, on_step=None):
