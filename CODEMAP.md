@@ -80,7 +80,8 @@ This file says where things live. It does not explain the logic: read the code f
 | `todo.py` | TO DO panel |
 | `iris.py`, `evahud.py` | Persona iris (off-screen moderngl) and its NERV 2D overlay |
 | `sync.py` | INTENT / APPLIED / MEASURED sync views and band |
-| `judge.py` | JUDGE panel (view and config) |
+| `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
+| `mults.py` | STRENGTH × row: one multiplier per kind of lever |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
 | `dock.py`, `snap.py` | Bottom panels layout, splitter snapping |

@@ -148,7 +148,7 @@ class Plan:
 				return pend[0]
 			self.until = None
 		if self.auto:
-			return None if pend[0].get("held") else pend[0]
+			return next((i for i in pend if not i.get("held")), None)
 		return None
 
 	def start(self, item):

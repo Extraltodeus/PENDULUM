@@ -1266,7 +1266,7 @@ class Session:
 			self.soft = False
 
 	def judge_auto(self):
-		return not getattr(self, "defer_judge", False)
+		return not getattr(self, "defer_judge", False) and bool(self.coh_settings().get("guard_auto"))
 
 	def deferred(self, fn):
 		self.defer_judge = True
@@ -1316,7 +1316,7 @@ class Session:
 	def _apply_levers(self, how="auto"):
 		cs = self.coh_settings()
 		if how == "auto":
-			how = "full" if self.judge_auto() else "manual"
+			how = "full" if self.judge_auto() or not cs["guard"] else "manual"
 		active, free, guarded = self.split_levers()
 		self.guard_free = sorted(free)
 		use_gen = self.use_gen()

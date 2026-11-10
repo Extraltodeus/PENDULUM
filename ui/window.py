@@ -24,6 +24,7 @@ from ui.dock import Dock
 from ui.shutdown import DELAYS, Shutdown
 from ui.snap import Snapper
 from ui.models import ModelsWindow
+from ui.mults import MultBar, summary as mult_summary
 from ui.plan import CHAT, INFO, INSTANT, Eta, Plan
 from ui.presets import PresetsDialog
 from ui.sfx import SFX
@@ -303,6 +304,10 @@ class MainWindow(Frameless, QMainWindow):
 		self.b_align = button("ALIGN", "run the alignment again on the current targets (another round or two can get closer)")
 		mrow.addWidget(self.b_align)
 		self.levers_panel.body.addLayout(mrow)
+		self.mult_bar = MultBar(config.load_settings().get("lever_mult"))
+		self.mult_bar.setVisible(bool(self.ui.get("mult_bar", True)))
+		self.mult_bar.changed.connect(self.set_lever_mult)
+		self.levers_panel.body.addWidget(self.mult_bar)
 		self.levers_panel.body.addWidget(self.lever_scroll, 1)
 		self.targets = {}
 		self.align_info = {}
@@ -314,6 +319,9 @@ class MainWindow(Frameless, QMainWindow):
 		self.auto_measure.setToolTip("add a quick measure (6 prompts) after each lever change in TO DO\nit is only informative: a chat sent meanwhile goes first")
 		row.addWidget(self.auto_measure)
 		row.addStretch(1)
+		self.b_mult = toggle("× KINDS", "show or hide the STRENGTH × row: one multiplier for the word levers, one for the image levers, one for the goal levers\nwhen one is not 1 it stays written in the LEVERS title, row hidden or not", bool(self.ui.get("mult_bar", True)))
+		self.b_mult.toggled.connect(self.show_mult_bar)
+		row.addWidget(self.b_mult)
 		self.b_active = button("ACTIVE LEVERS", "choose the levers taken into account: the unchecked ones are hidden here and left out of every operation (dose 0, no alignment)\nfor every model · saved with presets")
 		self.b_presets = button("PRESETS", "save the lever settings, their goals and the system prompt, or load them back (applied at once or planned in TO DO)")
 		self.b_add = button("+ LEVER", "create a custom lever from your own words")
@@ -928,7 +936,8 @@ class MainWindow(Frameless, QMainWindow):
 
 	def apply_delay(self):
 		st = config.load_settings()
-		if not {**config.DEFAULTS["coherence"], **(st.get("coherence") or {})}["guard"]:
+		cs = {**config.DEFAULTS["coherence"], **(st.get("coherence") or {})}
+		if not cs["guard"] or not cs.get("guard_auto"):
 			return 0.0
 		return max(0.0, min(10.0, float(st.get("apply_delay", 3.0) or 0.0)))
 
@@ -1428,6 +1437,24 @@ class MainWindow(Frameless, QMainWindow):
 			return s.catalog()
 
 		self.worker.light("catalog", job)
+
+	def show_mult_bar(self, on):
+		self.mult_bar.setVisible(bool(on))
+		self.ui["mult_bar"] = bool(on)
+		self.save_ui()
+
+	def set_lever_mult(self, values):
+		st = config.load_settings()
+		st["lever_mult"] = dict(values)
+		config.save_settings(st)
+		self.worker.light("settings", lambda s, v=dict(values): s.update_settings({"lever_mult": v}, light=True))
+		self.levers_info()
+
+	def levers_info(self):
+		n_active = sum(1 for t, v in self.strengths.items() if v and not t.endswith(GO.LORA))
+		mult = mult_summary(config.load_settings().get("lever_mult"))
+		text = (f"{n_active} steering" if n_active else "drag to steer") + (f" · {mult}" if mult else "")
+		self.levers_panel.set_info(text, theme.WARN if mult else (theme.ACCENT if n_active else theme.MUTED))
 
 	def add_lens_folder(self, d):
 		def job(s, d=d):
@@ -2084,6 +2111,8 @@ class MainWindow(Frameless, QMainWindow):
 				self.plan_add("apply_settings", "unload the previous judge", lambda s: s.apply_settings())
 		elif name == "settings" and isinstance(res, dict):
 			self.judge_box.load(config.load_settings())
+			self.mult_bar.set_values(config.load_settings().get("lever_mult"))
+			self.levers_info()
 			self.lever_table.set_range(config.load_settings().get("dose_max") or 1.5)
 			if res.get("rescan") or res.get("relens"):
 				self.worker.light("catalog", lambda s, r=bool(res.get("relens")): s.catalog(refresh_lenses=r))
@@ -2279,8 +2308,7 @@ class MainWindow(Frameless, QMainWindow):
 				self.lever_table.current[lid] = sc["now"]
 		self.lever_table.scale = float((self.snap.get("guard") or {}).get("scale", 1.0)) if any(self.applied.values()) else 1.0
 		self.lever_table.update()
-		n_active = sum(1 for t, v in self.strengths.items() if v and not t.endswith(GO.LORA))
-		self.levers_panel.set_info(f"{n_active} steering" if n_active else "drag to steer", theme.ACCENT if n_active else theme.MUTED)
+		self.levers_info()
 
 	def on_event(self, kind, p):
 		if kind == "judge_live":

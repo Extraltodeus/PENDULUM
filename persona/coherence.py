@@ -68,7 +68,7 @@ B. No, it is garbled or word salad
 VARIANTS = {"plain": (JUDGE_PROMPT, ""), "examples": (JUDGE_PROMPT, EXAMPLES), "yes/no": (YESNO_PROMPT, ""), "binary": (BINARY_PROMPT, ""), "decision": (DECISION_PROMPT, "")}
 BINARY = ("Yes", "No")
 DECISION = ("A", "B")
-EXTRA_DEFAULTS = {"judge_temperature": 1.0, "judge_prompt": "", "test_prompts": [], "test_system": "", "test_tokens": 36, "test_samples": 1, "guard_mode": "uniform", "individual": 100, "guard_optimized": False, "guard_questions": 0, "calib_questions": 0, "quick_questions": 1, "quick_fallback": "blame", "calib_steps": 5, "guard_steps": 3, "blame_rounds": 3, "read_pass": 0.6, "read_fail": 4.5, "read_fallback": "blame"}
+EXTRA_DEFAULTS = {"judge_temperature": 1.0, "judge_prompt": "", "test_prompts": [], "test_system": "", "test_tokens": 36, "test_samples": 1, "guard_mode": "uniform", "guard_auto": False, "individual": 100, "guard_optimized": False, "guard_questions": 0, "calib_questions": 0, "quick_questions": 1, "quick_fallback": "blame", "calib_steps": 5, "guard_steps": 3, "blame_rounds": 3, "read_pass": 0.6, "read_fail": 4.5, "read_fallback": "blame"}
 GUARD_MODES = ("uniform", "individual", "quick", "read")
 LEGACY_MODES = {"blame": "individual"}
 SELFTEST_GOOD = [

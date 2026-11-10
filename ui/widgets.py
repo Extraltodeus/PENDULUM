@@ -3917,9 +3917,7 @@ class SettingsDialog(EvaDialog):
 		mx.addItem("SUM (levers simply add up)", "sum")
 		mx.setCurrentIndex(max(0, mx.findData(settings.get("lever_mix") or "decoupled")))
 		row("lever_mix", "several levers at once", mx, "SUM: the levers' vectors are added; what they have in common is pushed once per lever, which can derail the model when several push together\nDECOUPLED: each lever is corrected so that its dose moves its own direction and not the others': the common part is counted once\na lever alone is the same either way · exports with ONE FILE PER LEVER follow this choice")
-		lm = settings.get("lever_mult") or {}
-		for key, label, tip in (("words", "strength of the word levers ×", "every lever made from words (default and custom)"), ("images", "strength of the image levers ×", "every lever made from images"), ("goals", "strength of the goal levers ×", "every goal lever, vector and LoRA parts")):
-			row("mult_" + key, label, spin(0.0, 3.0, 0.05, float(lm.get(key, 1.0)), 2), tip + ": multiplies its dose, on top of the sliders\n1 = as set · the sliders keep their values")
+		note("strength per kind of lever (words, images, goals): the STRENGTH × row of the LEVERS panel (× KINDS shows it)")
 		tol = percent(coh["tolerance"])
 		self.tol_label = QLabel("")
 		self.tol_label.setFont(theme.mono(7.5))
@@ -4307,9 +4305,7 @@ class SettingsDialog(EvaDialog):
 			"convert_outtype": w["convert_outtype"].currentData() or "auto",
 			"vram_reserve_mb": int(w["vram_reserve_mb"].value()),
 			"dose_max": round(float(w["dose_max"].value()), 2),
-			"lever_mix": w["lever_mix"].currentData() or "decoupled",
-			"lever_mult": {k: round(float(w["mult_" + k].value()), 2) for k in ("words", "images", "goals")},
-			"apply_delay": round(float(w["apply_delay"].value()), 1),
+			"lever_mix": w["lever_mix"].currentData() or "decoupled",			"apply_delay": round(float(w["apply_delay"].value()), 1),
 			"profile_mode": w["profile_mode"].currentData() or "read_write",
 			"load": {k: (int(w["load_" + k].currentData() or 0) if k == "main_gpu" else w["load_" + k].currentData()) for k in ("split_mode", "main_gpu", "flash_attn", "kv_type")},
 			"lens_repos": [r.strip() for r in w["lens_repos"].text().split(",") if r.strip()],

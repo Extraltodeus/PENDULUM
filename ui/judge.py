@@ -12,6 +12,11 @@ from ui import eva, theme
 from ui.widgets import SegSwitch, StepSlider, button, guard_wheel, tab_focus, toggle
 
 MODES = (("uniform", "UNIFORM", "every lever under the guard is scaled down together until the replies read as coherent", "UNIF"), ("individual", "INDIVIDUAL", "only the levers changed since the last check are tried: the others keep the factor they were judged at\namong the changed ones, the one that hurts coherence the most is halved first (HALVING ROUNDS), then they are scaled together\nJUDGE NOW checks them all again", "INDIV"), ("quick", "QUICK", "a few replies per changed lever: validated at once when they read as coherent,\notherwise the full check runs (QUICK FALLBACK in CONFIG)"), ("read", "READ", "nothing is written first: the model reads its own normal replies with the levers on, and how much less likely they become decides\nsmall drop → validated at once · huge drop → scaled down by reading until it is not · in between → the judge decides (READ FALLBACK in CONFIG)\nalmost free; thresholds in CONFIG"))
+WHEN = (
+	("standby", "OFF", "no coherence check at all: the levers apply exactly as set, at once\nno judge, no KL safety, and no factor kept from earlier checks"),
+	("manual", "MANUAL", "the levers apply as set, at once: nothing is checked until you ask\nJUDGE NOW checks the levers changed since the last check and lowers the ones that derail the model"),
+	("auto", "AUTO", "every lever change is checked before it is applied, and lowered if it derails the model\nslower: each change writes or reads test replies (how: CONFIG → CHECK BY)"),
+)
 STATE_TEXT = {"ready": "READY", "loading": "LOADING", "rejected": "REJECTED", "no_vram": "NO VRAM", "error": "ERROR", "off": "NOT LOADED"}
 
 
@@ -124,7 +129,7 @@ class JudgeView(QWidget):
 		self.head(p, W)
 		area = QRectF(0, 26, W, H - 26)
 		if self.seq is None or not (self.seq["cells"] or self.seq.get("verdict")):
-			text = "no check yet · it runs when TO DO applies a lever change, or with JUDGE NOW" if self.guard_on else "coherence guard off: levers apply as set"
+			text = ("no check yet · it runs at the next lever change, or with JUDGE NOW" if self.auto else "MANUAL: the levers apply as set · JUDGE NOW checks them when you want") if self.guard_on else "OFF: the levers apply as set, nothing is checked"
 			if eva.on():
 				eva.standby(p, area.adjusted(4, 4, -4, -4), text, "STANDBY")
 			else:
@@ -377,7 +382,7 @@ class JudgeBox(QWidget):
 		self.b_skip.setMinimumWidth(self.b_now.minimumWidth())
 		self.b_skip.clicked.connect(self.skip_judge.emit)
 		self.b_skip.setVisible(False)
-		self.mode = SegSwitch(list(MODES) + [("standby", "STANDBY", "the coherence guard is off: lever changes apply exactly as set, at once\nno judge, no KL safety, no wait, and no factor kept from earlier judgements (they come back when a guard mode is picked again)", "OFF")])
+		self.mode = SegSwitch(WHEN)
 		self.mode.picked.connect(self.mode_picked)
 		row.addWidget(self.b_now, 0, Qt.AlignmentFlag.AlignLeft)
 		row.addWidget(self.b_skip, 0, Qt.AlignmentFlag.AlignLeft)
@@ -394,7 +399,8 @@ class JudgeBox(QWidget):
 		self.load(config.load_settings())
 
 	def mode_picked(self, key):
-		self.edit({"guard": False} if key == "standby" else {"guard": True, "guard_mode": key})
+		self.edit({"guard": False} if key == "standby" else {"guard": True, "guard_auto": key == "auto"})
+		self.b_now.setEnabled(key != "standby")
 
 	def set_judging(self, on):
 		on = bool(on)
@@ -453,6 +459,24 @@ class JudgeBox(QWidget):
 		self.hint.setWordWrap(True)
 		self.hint.setStyleSheet(f"color: {theme.WARN};")
 		g.addWidget(self.hint, 3, 0, 1, 3)
+		self.how = SegSwitch(MODES)
+		self.how.picked.connect(lambda key: self.edit({"guard_mode": key}))
+		hl = QVBoxLayout()
+		hl.setSpacing(2)
+		hl.addWidget(cap("CHECK BY", "how a check is done, in AUTO and with JUDGE NOW"))
+		hl.addWidget(self.how)
+		g.addLayout(hl, 4, 0, 1, 3)
+		self.b_adv = toggle("ADVANCED", "every number behind the checks: questions, steps, thresholds, reply length, calibration…\nthe defaults are fine for most uses", False)
+		theme.tag_font(self.b_adv, 7)
+		g.addWidget(self.b_adv, 5, 0, 1, 3)
+		self.adv = QWidget()
+		self.adv.setVisible(False)
+		self.b_adv.toggled.connect(self.adv.setVisible)
+		g.addWidget(self.adv, 6, 0, 1, 3)
+		outer, g = g, QGridLayout(self.adv)
+		g.setContentsMargins(0, 0, 0, 0)
+		g.setHorizontalSpacing(6)
+		g.setVerticalSpacing(3)
 		self.cfg = {}
 		rows = (
 			("guard_questions", "GUARD QUESTIONS", lambda v: spin(0, 4, int(v), special="all"), "test questions the guard asks for each measure (0 = all the test questions)"),
@@ -520,7 +544,8 @@ class JudgeBox(QWidget):
 		g.addWidget(cap("MAX LEVER DOSE"), n + 5, 0)
 		g.addWidget(self.dose, n + 5, 1, 1, 2)
 		g.setColumnStretch(1, 1)
-		g.setRowStretch(n + 6, 1)
+		outer.setColumnStretch(1, 1)
+		outer.setRowStretch(7, 1)
 		sc = QScrollArea()
 		sc.setWidgetResizable(True)
 		sc.setFrameShape(QFrame.Shape.NoFrame)
@@ -551,7 +576,9 @@ class JudgeBox(QWidget):
 				self.set_models(self.models, coh["judge"])
 				self.quiet = True
 			self.j_model.setCurrentIndex(max(0, self.j_model.findData(coh["judge"])))
-			self.mode.set_value(LEGACY_MODES.get(coh["guard_mode"], coh["guard_mode"]) if coh["guard"] else "standby")
+			self.mode.set_value(("auto" if coh.get("guard_auto") else "manual") if coh["guard"] else "standby")
+			self.b_now.setEnabled(bool(coh["guard"]))
+			self.how.set_value(LEGACY_MODES.get(coh["guard_mode"], coh["guard_mode"]))
 			self.s_tol.setValue(int(coh["tolerance"]))
 			self.s_abs.setValue(int(coh["absurdity"]))
 			self.l_tol.setText(f"limit {threshold(coh['tolerance']):.0%}")
@@ -572,14 +599,14 @@ class JudgeBox(QWidget):
 			self.dose.setValue(float(st.get("dose_max") or 1.5))
 		finally:
 			self.quiet = False
-		self.view.set_info(configured=coh["judge"], mode=LEGACY_MODES.get(coh["guard_mode"], coh["guard_mode"]), guard_on=bool(coh["guard"]), limit=threshold(coh["tolerance"]))
+		self.view.set_info(configured=coh["judge"], mode=LEGACY_MODES.get(coh["guard_mode"], coh["guard_mode"]), auto=bool(coh.get("guard_auto")), guard_on=bool(coh["guard"]), limit=threshold(coh["tolerance"]))
 
 	def edit(self, coh, top=None):
 		if self.quiet:
 			return
 		self.pending = ({**self.pending[0], **coh}, {**self.pending[1], **(top or {})})
 		if "guard_mode" in coh or "guard" in coh or "tolerance" in coh or "judge" in coh:
-			self.view.set_info(mode=coh.get("guard_mode"), guard_on=coh.get("guard"), limit=threshold(coh["tolerance"]) if "tolerance" in coh else None, configured=coh.get("judge"))
+			self.view.set_info(mode=coh.get("guard_mode"), auto=coh.get("guard_auto"), guard_on=coh.get("guard"), limit=threshold(coh["tolerance"]) if "tolerance" in coh else None, configured=coh.get("judge"))
 		if any(k in coh for k in ("judge", "tolerance", "absurdity", "guard", "guard_mode", "judge_prompt", "judge_temperature")):
 			self.hint.setText("changed: the next check uses it · JUDGE NOW checks the levers again")
 		self.save_timer.start(500)
