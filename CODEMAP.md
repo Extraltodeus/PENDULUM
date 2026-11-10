@@ -51,6 +51,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `traits.json`, `traits.py` | Default and custom traits, per-model lexicons, `TraitScorer` |
 | `profile.py` | Prompt battery, written or read profile, `summarize()` |
 | `levers.py` | Persona direction extraction, calibration, guards (uniform / individual / quick / read) |
+| `mix.py` | How several levers add up: SUM or DECOUPLED (dual directions), type multipliers, overlap measure |
 | `coherence.py` | `Coherence` (test generations, surprise, read drop) and `Judge` (second model) |
 | `target.py` | TARGET mode solver (doses from target values) |
 | `goals.py` | Identity goals: questions, checks, dose search by reading |
@@ -113,6 +114,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **`levers.VERSION`**: bump it when the extraction algorithm changes.
 - **Sliders**: they carry the user's intent, events never rewrite them; `applied` is informative.
 - **Lenses**: same shape does not mean valid; only name matches are picked automatically.
+- **Mixing**: every lever sum goes through `levers.combine` → `mix.py`; `mix.within` (set during `_apply_levers` only) names the levers decoupled together.
 - **Steering**: everything goes through `Engine.set_steering(dict)`, LoRA included (`LORA` key).
 - **llama-server**: `--control-vector-scaled FILE:STRENGTH` splits on `:`, so no absolute Windows path.
 - **Word directions**: J-lens word directions make the model name the word; levers use persona directions.
