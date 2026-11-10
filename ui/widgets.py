@@ -3913,9 +3913,9 @@ class SettingsDialog(EvaDialog):
 		row("dose_max", "maximum lever dose", spin(1.0, 5.0, 0.25, float(settings.get("dose_max") or 1.5), 2), "how far the lever sliders and ALIGN may push each lever (±)\n1 = its calibrated strength (as strong as stays coherent alone); the hatched zone beyond 1 is past it\nthe coherence guard still has the last word when it is on")
 		section("LEVERS · mixing")
 		mx = guard_wheel(QComboBox())
-		mx.addItem("SUM (levers simply add up)", "sum")
 		mx.addItem("DECOUPLED (each lever keeps to its own share)", "decoupled")
-		mx.setCurrentIndex(max(0, mx.findData(settings.get("lever_mix") or "sum")))
+		mx.addItem("SUM (levers simply add up)", "sum")
+		mx.setCurrentIndex(max(0, mx.findData(settings.get("lever_mix") or "decoupled")))
 		row("lever_mix", "several levers at once", mx, "SUM: the levers' vectors are added; what they have in common is pushed once per lever, which can derail the model when several push together\nDECOUPLED: each lever is corrected so that its dose moves its own direction and not the others': the common part is counted once\na lever alone is the same either way · exports with ONE FILE PER LEVER follow this choice")
 		lm = settings.get("lever_mult") or {}
 		for key, label, tip in (("words", "strength of the word levers ×", "every lever made from words (default and custom)"), ("images", "strength of the image levers ×", "every lever made from images"), ("goals", "strength of the goal levers ×", "every goal lever, vector and LoRA parts")):
@@ -4307,7 +4307,7 @@ class SettingsDialog(EvaDialog):
 			"convert_outtype": w["convert_outtype"].currentData() or "auto",
 			"vram_reserve_mb": int(w["vram_reserve_mb"].value()),
 			"dose_max": round(float(w["dose_max"].value()), 2),
-			"lever_mix": w["lever_mix"].currentData() or "sum",
+			"lever_mix": w["lever_mix"].currentData() or "decoupled",
 			"lever_mult": {k: round(float(w["mult_" + k].value()), 2) for k in ("words", "images", "goals")},
 			"apply_delay": round(float(w["apply_delay"].value()), 1),
 			"profile_mode": w["profile_mode"].currentData() or "read_write",

@@ -125,6 +125,7 @@ DEFAULTS = {
 	"model_dirs": [],
 	"n_ctx": 8192,
 	"apply_delay": 3.0,
+	"lever_mix": "decoupled",
 	"vram_reserve_mb": 900,
 	"lens_device": "auto",
 	"last_model": "",
