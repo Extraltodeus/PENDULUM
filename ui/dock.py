@@ -13,6 +13,7 @@ FLOOR = 90
 REST = -1
 ZONE = 34
 WINDOW_ROWS = 3
+ROW_WORDS = ("TOP", "MIDDLE", "BOTTOM")
 COL_SHARE = 0.45
 
 
@@ -168,7 +169,7 @@ class WindowBar(QWidget):
 			self.win.toggle_max()
 
 	def contextMenuEvent(self, e):
-		self.win.dock.menu(e.globalPos())
+		self.win.dock.menu(e.globalPos(), None, self.win.key)
 
 
 class PanelWindow(Frameless, QWidget):
@@ -191,7 +192,7 @@ class PanelWindow(Frameless, QWidget):
 		inner = QVBoxLayout(self.body)
 		inner.setContentsMargins(0, 0, 0, 0)
 		inner.setSpacing(0)
-		self.empty = QLabel(f"drag panel titles here\n\nPANELS → MOVE … TO WINDOW {number} does it too")
+		self.empty = QLabel("drag panel titles here\n\nor right-click: BRING INTO THIS WINDOW")
 		self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
 		theme.tag_font(self.empty, 8.5)
 		inner.addWidget(self.empty, 1)
@@ -240,6 +241,10 @@ class PanelWindow(Frameless, QWidget):
 		e.ignore()
 		QTimer.singleShot(0, lambda: self.dock.close_window(self.key))
 
+	def contextMenuEvent(self, e):
+		if not self.dock.over_panel(e.globalPos(), self.key):
+			self.dock.menu(e.globalPos(), None, self.key)
+
 	def hideEvent(self, e):
 		self.edge_filter._set(None)
 		super().hideEvent(e)
@@ -253,7 +258,7 @@ class PanelWindow(Frameless, QWidget):
 
 
 class Dock(QObject):
-	def __init__(self, win, rows, panels, on_change=None, more=None, sizes=None, area=None, on_reset=None, cols=None, col_area=None):
+	def __init__(self, win, rows, panels, on_change=None, more=None, sizes=None, area=None, on_reset=None, cols=None, col_area=None, blank=None):
 		super().__init__(win)
 		self.win = win
 		self.rows = {name: sp for name, sp, _box in rows}
@@ -293,6 +298,9 @@ class Dock(QObject):
 				p.setMouseTracking(True)
 		for sp in self.rows.values():
 			sp.installEventFilter(self)
+		self.blank = blank if blank is not None else (col_area if col_area is not None else area)
+		if self.blank is not None:
+			self.blank.installEventFilter(self)
 		self.reset(False)
 
 	def host_of(self, row):
@@ -417,9 +425,16 @@ class Dock(QObject):
 	def row_empty(self, name):
 		return not any(self.is_shown(k) for s in self.slots[name] for k in s)
 
-	def col_zone(self, name):
-		a = self.col_area
+	def main_rect(self):
+		a = self.col_area if self.col_area is not None else self.area
 		r = QRect(a.mapTo(self.win, QPoint(0, 0)), a.size())
+		if r.width() < 40 and self.blank is not None:
+			b = QRect(self.blank.mapTo(self.win, QPoint(0, 0)), self.blank.size())
+			r = QRect(b.left(), r.top(), b.width(), max(40, b.bottom() - r.top()))
+		return r
+
+	def col_zone(self, name):
+		r = self.main_rect()
 		return QRect(r.left(), r.top(), ZONE, r.height()) if self.cols.index(name) == 0 else QRect(r.right() - ZONE + 1, r.top(), ZONE, r.height())
 
 	def along(self, name, w):
@@ -443,7 +458,8 @@ class Dock(QObject):
 			return QRect(above[-1].left(), above[-1].bottom() - ZONE + 1, above[-1].width(), ZONE)
 		w = self.host_win(host)
 		a = w.body if host in self.windows else self.area
-		return QRect(a.mapTo(w, QPoint(0, 0)), a.size()) if a is not None else w.rect()
+		r = QRect(a.mapTo(w, QPoint(0, 0)), a.size()) if a is not None else w.rect()
+		return self.main_rect() if host == "main" and r.width() < 40 else r
 
 	def at(self, gpos):
 		host = self.host_at(gpos)
@@ -492,6 +508,11 @@ class Dock(QObject):
 			if name is not None:
 				self.fit_mins(name)
 			return False
+		if t == QEvent.Type.ContextMenu and obj is self.blank:
+			if self.over_panel(e.globalPos(), "main"):
+				return False
+			self.menu(e.globalPos(), None, "main")
+			return True
 		key = self.key_of(obj)
 		test = None
 		if key is None:
@@ -883,62 +904,112 @@ class Dock(QObject):
 		for name in self.cols + [n for n in self.rows if n not in self.cols]:
 			self.fit_mins(name)
 
-	def menu(self, gpos, key=None):
-		m = StayMenu(self.win)
+	def entry_row(self, host, key):
+		return self.windows[host].rows[0][0] if host in self.windows else self.defs[key]["row"]
+
+	def host_label(self, host):
+		return f"WINDOW {self.windows[host].number}" if host in self.windows else "THE MAIN WINDOW"
+
+	def lives_in(self, key):
+		here = self.where(key)
+		return self.host_of(here[0]) if here is not None else None
+
+	def bring(self, key, host):
+		row = self.entry_row(host, key)
+		if key in self.floats:
+			self.dock_in(key, row)
+			self.set_shown(key, True)
+			return
+		self.move_to(key, row)
+		self.set_shown(key, True)
+
+	def show_from(self, key, on, host):
+		if on and not self.is_shown(key) and key not in self.floats and self.lives_in(key) != host:
+			self.bring(key, host)
+			return
+		self.set_shown(key, on)
+
+	def over_panel(self, gpos, host):
+		return any(k not in self.floats and p.isVisible() and self.lives_in(k) == host and p.rect().contains(p.mapFromGlobal(gpos)) for k, p in self.panels.items())
+
+	def menu(self, gpos, key=None, host=None):
+		if host is None:
+			host = (self.lives_in(key) if key is not None else self.host_at(gpos)) or "main"
+		here = "THIS WINDOW" if host in self.windows else "THE MAIN WINDOW"
+		m = StayMenu(self.host_win(host))
 		m.setFont(theme.ui(8))
-		menu_title(m, "PANELS")
+		menu_title(m, f"PANELS · WINDOW {self.windows[host].number}" if host in self.windows else "PANELS")
+		away = []
 		for k, label in self.labels.items():
-			here = self.where(k)
-			host = self.host_of(here[0]) if here is not None else "main"
-			a = m.addAction(label + (" · OWN WINDOW" if k in self.floats else (f" · WINDOW {self.windows[host].number}" if host in self.windows else "")))
+			at = self.lives_in(k)
+			far = k in self.floats or at != host
+			if far:
+				away.append(k)
+			where = "ITS OWN WINDOW" if k in self.floats else self.host_label(at)
+			a = m.addAction(label + (f" · IN {where}" if far else ""))
 			a.setCheckable(True)
 			a.setChecked(self.is_shown(k))
-			a.setToolTip("shown or hidden" + (" (it lives in its own window)" if k in self.floats else ""))
-			a.toggled.connect(lambda on, k=k: self.set_shown(k, on))
+			a.setToolTip("shown or hidden" + ("" if not far else (f"\nit is shown in {where.lower()}: BRING INTO {here} below moves it here" if self.is_shown(k) else ("\nit lives in its own window" if k in self.floats else f"\nhidden for now: ticking it shows it here, in {here.lower()}"))))
+			a.toggled.connect(lambda on, k=k: self.show_from(k, on, host))
+		if away:
+			sub = m.addMenu(f"BRING INTO {here}")
+			sub.setFont(theme.ui(8))
+			sub.setToolTipsVisible(True)
+			for k in away:
+				a = sub.addAction(self.labels[k])
+				a.setToolTip("move it here and show it" + ("" if host in self.windows else " (in the row it has by default)"))
+				a.triggered.connect(lambda _c=False, k=k: (m.close(), self.bring(k, host)))
 		if self.more is not None:
 			m.addSeparator()
 			self.more(m)
 		if key is not None:
 			m.addSeparator()
 			name = self.labels[key]
+			at = self.where(key)
+			own = self.host_of(at[0]) if at is not None else host
 			if key in self.floats:
 				a = m.addAction(f"DOCK {name}")
-				a.setToolTip("put it back into the main window, where it was\n(double-clicking its title does it too)")
+				a.setToolTip("put it back where it was before it got its own window\n(double-clicking its title does it too)")
 				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.dock_in(k)))
 			else:
 				a = m.addAction(f"FLOAT {name}")
 				a.setToolTip("give it its own window, to put anywhere (another screen for instance)\n(double-clicking its title, or dragging it out of the window, does it too)")
 				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.float_out(k)))
-			at = self.where(key)
-			for row in self.main_rows:
+			for n, row in enumerate(self.host_rows(own)):
 				if at is not None and at[0] == row:
 					continue
-				a = m.addAction(f"MOVE {name} TO THE {row.upper()} ROW")
-				a.setToolTip("at the right end of that row of the main window · dragging its title does it too: onto another panel to place it precisely\n(edges: next to it or stacked with it · middle: swap), or onto the edge of the window where an empty row would be")
-				a.triggered.connect(lambda _c=False, k=key, r=row: (m.close(), self.move_to(k, r)))
-			for n, col in enumerate(self.cols):
+				a = m.addAction(f"MOVE {name} TO THE {ROW_WORDS[min(n, 2)]} ROW")
+				a.setToolTip(f"at the right end of that row of {self.host_label(own).lower()} · dragging its title does it too: onto another panel to place it precisely\n(edges: next to it or stacked with it · middle: swap), or onto the edge of the window where an empty row would be")
+				a.triggered.connect(lambda _c=False, k=key, r=row: (m.close(), self.dock_in(k, r) if k in self.floats else self.move_to(k, r)))
+			for n, col in enumerate(self.cols if own == "main" else []):
 				if at is not None and at[0] == col:
 					continue
 				a = m.addAction(f"MOVE {name} TO THE {'LEFT' if n == 0 else 'RIGHT'} COLUMN")
 				a.setToolTip("a column takes the whole height of the main window, next to the rows: handy for a long list of levers\ndragging its title onto the left or right edge of the window does it too")
-				a.triggered.connect(lambda _c=False, k=key, r=col: (m.close(), self.move_to(k, r)))
-			for wk, w in self.windows.items():
-				if at is not None and self.host_of(at[0]) == wk:
+				a.triggered.connect(lambda _c=False, k=key, r=col: (m.close(), self.dock_in(k, r) if k in self.floats else self.move_to(k, r)))
+			for h in ["main"] + list(self.windows):
+				if h == own and key not in self.floats:
 					continue
-				a = m.addAction(f"MOVE {name} TO WINDOW {w.number}")
-				a.setToolTip("into that extra window (dragging its title there does it too)")
-				a.triggered.connect(lambda _c=False, k=key, wk=wk: (m.close(), self.move_to(k, self.windows[wk].rows[0][0])))
+				if h == "main" and key in self.floats:
+					continue
+				a = m.addAction(f"MOVE {name} TO {self.host_label(h)}")
+				a.setToolTip("into that window (dragging its title there does it too)")
+				a.triggered.connect(lambda _c=False, k=key, h=h: (m.close(), self.bring(k, h)))
 			a = m.addAction(f"MOVE {name} TO A NEW WINDOW")
 			a.setToolTip("opens an extra window and puts this panel in it")
-			a.triggered.connect(lambda _c=False, k=key: (m.close(), self.move_to(k, self.add_window().rows[0][0])))
+			a.triggered.connect(lambda _c=False, k=key: (m.close(), self.bring(k, self.add_window().key)))
 			if at is not None and len(self.slots[at[0]][at[1]]) == 2:
 				u = m.addAction(f"UNSTACK {name}")
 				u.setToolTip("put it back in its own place, right of the other one\n(dragging its title onto the left or right edge of a panel does it too)")
 				u.triggered.connect(lambda _c=False, k=key: (m.close(), self.unstack(k)))
 		m.addSeparator()
 		n = m.addAction("NEW WINDOW")
-		n.setToolTip("an empty extra window with its own rows, to lay panels out on another screen: drag their titles into it\nclosing it sends its panels back to the main window")
+		n.setToolTip("an empty extra window with its own rows, to lay panels out on another screen: drag their titles into it, or right-click in it\nclosing it sends its panels back to the main window")
 		n.triggered.connect(lambda _c=False: (m.close(), self.add_window()))
+		if host in self.windows:
+			c = m.addAction(f"CLOSE WINDOW {self.windows[host].number}")
+			c.setToolTip("its panels go back to the main window")
+			c.triggered.connect(lambda _c=False, h=host: (m.close(), self.close_window(h)))
 		r = m.addAction("RESET THE LAYOUT")
 		r.setToolTip("every panel back to its original place in the main window, shown, with its original size (extra windows are closed)")
 		r.triggered.connect(lambda _c=False: (m.close(), self.reset()))

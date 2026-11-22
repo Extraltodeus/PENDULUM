@@ -544,14 +544,15 @@ class MainWindow(Frameless, QMainWindow):
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
-		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset, cols=[(name, self.col_splits[name], self.col_boxes[name]) for name in ("left", "right")], col_area=self.csplit)
+		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset, cols=[(name, self.col_splits[name], self.col_boxes[name]) for name in ("left", "right")], col_area=self.csplit, blank=self.centralWidget())
 		self.dock.add_grip(self.iris, "iris", self.iris_grip)
 		saved = self.legacy_dock()
 		self.dock.load(saved)
 		if self.prefs.get("sync_place", "band") != "band" and not any(key in str(saved.get("rows")) + str(saved.get("floating")) for key, _l, _p, _s in SYNC_PANELS):
 			for key, _l, _p, _s in SYNC_PANELS:
 				self.dock.set_shown(key, False)
-		self.header.buttons["panels"].clicked.connect(lambda: self.dock.menu(QCursor.pos()))
+		self.header.buttons["panels"].clicked.connect(lambda: self.dock.menu(QCursor.pos(), None, "main"))
+		self.panels_breath = Breath(self.header.buttons["panels"])
 		self.shutdown = Shutdown(self, self.list_idle, int(self.ui.get("shutdown_min") or 15), log=self.log.add, sfx=SFX.play, force=bool(self.ui.get("shutdown_force")))
 		self.shutdown.changed.connect(self.show_shutdown)
 		self.todo.b_off.toggled.connect(self.shutdown.set_armed)
@@ -616,6 +617,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.rows_seen = seen
 		self.sync_band.lead()
 		self.snapper.apply()
+		if getattr(self, "panels_breath", None) is not None:
+			self.panels_breath.set_on(not any(self.dock.is_shown(k) for k in self.dock.panels))
 
 	def apply_rows(self):
 		boxes = self.row_boxes()
