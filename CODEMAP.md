@@ -23,7 +23,7 @@ This file says where things live. It does not explain the logic: read the code f
 ## engine/ : llama.cpp and weights
 | File | Role |
 |---|---|
-| `llama.py` | `ctypes` bindings, struct layout check |
+| `llama.py` | `ctypes` bindings; picks the struct layout that matches the loaded llama.cpp (`pick_layout`) |
 | `llamadist.py` | Find or download a llama.cpp build |
 | `runtime.py` | `Engine`: load, tokenize, generate, residual capture, control vectors, live LoRA |
 | `gpus.py` | Multi-GPU load planner (`llama-fit-params`), VRAM reserves |
@@ -85,10 +85,10 @@ This file says where things live. It does not explain the logic: read the code f
 | `mults.py` | STRENGTH × row: one multiplier per kind of lever |
 | `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog |
 | `lensgrid.py` | LENS GRID panel: layers × tokens, hover card, lever tint |
-| `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, alternative to the iris |
+| `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, pinned words, search (`CloudBox`) |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
-| `dock.py`, `snap.py` | Panels layout over the three rows (move, stack, hide, float, drop on an empty row, reset), splitter snapping |
+| `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), splitter snapping |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
 | `theme.py`, `eva.py` | Styles, accents, NERV drawing primitives |
@@ -124,6 +124,8 @@ This file says where things live. It does not explain the logic: read the code f
 - **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.
 - **Row widths**: `Dock.fit_mins` scales the minimum widths of a row to the screen (handles included) after every visibility change, else Qt widens the window past the screen.
 - **Row heights**: `MainWindow.row_h` + `apply_rows`; the middle row keeps its height, the two others share the rest.
+- **Dock hosts**: a row belongs to the main window or to a `PanelWindow` (`host_of`); columns (`Dock.cols`) are vertical splitters of the main window and never stack two panels in one slot.
+- **llama.cpp ABI**: a new field in `llama_model_params` / `llama_context_params` needs a new layout in `MODEL_LAYOUTS` / `CONTEXT_LAYOUTS`; every layout keeps a 128-byte tail so a larger struct returned by value cannot overflow.
 - **Export name**: the model tag is added when the export runs (`export(tag=True)`), not when the dialog closes.
 - **Steering**: everything goes through `Engine.set_steering(dict)`, LoRA included (`LORA` key).
 - **llama-server**: `--control-vector-scaled FILE:STRENGTH` splits on `:`, so no absolute Windows path.

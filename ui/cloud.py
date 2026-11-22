@@ -4,12 +4,14 @@ import time
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QRadialGradient
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QToolTip, QVBoxLayout, QWidget
 
 from ui import eva, theme
+from ui.widgets import button, hscroll
 
 PER_CLOUD = 16
 NEUTRAL = 22
+EXTRA = 10
 NO_AXIS = 0.005
 EMPTY = "concept cloud: every lever is a cloud of the words it is read with\nprofile a model to fill it with the concepts the model itself brings up"
 
@@ -21,6 +23,8 @@ def clean(s):
 class CloudView(QWidget):
 	traitHovered = Signal(int)
 	traitPinned = Signal(int)
+	pinsChanged = Signal(object)
+	found = Signal(int)
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -34,6 +38,8 @@ class CloudView(QWidget):
 		self.hover = -1
 		self.pinned = -1
 		self.word_at = None
+		self.pins = []
+		self.query = ""
 		self.t0 = time.time()
 		self.stale = True
 		self.timer = QTimer(self)
@@ -62,6 +68,32 @@ class CloudView(QWidget):
 		if i != self.hover:
 			self.hover = i
 			self.update()
+
+	def set_pins(self, pins, tell=False):
+		self.pins = list(dict.fromkeys(str(w).strip().lower() for w in pins or [] if str(w).strip()))
+		self.stale = True
+		self.update()
+		if tell:
+			self.pinsChanged.emit(list(self.pins))
+
+	def set_query(self, text):
+		text = (text or "").strip().lower()
+		if text != self.query:
+			self.query = text
+			self.stale = True
+			self.update()
+
+	def matches(self, it):
+		q = self.query
+		return bool(q) and (q in it["text"].lower() or q in (it.get("en") or "").lower())
+
+	def keep(self, it):
+		return it["text"].lower() in self.pins or self.matches(it)
+
+	def chosen(self, items, n):
+		items = sorted(items, key=lambda w: (not self.keep(w), -w["w"]))
+		forced = sum(1 for w in items if self.keep(w))
+		return items[:max(n, min(forced, n + EXTRA))]
 
 	def set_live(self, delta):
 		d = np.asarray(delta, dtype=np.float32)
@@ -103,11 +135,11 @@ class CloudView(QWidget):
 			for side, sign in (("lex_plus", 1.0), ("lex_minus", -1.0)):
 				for n, s in enumerate(tr.get(side) or []):
 					text = clean(s)
-					if text and text.lower() not in have and sum(1 for w in out[k] if (w["tv"] > 0) == (sign > 0)) < PER_CLOUD // 2:
+					if text and text.lower() not in have and (sum(1 for w in out[k] if (w["tv"] > 0) == (sign > 0)) < PER_CLOUD // 2 or text.lower() in self.pins or (self.query and self.query in text.lower())):
 						have.add(text.lower())
 						out[k].append({"text": text, "en": "", "w": 0.12 * (1.0 - n / 30.0), "tv": sign * 0.02, "lift": None, "p": None, "own": False})
-			out[k] = sorted(out[k], key=lambda w: -w["w"])[:PER_CLOUD]
-		return traits, out, sorted(rest, key=lambda w: -w["w"])[:NEUTRAL]
+			out[k] = self.chosen(out[k], PER_CLOUD)
+		return traits, out, self.chosen(rest, NEUTRAL)
 
 	def pack(self, items, cx, cy, radius, taken):
 		placed = []
@@ -160,6 +192,8 @@ class CloudView(QWidget):
 				self.words += self.pack(items, c["x"] + c["ux"] * d, c["y"] + c["uy"] * d, c["r"] * 0.78, taken)
 		items = [dict(it, px=self.size_of(it["w"]) * 0.9, k=-1) for it in rest]
 		self.words += self.pack(items, cx, cy, min(rx, ry) * 0.55, taken)
+		n = sum(1 for w in self.words if self.matches(w)) if self.query else -1
+		QTimer.singleShot(0, lambda n=n: self.found.emit(n))
 
 	def drift(self, k, t):
 		return 3.0 * math.sin(t * 0.31 + k * 1.3), 2.2 * math.cos(t * 0.23 + k * 2.1)
@@ -204,7 +238,8 @@ class CloudView(QWidget):
 		for wd in self.words:
 			k = wd["k"]
 			dx, dy = self.drift(k, t) if k >= 0 else (2.0 * math.sin(t * 0.2), 1.5 * math.cos(t * 0.17))
-			dim = focus >= 0 and k != focus
+			pin, hit = wd["text"].lower() in self.pins, self.matches(wd)
+			dim = (focus >= 0 and k != focus and not pin) or (bool(self.query) and not hit and not pin)
 			if k < 0:
 				col, alpha = theme.TEXT, 70 + int(110 * wd["w"])
 			else:
@@ -212,10 +247,15 @@ class CloudView(QWidget):
 				alpha = (150 + int(105 * wd["w"])) if wd["own"] else 120
 			if dim:
 				alpha = int(alpha * 0.28)
-			hot = self.word_at is wd
+			hot = self.word_at is wd or hit
+			box = wd["rect"].translated(dx, dy)
+			if pin or hit:
+				p.setBrush(theme.qc("#000000", 200))
+				p.setPen(QPen(theme.qc(theme.TEXT if pin else theme.ACCENT2, 230), 1.0, Qt.PenStyle.SolidLine if pin else Qt.PenStyle.DotLine))
+				p.drawRect(box.adjusted(-1, 0, 1, 0))
 			p.setFont(wd["font"])
-			p.setPen(theme.qc("#ffffff" if hot else col, 255 if hot else alpha))
-			p.drawText(wd["rect"].translated(dx, dy), Qt.AlignmentFlag.AlignCenter, wd["text"])
+			p.setPen(theme.qc("#ffffff" if hot or pin else col, 255 if hot or pin else alpha))
+			p.drawText(box, Qt.AlignmentFlag.AlignCenter, wd["text"])
 		for c in self.clouds:
 			tr = c["tr"]
 			dx, dy = self.drift(c["k"], t)
@@ -264,10 +304,16 @@ class CloudView(QWidget):
 		if tr is not None:
 			lines.append(f"{tr['name']}: {'+ ' + str(tr.get('plus') or '') if wd['tv'] > 0 else '− ' + str(tr.get('minus') or '')}" + (f" ({wd['tv']:+.2f})" if wd["own"] else ""))
 		lines.append(f"brought up by the model itself: lift {wd['lift']:.2f} · p {wd['p']:.4f}" if wd["own"] else "one of the words this lever is measured with (not a concept of the profile)")
+		lines.append("click: unpin it" if wd["text"].lower() in self.pins else "click: pin it (it stays lit and is always kept in its cloud)")
 		QToolTip.showText(e.globalPosition().toPoint(), "\n".join(lines), self)
 
 	def mousePressEvent(self, e):
 		if e.button() != Qt.MouseButton.LeftButton:
+			return
+		wd = next((w for w in self.words if w["rect"].adjusted(-3, -3, 3, 3).contains(e.position())), None)
+		if wd is not None:
+			key = wd["text"].lower()
+			self.set_pins([w for w in self.pins if w != key] if key in self.pins else self.pins + [key], True)
 			return
 		k = self.cloud_at(e.position())
 		self.pinned = -1 if k == self.pinned else k
@@ -280,3 +326,62 @@ class CloudView(QWidget):
 			self.hover = -1
 			self.traitHovered.emit(-1)
 		self.update()
+
+
+class CloudBox(QWidget):
+	def __init__(self, parent=None):
+		super().__init__(parent)
+		lay = QVBoxLayout(self)
+		lay.setContentsMargins(0, 0, 0, 0)
+		lay.setSpacing(3)
+		self.view = CloudView()
+		lay.addWidget(self.view, 1)
+		row = QHBoxLayout()
+		row.setContentsMargins(0, 0, 0, 0)
+		row.setSpacing(6)
+		self.find = QLineEdit()
+		self.find.setFont(theme.mono(8.5))
+		self.find.setPlaceholderText("find a word…")
+		self.find.setClearButtonEnabled(True)
+		self.find.setMaximumWidth(220)
+		self.find.setToolTip("type a part of a word (or of its English reading): the matching words light up and are brought into their cloud, the others dim\nit looks in the concepts of the profile and in the words each lever is measured with")
+		hscroll(self.find)
+		self.find.textChanged.connect(self.view.set_query)
+		row.addWidget(self.find, 1)
+		self.info = QLabel("")
+		theme.tag_font(self.info, 7.5)
+		self.info.setMinimumWidth(20)
+		row.addWidget(self.info, 2)
+		self.b_unpin = button("UNPIN ALL", "release every pinned word")
+		self.b_unpin.clicked.connect(lambda: self.view.set_pins([], True))
+		row.addWidget(self.b_unpin)
+		lay.addLayout(row)
+		self.count = -1
+		self.view.found.connect(self.on_found)
+		self.view.pinsChanged.connect(lambda _p: self.show_info())
+		self.restyle()
+		self.show_info()
+
+	def restyle(self):
+		self.info.setStyleSheet(f"color: {theme.MUTED};")
+		self.view.restyle()
+
+	def on_found(self, n):
+		self.count = n
+		self.show_info()
+
+	def show_info(self):
+		pins = self.view.pins
+		parts = []
+		if self.count >= 0:
+			parts.append(f"{self.count} found" if self.count else "nothing found")
+		if pins:
+			parts.append("pinned: " + " · ".join(pins))
+		text = "   ".join(parts) if parts else "click a word to pin it"
+		self.info.setText(eva.elide(self.info.font(), text, max(40, self.info.width() - 4)))
+		self.info.setToolTip(text)
+		self.b_unpin.setVisible(bool(pins))
+
+	def resizeEvent(self, e):
+		super().resizeEvent(e)
+		self.show_info()

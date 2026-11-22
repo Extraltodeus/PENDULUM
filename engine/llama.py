@@ -31,13 +31,14 @@ DEV_CPU = 0
 DEV_GPU = 1
 
 
-class ModelParams(ctypes.Structure):
-	_fields_ = [
+def model_fields(lazy):
+	return [
 		("devices", c_void_p),
 		("tensor_buft_overrides", c_void_p),
 		("n_gpu_layers", c_int32),
 		("split_mode", c_int32),
 		("load_mode", c_int32),
+	] + ([("lazy_mode", c_int32)] if lazy else []) + [
 		("main_gpu", c_int32),
 		("tensor_split", ctypes.POINTER(c_float)),
 		("progress_callback", c_void_p),
@@ -53,8 +54,8 @@ class ModelParams(ctypes.Structure):
 	]
 
 
-class ContextParams(ctypes.Structure):
-	_fields_ = [
+def context_fields(moe):
+	return [
 		("n_ctx", c_uint32),
 		("n_batch", c_uint32),
 		("n_ubatch", c_uint32),
@@ -76,11 +77,12 @@ class ContextParams(ctypes.Structure):
 		("yarn_beta_fast", c_float),
 		("yarn_beta_slow", c_float),
 		("yarn_orig_ctx", c_uint32),
-		("defrag_thold", c_float),
+	] + ([] if moe else [("defrag_thold", c_float)]) + [
 		("cb_eval", c_void_p),
 		("cb_eval_user_data", c_void_p),
 		("type_k", c_int32),
 		("type_v", c_int32),
+	] + ([("moe_cache_size", c_size_t), ("moe_cache_cpu_share", c_float)] if moe else []) + [
 		("abort_callback", c_void_p),
 		("abort_callback_data", c_void_p),
 		("embeddings", c_bool),
@@ -94,6 +96,26 @@ class ContextParams(ctypes.Structure):
 		("ctx_other", c_void_p),
 		("_tail", ctypes.c_uint8 * 128),
 	]
+
+
+class ModelParams(ctypes.Structure):
+	_fields_ = model_fields(False)
+
+
+class ModelParamsLazy(ctypes.Structure):
+	_fields_ = model_fields(True)
+
+
+class ContextParams(ctypes.Structure):
+	_fields_ = context_fields(False)
+
+
+class ContextParamsMoe(ctypes.Structure):
+	_fields_ = context_fields(True)
+
+
+MODEL_LAYOUTS = (ModelParamsLazy, ModelParams)
+CONTEXT_LAYOUTS = (ContextParamsMoe, ContextParams)
 
 
 class Batch(ctypes.Structure):
@@ -112,11 +134,7 @@ SIGNATURES = {
 	"llama_backend_init": (None,),
 	"llama_log_set": (None, c_void_p, c_void_p),
 	"llama_max_devices": (c_size_t,),
-	"llama_model_default_params": (ModelParams,),
-	"llama_context_default_params": (ContextParams,),
-	"llama_model_load_from_file": (c_void_p, c_char_p, ModelParams),
 	"llama_model_free": (None, c_void_p),
-	"llama_init_from_model": (c_void_p, c_void_p, ContextParams),
 	"llama_free": (None, c_void_p),
 	"llama_model_n_embd": (c_int32, c_void_p),
 	"llama_model_n_layer": (c_int32, c_void_p),
@@ -199,7 +217,12 @@ class Lib:
 		self.llama_log_set(ctypes.cast(self._log_cb, c_void_p), None)
 		self.ggml_backend_load_all_from_path(self.dir.encode())
 		self.llama_backend_init()
-		self.check_layout()
+		self.model_params, self.context_params = self.pick_layout()
+		for name, sig in (("llama_model_load_from_file", (c_void_p, c_char_p, self.model_params)), ("llama_init_from_model", (c_void_p, c_void_p, self.context_params))):
+			fn = self._lookup(name)
+			fn.restype = sig[0]
+			fn.argtypes = list(sig[1:])
+			setattr(self, name, fn)
 
 	def _lookup(self, name):
 		for lib in reversed(self._libs):
@@ -216,16 +239,30 @@ class Lib:
 		except Exception:
 			pass
 
-	def check_layout(self):
-		mp = self.llama_model_default_params()
-		cp = self.llama_context_default_params()
-		problems = []
-		if mp.split_mode != SPLIT_LAYER or mp.main_gpu != 0 or mp.n_gpu_layers not in (-1, 999) or not mp.use_extra_bufts:
-			problems.append("llama_model_params")
-		if (cp.n_batch, cp.n_ubatch, cp.n_seq_max) != (2048, 512, 1) or abs(cp.yarn_ext_factor + 1.0) > 1e-6 or cp.type_k != GGML_TYPE_F16 or not cp.offload_kqv:
-			problems.append("llama_context_params")
+	def model_ok(self, mp):
+		return mp.split_mode == SPLIT_LAYER and mp.main_gpu == 0 and mp.n_gpu_layers in (-1, 999) and bool(mp.use_extra_bufts) and not mp.vocab_only and not mp.no_alloc
+
+	def context_ok(self, cp):
+		return (cp.n_batch, cp.n_ubatch, cp.n_seq_max) == (2048, 512, 1) and abs(cp.yarn_ext_factor + 1.0) < 1e-6 and cp.type_k == GGML_TYPE_F16 and cp.type_v == GGML_TYPE_F16 and bool(cp.offload_kqv) and not cp.embeddings
+
+	def pick_layout(self):
+		picked, problems = [], []
+		for name, layouts, ok in (("llama_model_default_params", MODEL_LAYOUTS, self.model_ok), ("llama_context_default_params", CONTEXT_LAYOUTS, self.context_ok)):
+			fn = self._lookup(name)
+			fn.argtypes = []
+			found = None
+			for layout in layouts:
+				fn.restype = layout
+				if ok(fn()):
+					found = layout
+					break
+			if found is None:
+				problems.append(name.replace("_default", ""))
+			picked.append(found)
+			setattr(self, name, fn)
 		if problems:
-			raise RuntimeError(f"llama.cpp ABI mismatch ({', '.join(problems)}): the DLLs in {self.dir} do not match the bindings")
+			raise RuntimeError(f"llama.cpp ABI mismatch ({', '.join(problems)}): the DLLs in {self.dir} do not match any layout the bindings know")
+		return picked
 
 	def devices(self):
 		out = []

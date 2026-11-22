@@ -12,6 +12,8 @@ EDGE_H = 0.2
 FLOOR = 90
 REST = -1
 ZONE = 34
+WINDOW_ROWS = 3
+COL_SHARE = 0.45
 
 
 class StayMenu(QMenu):
@@ -132,13 +134,136 @@ class FloatWindow(Frameless, QWidget):
 		p.end()
 
 
+class WindowBar(QWidget):
+	def __init__(self, win, label):
+		super().__init__(win)
+		self.win = win
+		self.setFixedHeight(24)
+		self.setCursor(Qt.CursorShape.SizeAllCursor)
+		self.setToolTip("drag to move this window · double-click: full screen or back\ndrag panel titles into it: onto a panel, or onto an edge where a row is empty")
+		row = QHBoxLayout(self)
+		row.setContentsMargins(6, 0, 0, 0)
+		row.setSpacing(4)
+		self.name = QLabel(label)
+		theme.tag_font(self.name, 8, True)
+		self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+		row.addWidget(self.name, 1)
+		for kind, fn, hint in (("max", win.toggle_max, "full screen or back (double-click the bar does the same)"), ("close", win.close, "close this window: its panels go back to the main window")):
+			b = WindowButton(kind)
+			b.setFixedSize(26, 20)
+			b.setToolTip(hint)
+			b.clicked.connect(fn)
+			row.addWidget(b)
+		self.restyle()
+
+	def restyle(self):
+		self.name.setStyleSheet(f"color: {theme.ACCENT2}; background: transparent;")
+
+	def mousePressEvent(self, e):
+		if e.button() == Qt.MouseButton.LeftButton:
+			self.win.drag_from(e.globalPosition().toPoint())
+
+	def mouseDoubleClickEvent(self, e):
+		if e.button() == Qt.MouseButton.LeftButton:
+			self.win.toggle_max()
+
+	def contextMenuEvent(self, e):
+		self.win.dock.menu(e.globalPos())
+
+
+class PanelWindow(Frameless, QWidget):
+	def __init__(self, dock, key, number):
+		super().__init__(dock.win, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+		self.dock = dock
+		self.key = key
+		self.number = number
+		self.setWindowTitle(f"Pendulum · window {number}")
+		self.setStyleSheet(theme.STYLE)
+		self.setMinimumSize(320, 220)
+		self.edge_filter = EdgeFilter(self)
+		QApplication.instance().installEventFilter(self.edge_filter)
+		lay = QVBoxLayout(self)
+		lay.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
+		lay.setSpacing(2)
+		self.bar = WindowBar(self, f"PENDULUM · WINDOW {number}")
+		lay.addWidget(self.bar)
+		self.body = QWidget()
+		inner = QVBoxLayout(self.body)
+		inner.setContentsMargins(0, 0, 0, 0)
+		inner.setSpacing(0)
+		self.empty = QLabel(f"drag panel titles here\n\nPANELS → MOVE … TO WINDOW {number} does it too")
+		self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+		theme.tag_font(self.empty, 8.5)
+		inner.addWidget(self.empty, 1)
+		self.split = QSplitter(Qt.Orientation.Vertical)
+		self.split.setHandleWidth(4)
+		self.split.setChildrenCollapsible(False)
+		inner.addWidget(self.split, 1)
+		lay.addWidget(self.body, 1)
+		self.rows = []
+		for i in range(WINDOW_ROWS):
+			box = QWidget()
+			h = QHBoxLayout(box)
+			h.setContentsMargins(2, 2, 2, 2)
+			h.setSpacing(0)
+			sp = QSplitter(Qt.Orientation.Horizontal)
+			sp.setHandleWidth(6)
+			sp.setChildrenCollapsible(False)
+			h.addWidget(sp)
+			self.split.addWidget(box)
+			box.hide()
+			self.rows.append((f"{key}:{i}", sp, box))
+		self.split.hide()
+		self.restyle()
+
+	def restyle(self):
+		self.setStyleSheet(theme.STYLE)
+		theme.refont(self)
+		self.empty.setStyleSheet(f"color: {theme.DIM};")
+		for _n, sp, _b in self.rows:
+			sp.setStyleSheet(f"QSplitter::handle {{ background: transparent; }} QSplitter::handle:hover {{ background: {theme.LINE2}; }}")
+		self.update()
+
+	def refresh(self):
+		on = any(not box.isHidden() for _n, _sp, box in self.rows)
+		self.split.setVisible(on)
+		self.empty.setVisible(not on)
+
+	def release(self):
+		QApplication.instance().removeEventFilter(self.edge_filter)
+		self.edge_filter._set(None)
+		self.hide()
+		self.setParent(None)
+		self.deleteLater()
+
+	def closeEvent(self, e):
+		e.ignore()
+		QTimer.singleShot(0, lambda: self.dock.close_window(self.key))
+
+	def hideEvent(self, e):
+		self.edge_filter._set(None)
+		super().hideEvent(e)
+
+	def paintEvent(self, e):
+		p = QPainter(self)
+		p.fillRect(self.rect(), theme.qc(theme.BG))
+		p.setPen(QPen(theme.qc(theme.LINE2), 1))
+		p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+		p.end()
+
+
 class Dock(QObject):
-	def __init__(self, win, rows, panels, on_change=None, more=None, sizes=None, area=None, on_reset=None):
+	def __init__(self, win, rows, panels, on_change=None, more=None, sizes=None, area=None, on_reset=None, cols=None, col_area=None):
 		super().__init__(win)
 		self.win = win
 		self.rows = {name: sp for name, sp, _box in rows}
 		self.boxes = {name: box for name, _sp, box in rows}
-		self.row_names = {name: name.upper() for name in self.rows}
+		self.main_rows = list(self.rows)
+		self.cols = [name for name, _sp, _box in cols or []]
+		self.col_area = col_area
+		for name, sp, box in cols or []:
+			self.rows[name], self.boxes[name] = sp, box
+		self.windows = {}
 		self.defs = {d["key"]: d for d in panels}
 		self.panels = {k: d["panel"] for k, d in self.defs.items()}
 		self.labels = {k: d["label"] for k, d in self.defs.items()}
@@ -161,6 +286,7 @@ class Dock(QObject):
 		self.default_sizes = {name: list(v) for name, v in (sizes or {}).items()}
 		self.sizes = {name: list(v) for name, v in self.default_sizes.items()}
 		self.marker = Marker(win)
+		self.markers = {"main": self.marker}
 		for k, p in self.panels.items():
 			p.installEventFilter(self)
 			if self.defs[k].get("cue"):
@@ -169,7 +295,74 @@ class Dock(QObject):
 			sp.installEventFilter(self)
 		self.reset(False)
 
+	def host_of(self, row):
+		return next((k for k, w in self.windows.items() if any(row == n for n, _s, _b in w.rows)), "main")
+
+	def host_win(self, host):
+		return self.windows[host] if host in self.windows else self.win
+
+	def host_rows(self, host):
+		return [n for n, _s, _b in self.windows[host].rows] if host in self.windows else list(self.main_rows)
+
+	def host_at(self, gpos):
+		for k, w in self.windows.items():
+			if w.isVisible() and w.frameGeometry().contains(gpos):
+				return k
+		return "main" if self.win.frameGeometry().contains(gpos) else None
+
+	def fit_screen(self, r):
+		screen = QGuiApplication.screenAt(r.center()) or QGuiApplication.screenAt(r.topLeft()) or self.win.screen()
+		avail = screen.availableGeometry()
+		r.setSize(r.size().boundedTo(avail.size()))
+		r.moveLeft(max(avail.left(), min(r.left(), avail.right() - r.width() + 1)))
+		r.moveTop(max(avail.top(), min(r.top(), avail.bottom() - r.height() + 1)))
+		return r
+
+	def add_window(self, key=None, geom=None):
+		n = int(key[1:]) if key else next(i for i in range(2, 99) if f"w{i}" not in self.windows)
+		key = f"w{n}"
+		if key in self.windows:
+			return self.windows[key]
+		w = PanelWindow(self, key, n)
+		self.windows[key] = w
+		self.markers[key] = Marker(w)
+		for name, sp, box in w.rows:
+			self.rows[name], self.boxes[name], self.slots[name] = sp, box, []
+			sp.installEventFilter(self)
+		if isinstance(geom, (list, tuple)) and len(geom) == 4:
+			r = QRect(*[int(v) for v in geom])
+		else:
+			r = QRect(0, 0, 960, 620)
+			r.moveCenter(self.win.frameGeometry().center() + QPoint(40 * (n - 1), 40 * (n - 1)))
+		w.setGeometry(self.fit_screen(r))
+		w.show()
+		self.changed()
+		return w
+
+	def close_window(self, key):
+		w = self.windows.get(key)
+		if w is None:
+			return
+		before = self.all_widths()
+		for name, _sp, _box in w.rows:
+			for slot in self.slots[name]:
+				for k in slot:
+					self.slots[self.defs[k]["row"]].append([k])
+			self.slots[name] = []
+		self.layout_all(before)
+		self.windows.pop(key)
+		for name, sp, _box in w.rows:
+			sp.removeEventFilter(self)
+			for d in (self.rows, self.boxes, self.slots, self.sizes):
+				d.pop(name, None)
+		self.markers.pop(key, None)
+		w.release()
+		self.sync_boxes()
+		self.changed()
+
 	def reset(self, notify=True):
+		for key in list(self.windows):
+			self.close_window(key)
 		before = self.all_widths()
 		for key in list(self.floats):
 			self.take_in(key)
@@ -219,13 +412,24 @@ class Dock(QObject):
 
 	def box_rect(self, name):
 		b = self.boxes[name]
-		return QRect(b.mapTo(self.win, QPoint(0, 0)), b.size())
+		return QRect(b.mapTo(self.host_win(self.host_of(name)), QPoint(0, 0)), b.size())
 
 	def row_empty(self, name):
 		return not any(self.is_shown(k) for s in self.slots[name] for k in s)
 
+	def col_zone(self, name):
+		a = self.col_area
+		r = QRect(a.mapTo(self.win, QPoint(0, 0)), a.size())
+		return QRect(r.left(), r.top(), ZONE, r.height()) if self.cols.index(name) == 0 else QRect(r.right() - ZONE + 1, r.top(), ZONE, r.height())
+
+	def along(self, name, w):
+		return w.minimumHeight() if name in self.cols else w.minimumWidth()
+
 	def row_zone(self, name):
-		names = list(self.rows)
+		if name in self.cols:
+			return self.col_zone(name)
+		host = self.host_of(name)
+		names = self.host_rows(host)
 		i = names.index(name)
 		seen = [(names.index(n), self.box_rect(n)) for n in names if self.boxes[n].isVisible()]
 		above = [r for k, r in seen if k < i]
@@ -237,16 +441,24 @@ class Dock(QObject):
 			return QRect(below[0].left(), below[0].top(), below[0].width(), ZONE)
 		if above:
 			return QRect(above[-1].left(), above[-1].bottom() - ZONE + 1, above[-1].width(), ZONE)
-		a = self.area
-		return QRect(a.mapTo(self.win, QPoint(0, 0)), a.size()) if a is not None else self.win.rect()
+		w = self.host_win(host)
+		a = w.body if host in self.windows else self.area
+		return QRect(a.mapTo(w, QPoint(0, 0)), a.size()) if a is not None else w.rect()
 
 	def at(self, gpos):
-		pos = self.win.mapFromGlobal(gpos)
-		for name in self.rows:
+		host = self.host_at(gpos)
+		if host is None:
+			return None
+		pos = self.host_win(host).mapFromGlobal(gpos)
+		rows = self.host_rows(host) + (self.cols if host == "main" else [])
+		for name in (self.cols if host == "main" else []) + self.host_rows(host):
 			if self.row_empty(name) and self.row_zone(name).contains(pos):
 				return name, "row"
 		for k, p in self.panels.items():
 			if k in self.floats or not p.isVisible():
+				continue
+			here = self.where(k)
+			if here is None or here[0] not in rows:
 				continue
 			pos = p.mapFromGlobal(gpos)
 			if not p.rect().contains(pos):
@@ -296,7 +508,7 @@ class Dock(QObject):
 		if t == QEvent.Type.ContextMenu:
 			if test is not None and not test(e.pos()):
 				return False
-			if test is None and self.defs[key].get("menu") == "title" and e.pos().y() >= TITLE:
+			if test is None and (not obj.rect().contains(e.pos()) or (self.defs[key].get("menu") == "title" and e.pos().y() >= TITLE)):
 				return False
 			self.menu(e.globalPos(), key)
 			return True
@@ -338,8 +550,6 @@ class Dock(QObject):
 		hit = self.allowed(key, self.at(g))
 		if fw is not None and press["grab"] is not None:
 			fw.move(g - press["grab"])
-			if hit is not None and not self.win.frameGeometry().contains(g):
-				hit = None
 			if hit is not None and hit[1] == "center":
 				hit = (hit[0], "right")
 			fw.setWindowOpacity(0.45 if hit is not None else 1.0)
@@ -360,7 +570,7 @@ class Dock(QObject):
 			return
 		if target is not None:
 			self.drop(key, *target)
-		elif not self.win.frameGeometry().contains(g):
+		elif self.host_at(g) is None:
 			self.float_out(key, at=g)
 
 	def dock_at(self, key, b, zone):
@@ -373,17 +583,22 @@ class Dock(QObject):
 
 	def mark(self, hit):
 		self.target = hit
+		for m in self.markers.values():
+			m.hide()
 		if hit is None:
-			self.marker.hide()
 			return
 		key, zone = hit
+		host = self.host_of(key if zone == "row" else self.where(key)[0])
+		marker = self.markers[host]
 		if zone == "row":
-			self.marker.setGeometry(self.row_zone(key))
-			self.marker.raise_()
-			self.marker.show()
+			marker.setGeometry(self.row_zone(key))
+			marker.raise_()
+			marker.show()
 			return
 		p = self.panels[key]
-		r = QRect(p.mapTo(self.win, p.rect().topLeft()), p.size())
+		r = QRect(p.mapTo(self.host_win(host), p.rect().topLeft()), p.size())
+		if self.where(key)[0] in self.cols and zone in ("left", "right"):
+			zone = "top" if zone == "left" else "bottom"
 		if zone == "top":
 			r.setHeight(r.height() // 2)
 		elif zone == "bottom":
@@ -392,9 +607,9 @@ class Dock(QObject):
 			r.setWidth(max(24, r.width() // 4))
 		elif zone == "right":
 			r.setLeft(r.right() - max(24, r.width() // 4))
-		self.marker.setGeometry(r)
-		self.marker.raise_()
-		self.marker.show()
+		marker.setGeometry(r)
+		marker.raise_()
+		marker.show()
 
 	def widths(self, name):
 		sp = self.rows[name]
@@ -433,6 +648,8 @@ class Dock(QObject):
 		else:
 			if src is not None:
 				self.slot_with(a).remove(a)
+			if self.where(b)[0] in self.cols:
+				zone = "right" if zone in ("bottom", "right") else "left"
 			if zone in ("top", "bottom"):
 				slot = self.slot_with(b)
 				slot.insert(slot.index(b) + (zone == "bottom"), a)
@@ -510,7 +727,7 @@ class Dock(QObject):
 			self.slots[src[0]][src[1]].remove(key)
 			self.prune()
 		fw = FloatWindow(self, key, self.labels[key])
-		fw.setMinimumSize(max(240, min(self.minw[key], 420)), 160)
+		fw.setMinimumSize(max(120, min(self.minw[key], 420)), 160)
 		fw.hold(p)
 		self.floats[key] = fw
 		if at is None and key not in self.float_geom and not was:
@@ -617,11 +834,11 @@ class Dock(QObject):
 			if id(h) not in before and not any(k in before for k in slot):
 				fresh.append(i)
 			w = before.get(id(h)) or max([before.get(k) or 0 for k in slot] + [0])
-			sizes[i] = max(h.minimumWidth(), w or sizes[i])
+			sizes[i] = max(self.along(name, h), w or sizes[i])
 		diff = total - sum(sizes)
 		if fresh and diff:
 			for i in fresh:
-				sizes[i] = max(holders[i].minimumWidth(), sizes[i] + diff // len(fresh))
+				sizes[i] = max(self.along(name, holders[i]), sizes[i] + diff // len(fresh))
 		sp.setSizes(sizes)
 
 	def fit_mins(self, name):
@@ -629,8 +846,16 @@ class Dock(QObject):
 		want = [(self.holder(s), max(self.minw[k] for k in s)) for s in self.slots[name]]
 		want = [(h, m) for h, m in want if h is not None]
 		shown = [(h, m) for h, m in want if not h.isHidden()]
-		screen = self.win.screen()
-		room = (screen.availableGeometry().width() if screen is not None else 1920) - 2 * EDGE - 18 - sp.handleWidth() * max(0, len(shown) - 1)
+		screen = self.host_win(self.host_of(name)).screen()
+		wide = screen.availableGeometry().width() if screen is not None else 1920
+		if name in self.cols:
+			for h, m in want:
+				v = min(m, int(wide * COL_SHARE))
+				if h.minimumWidth() != v:
+					h.setMinimumWidth(v)
+			return
+		side = sum(max([min(self.minw[k], int(wide * COL_SHARE)) for s in self.slots[c] for k in s if self.is_shown(k)] + [0]) + 14 for c in self.cols if name in self.main_rows and not self.row_empty(c))
+		room = wide - 2 * EDGE - 18 - side - sp.handleWidth() * max(0, len(shown) - 1)
 		floor = min(FLOOR, max(40, room // max(1, len(shown))))
 		out, free, k = {}, list(shown), 1.0
 		while free and room > 200:
@@ -653,7 +878,9 @@ class Dock(QObject):
 			on = any(self.is_shown(k) for s in self.slots[name] for k in s)
 			if box is not None and on == box.isHidden():
 				box.setVisible(on)
-		for name in self.rows:
+		for w in self.windows.values():
+			w.refresh()
+		for name in self.cols + [n for n in self.rows if n not in self.cols]:
 			self.fit_mins(name)
 
 	def menu(self, gpos, key=None):
@@ -661,7 +888,9 @@ class Dock(QObject):
 		m.setFont(theme.ui(8))
 		menu_title(m, "PANELS")
 		for k, label in self.labels.items():
-			a = m.addAction(label + (" · WINDOW" if k in self.floats else ""))
+			here = self.where(k)
+			host = self.host_of(here[0]) if here is not None else "main"
+			a = m.addAction(label + (" · OWN WINDOW" if k in self.floats else (f" · WINDOW {self.windows[host].number}" if host in self.windows else "")))
 			a.setCheckable(True)
 			a.setChecked(self.is_shown(k))
 			a.setToolTip("shown or hidden" + (" (it lives in its own window)" if k in self.floats else ""))
@@ -681,19 +910,37 @@ class Dock(QObject):
 				a.setToolTip("give it its own window, to put anywhere (another screen for instance)\n(double-clicking its title, or dragging it out of the window, does it too)")
 				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.float_out(k)))
 			at = self.where(key)
-			for row in self.rows:
+			for row in self.main_rows:
 				if at is not None and at[0] == row:
 					continue
-				a = m.addAction(f"MOVE {name} TO THE {self.row_names[row]} ROW")
-				a.setToolTip("at the right end of that row · dragging its title does it too: onto another panel to place it precisely\n(edges: next to it or stacked with it · middle: swap), or onto the edge of the window where an empty row would be")
+				a = m.addAction(f"MOVE {name} TO THE {row.upper()} ROW")
+				a.setToolTip("at the right end of that row of the main window · dragging its title does it too: onto another panel to place it precisely\n(edges: next to it or stacked with it · middle: swap), or onto the edge of the window where an empty row would be")
 				a.triggered.connect(lambda _c=False, k=key, r=row: (m.close(), self.move_to(k, r)))
+			for n, col in enumerate(self.cols):
+				if at is not None and at[0] == col:
+					continue
+				a = m.addAction(f"MOVE {name} TO THE {'LEFT' if n == 0 else 'RIGHT'} COLUMN")
+				a.setToolTip("a column takes the whole height of the main window, next to the rows: handy for a long list of levers\ndragging its title onto the left or right edge of the window does it too")
+				a.triggered.connect(lambda _c=False, k=key, r=col: (m.close(), self.move_to(k, r)))
+			for wk, w in self.windows.items():
+				if at is not None and self.host_of(at[0]) == wk:
+					continue
+				a = m.addAction(f"MOVE {name} TO WINDOW {w.number}")
+				a.setToolTip("into that extra window (dragging its title there does it too)")
+				a.triggered.connect(lambda _c=False, k=key, wk=wk: (m.close(), self.move_to(k, self.windows[wk].rows[0][0])))
+			a = m.addAction(f"MOVE {name} TO A NEW WINDOW")
+			a.setToolTip("opens an extra window and puts this panel in it")
+			a.triggered.connect(lambda _c=False, k=key: (m.close(), self.move_to(k, self.add_window().rows[0][0])))
 			if at is not None and len(self.slots[at[0]][at[1]]) == 2:
 				u = m.addAction(f"UNSTACK {name}")
 				u.setToolTip("put it back in its own place, right of the other one\n(dragging its title onto the left or right edge of a panel does it too)")
 				u.triggered.connect(lambda _c=False, k=key: (m.close(), self.unstack(k)))
 		m.addSeparator()
+		n = m.addAction("NEW WINDOW")
+		n.setToolTip("an empty extra window with its own rows, to lay panels out on another screen: drag their titles into it\nclosing it sends its panels back to the main window")
+		n.triggered.connect(lambda _c=False: (m.close(), self.add_window()))
 		r = m.addAction("RESET THE LAYOUT")
-		r.setToolTip("every panel back to its original place, shown, with its original size")
+		r.setToolTip("every panel back to its original place in the main window, shown, with its original size (extra windows are closed)")
 		r.triggered.connect(lambda _c=False: (m.close(), self.reset()))
 		m.setToolTipsVisible(True)
 		m.exec(gpos)
@@ -743,15 +990,15 @@ class Dock(QObject):
 			w.setVisible(on)
 			return
 		if on:
-			give = max(w.minimumWidth(), w.property("dock_w") or w.minimumWidth())
+			give = max(self.along(name, w), w.property("dock_w") or self.along(name, w))
 			w.show()
 			others = self.shown_at(sp, i)
 			if others:
 				n = max(others, key=lambda k: sizes[k])
-				sizes[n] = max(sp.widget(n).minimumWidth(), sizes[n] - give)
+				sizes[n] = max(self.along(name, sp.widget(n)), sizes[n] - give)
 			sizes[i] = give
 		else:
-			w.setProperty("dock_w", w.width())
+			w.setProperty("dock_w", w.height() if name in self.cols else w.width())
 			w.hide()
 			near = sorted(self.shown_at(sp, i), key=lambda k: (abs(k - i), k < i))
 			if near:
@@ -777,13 +1024,25 @@ class Dock(QObject):
 			g = fw.geometry()
 			geom[k] = [g.x(), g.y(), g.width(), g.height()]
 		sizes = {name: sp.sizes() for name, sp in self.rows.items() if sum(sp.sizes()) > 0 and not self.boxes[name].isHidden()}
-		return {"v": 2, "rows": {name: [list(s) for s in slots] for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.is_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if tuple(k.split("+")) in self.stacks}, "sizes": {**self.sizes, **sizes}}
+		wins = []
+		for k, w in self.windows.items():
+			g = w.normal_geom or w.geometry()
+			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "heights": w.split.sizes()})
+		return {"v": 2, "windows": wins, "rows": {name: [list(s) for s in slots] for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.is_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if tuple(k.split("+")) in self.stacks}, "sizes": {**self.sizes, **sizes}}
 
 	def load(self, d):
 		if not isinstance(d, dict) or not isinstance(d.get("rows"), dict):
 			return
+		for key in list(self.windows):
+			self.close_window(key)
 		for key in list(self.floats):
 			self.take_in(key)
+		heights = {}
+		for wd in d.get("windows") or []:
+			key = str((wd or {}).get("key") or "")
+			if key[:1] == "w" and key[1:].isdigit():
+				self.add_window(key, wd.get("geom"))
+				heights[key] = wd.get("heights")
 		floating = [k for k in d.get("floating") or [] if k in self.panels]
 		seen = set(floating)
 		rows = {name: [] for name in self.rows}
@@ -820,6 +1079,10 @@ class Dock(QObject):
 		for k in floating:
 			self.float_out(k, shown=k not in hidden)
 		self.sync_boxes()
+		for key, h in heights.items():
+			w = self.windows.get(key)
+			if w is not None and isinstance(h, list) and len(h) == w.split.count() and sum(h) > 0:
+				w.split.setSizes([int(v) for v in h])
 		self.restore_sizes()
 		self.changed()
 
@@ -828,13 +1091,13 @@ class Dock(QObject):
 			want = self.sizes.get(name)
 			if not want or len(want) != sp.count():
 				continue
-			total = sp.width() - sp.handleWidth() * max(0, sum(1 for i in range(sp.count()) if not sp.widget(i).isHidden()) - 1)
+			total = (sp.height() if name in self.cols else sp.width()) - sp.handleWidth() * max(0, sum(1 for i in range(sp.count()) if not sp.widget(i).isHidden()) - 1)
 			sizes = [0 if sp.widget(i).isHidden() else int(v) for i, v in enumerate(want)]
 			rest = [i for i, v in enumerate(sizes) if v == REST]
 			if rest:
 				left = max(0, total - sum(v for v in sizes if v > 0))
 				for i in rest:
-					sizes[i] = max(sp.widget(i).minimumWidth(), left // len(rest))
+					sizes[i] = max(self.along(name, sp.widget(i)), left // len(rest))
 			if sum(sizes) > 0:
 				sp.setSizes(sizes)
 		self.changed()

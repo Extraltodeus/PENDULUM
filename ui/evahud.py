@@ -324,9 +324,15 @@ def card_cut(rows, lines):
 	return [" ".join(ls) != v for (_k, v, _c), ls in zip(rows, lines)]
 
 
+def card_fonts():
+	if eva.on():
+		return eva.font(11, 700), eva.font(13, 600, False), eva.font(15, 800), 17.0, 40.0
+	f = theme.mono(7.5)
+	return f, f, theme.mono(9, True), 15, 34.0
+
+
 def card(view, p, title, rows, pinned, compact=False):
-	kf, vf, tf = eva.font(11, 700), eva.font(13, 600, False), eva.font(15, 800)
-	lh, head = 17.0, 40.0
+	kf, vf, tf, lh, head = card_fonts()
 	lw, width, room, lines, height = card_layout(view, title, rows, kf, vf, tf, lh, head, compact)
 	x, y = view.card_pos(width, height)
 	r = QRectF(x, y, width, height)
@@ -431,12 +437,19 @@ def label_font(kind, hot=False):
 	return eva.font(13, 600)
 
 
-def trait_label(view, p, k, tr, anchor, tip, left, hot):
+def trait_label(view, p, k, tr, anchor, tip, left, hot, edge=False):
 	parts = trait_parts(tr, hot)
 	tw = parts_w(parts)
 	x = max(6.0, min(anchor.x() - tw - 14 if left else anchor.x() + 14, view.width() - tw - 6.0))
 	y = anchor.y() + 5
 	extra = 30 if k == view.hover else 0
+	if edge:
+		for dy in (0, 19, -19, 38, -38, 57, -57, 76, -76):
+			q = QRectF(x - 2, y + dy - 12, tw + 4, 17)
+			if not any(o.intersects(q) for o in view.edge_rects):
+				y += dy
+				break
+		view.edge_rects.append(QRectF(x - 2, y - 12, tw + 4, 17))
 	view.rects.append(QRectF(x - 2, y - 12, tw + 4, 17 + extra))
 	view.hits.append((QRectF(x - 4, y - 13, tw + 8, 19), "trait", k))
 	p.setPen(eva.pen(theme.TEXT if hot else theme.MUTED, 220 if hot else 110, 1.0))

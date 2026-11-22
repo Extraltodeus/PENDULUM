@@ -943,7 +943,7 @@ class SyncView(QWidget):
 	def paintEvent(self, e):
 		t0 = time.perf_counter()
 		p = QPainter(self)
-		if self.width() < 120 or self.height() < 40:
+		if self.width() < 120 or self.height() < 26:
 			p.fillRect(self.rect(), QColor(0, 0, 0))
 			p.end()
 			return
@@ -955,7 +955,8 @@ class SyncView(QWidget):
 
 
 SCENES = ("both", "sine", "graph")
-PARTS = {"info": (170, 64), "sine": (240, 64), "graph": (220, 64)}
+PARTS = {"info": (170, 64), "sine": (70, 64), "graph": (220, 64)}
+UPRIGHT_W = 240
 MOVE_TIP = "drag its top edge to move it · double-click it: its own window · right-click: PANELS"
 FLASH_S = 4.5
 READY_S = 2.8
@@ -1443,18 +1444,23 @@ class SyncBand(SyncView):
 		p = QPainter(self)
 		w, h = self.width(), self.height()
 		p.fillRect(self.rect(), QColor(0, 0, 0))
-		if w < (90 if self.part else 200) or h < 40:
+		if w < (60 if self.part else 200) or h < 40:
 			p.end()
 			return
 		self.rects = self.split(w, h)
 		info, sine, graph = self.rects
+		upright = self.part == "sine" and w < UPRIGHT_W and h > w
 		for name, r in (("sine", sine), ("graph", graph)):
 			if r is None:
 				continue
 			port = self.ports[name]
-			port.w, port.h = int(r.width()), int(r.height())
+			port.w, port.h = (int(r.height()), int(r.width())) if upright else (int(r.width()), int(r.height()))
 			p.save()
-			p.translate(int(r.left()), int(r.top()))
+			if upright:
+				p.translate(int(r.left()) + int(r.width()), int(r.top()))
+				p.rotate(90)
+			else:
+				p.translate(int(r.left()), int(r.top()))
 			p.setClipRect(QRectF(0, 0, port.w, port.h))
 			scene = self.scenes[name]
 			scene.prepare(port)
@@ -1463,8 +1469,17 @@ class SyncBand(SyncView):
 		if info is not None:
 			self.paint_info(p, info, t0)
 		p.setRenderHint(AA)
-		flash = self.paint_flash(p, (sine or graph) if self.badges else None, t0)
-		self.paint_badges(p, sine, graph, t0, flash)
+		if upright and self.badges:
+			p.save()
+			p.translate(w, 0)
+			p.rotate(90)
+			host = QRectF(0, 0, h, w)
+			self.paint_badges(p, host, None, t0, self.paint_flash(p, host, t0))
+			self.badge_tips = []
+			p.restore()
+		else:
+			flash = self.paint_flash(p, (sine or graph) if self.badges else None, t0)
+			self.paint_badges(p, sine, graph, t0, flash)
 		p.setCompositionMode(OVER)
 		p.drawImage(0, 0, self.chrome(w, h))
 		p.end()

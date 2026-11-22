@@ -22,7 +22,7 @@ from ui.active import ActiveLeversDialog
 from ui.frame import EDGE, EdgeFilter, Frameless
 from ui.dock import Dock
 from ui.lensgrid import LensGridBox
-from ui.cloud import CloudView
+from ui.cloud import CloudBox
 from ui.shutdown import DELAYS, Shutdown
 from ui.snap import Snapper
 from ui.models import ModelsWindow
@@ -222,7 +222,29 @@ class MainWindow(Frameless, QMainWindow):
 		self.split = QSplitter(Qt.Orientation.Vertical)
 		self.split.setHandleWidth(4)
 		self.split.setChildrenCollapsible(False)
-		v.addWidget(self.split, 1)
+		self.csplit = QSplitter(Qt.Orientation.Horizontal)
+		self.csplit.setHandleWidth(4)
+		self.csplit.setChildrenCollapsible(False)
+		self.col_boxes = {}
+		self.col_splits = {}
+		for name, margins in (("left", (6, 6, 0, 6)), ("right", (0, 6, 6, 6))):
+			box = QWidget()
+			lay = QVBoxLayout(box)
+			lay.setContentsMargins(*margins)
+			lay.setSpacing(0)
+			sp = QSplitter(Qt.Orientation.Vertical)
+			sp.setHandleWidth(6)
+			sp.setChildrenCollapsible(False)
+			sp.setStyleSheet(f"QSplitter::handle {{ background: transparent; }} QSplitter::handle:hover {{ background: {theme.LINE2}; }}")
+			lay.addWidget(sp)
+			box.hide()
+			self.col_boxes[name], self.col_splits[name] = box, sp
+		self.csplit.addWidget(self.col_boxes["left"])
+		self.csplit.addWidget(self.split)
+		self.csplit.addWidget(self.col_boxes["right"])
+		for i, s in enumerate((0, 1, 0)):
+			self.csplit.setStretchFactor(i, s)
+		v.addWidget(self.csplit, 1)
 		top = QWidget()
 		th = QHBoxLayout(top)
 		th.setContentsMargins(6, 6, 6, 3)
@@ -292,7 +314,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.levers_panel = Panel("LEVERS")
 		self.sync_view = SyncView(mode=self.prefs.get("sync_mode", "sine"))
 		self.sync_view.set_names(("INTENT", "APPLIED", "MEASURED"))
-		self.sync_view.setFixedHeight(96)
+		self.sync_view.setFixedHeight(max(26, int(self.prefs.get("strip_height", 96))))
 		self.sync_view.mode_changed.connect(self.set_sync_mode)
 		self.levers_panel.body.addWidget(self.sync_view)
 		self.lever_table = LeverTable()
@@ -383,8 +405,11 @@ class MainWindow(Frameless, QMainWindow):
 		self.grid_panel.body.addWidget(self.grid_box)
 		self.grid.changed.connect(lambda: self.grid_panel.set_info(self.grid.status()))
 		self.cloud_panel = Panel("CONCEPT CLOUD")
-		self.cloud = CloudView()
-		self.cloud_panel.body.addWidget(self.cloud)
+		self.cloud_box = CloudBox()
+		self.cloud = self.cloud_box.view
+		self.cloud.set_pins(self.ui.get("cloud_pins") or [])
+		self.cloud.pinsChanged.connect(self.keep_cloud_pins)
+		self.cloud_panel.body.addWidget(self.cloud_box)
 		self.cloud.traitHovered.connect(self.on_cloud_hover)
 		self.cloud.traitPinned.connect(self.on_cloud_hover)
 		self.concept_panel = Panel("CONCEPTS")
@@ -482,6 +507,9 @@ class MainWindow(Frameless, QMainWindow):
 		self.set_lever_mode(self.prefs.get("lever_mode", "dose"), False)
 		self.lever_table.hovered.connect(self.on_lever_hover)
 		self.lever_table.peek.connect(self.iris.set_peek)
+		self.pinned_card = None
+		self.lever_table.card_pin.connect(self.pin_lever_card)
+		self.iris.cardUnpinned.connect(self.card_unpinned)
 		self.lever_table.edit_requested.connect(self.edit_trait)
 		self.lever_table.duplicate_requested.connect(self.duplicate_trait)
 		self.lever_table.delete_requested.connect(self.delete_trait)
@@ -516,7 +544,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
-		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset)
+		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset, cols=[(name, self.col_splits[name], self.col_boxes[name]) for name in ("left", "right")], col_area=self.csplit)
 		self.dock.add_grip(self.iris, "iris", self.iris_grip)
 		saved = self.legacy_dock()
 		self.dock.load(saved)
@@ -549,6 +577,9 @@ class MainWindow(Frameless, QMainWindow):
 			rh = {"top": max(200, int(s[0]) - band), "middle": band, "bottom": int(s[1])}
 		self.row_h = {k: max(60, int(rh.get(k) or v)) for k, v in ROW_H.items()}
 		self.apply_rows()
+		cw = self.ui.get("cols_w")
+		if isinstance(cw, list) and len(cw) == 3 and sum(cw) > 0:
+			self.csplit.setSizes([int(v) for v in cw])
 		self.dock.restore_sizes()
 		QTimer.singleShot(0, self.settle_layout)
 
@@ -612,12 +643,10 @@ class MainWindow(Frameless, QMainWindow):
 
 	def on_rows_moved(self, pos, index):
 		self.keep_rows()
-		self.prefs["sync_height"] = max(40, self.row_h["middle"] - 6)
 		self.sync_save.start(700)
 
 	def rows_reset(self):
 		self.row_h = dict(ROW_H)
-		self.prefs["sync_height"] = ROW_H["middle"] - 6
 		self.snapper.links = {}
 		self.rows_seen = None
 		self.apply_rows()
@@ -629,7 +658,22 @@ class MainWindow(Frameless, QMainWindow):
 
 	def iris_grip(self, pos):
 		r = evahud.plate_rect(self.iris)
-		return r is not None and r.adjusted(-4, -4, 4, 4).contains(QPointF(pos))
+		return r is not None and time.perf_counter() - self.iris.moved_t > 0.4 and r.adjusted(-4, -4, 4, 4).contains(QPointF(pos))
+
+	def pin_lever_card(self, tid):
+		self.pinned_card = None if tid == self.pinned_card else tid
+		self.show_pinned_card()
+
+	def show_pinned_card(self):
+		i = next((k for k, t in enumerate(self.lever_table.traits) if t["id"] == self.pinned_card), -1) if self.pinned_card else -1
+		if i < 0:
+			self.pinned_card = None
+		self.lever_table.card_pinned = self.pinned_card
+		self.iris.set_card_pin(self.lever_table.peek_card(i, "setting") if i >= 0 else None)
+
+	def card_unpinned(self):
+		self.pinned_card = None
+		self.lever_table.card_pinned = None
 
 	def open_grid(self):
 		self.dock.set_shown("grid", True)
@@ -638,7 +682,7 @@ class MainWindow(Frameless, QMainWindow):
 		if not self.persist_ui:
 			return
 		g = self.normal_geom or self.geometry()
-		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "rows_h": self.saved_rows(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked(), "live": self.live.isChecked()})
+		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked(), "live": self.live.isChecked()})
 		self.ui.pop("geometry", None)
 		os.makedirs(config.DATA_DIR, exist_ok=True)
 		tmp = UI_PATH + ".tmp"
@@ -649,6 +693,11 @@ class MainWindow(Frameless, QMainWindow):
 	def saved_rows(self):
 		self.keep_rows()
 		return dict(self.row_h)
+
+	def saved_cols(self):
+		sizes = self.csplit.sizes()
+		old = self.ui.get("cols_w") if isinstance(self.ui.get("cols_w"), list) and len(self.ui.get("cols_w")) == 3 else [560, 1200, 560]
+		return [s if s > 0 else int(o) for s, o in zip(sizes, old)]
 
 	def closeEvent(self, e):
 		if self.fitter.running():
@@ -705,17 +754,11 @@ class MainWindow(Frameless, QMainWindow):
 
 	def apply_sync_prefs(self):
 		self.sync_view.setVisible(bool(self.prefs.get("sync_strip")))
+		self.sync_view.setFixedHeight(max(26, int(self.prefs.get("strip_height", 96))))
 		self.sync_band.set_options(self.prefs.get("sync_warn", True), self.prefs.get("scanlines", True), self.prefs.get("sync_ready", True))
 		fps = (min(30, int(self.prefs.get("fps_busy", 30))), min(10, int(self.prefs.get("fps_idle", 60))))
 		self.sync_view.set_fps(*fps)
 		self.sync_band.set_fps(*fps)
-		self.fit_sync()
-
-	def fit_sync(self):
-		want = int(self.prefs.get("sync_height", 150)) + 6
-		if want != self.row_h.get("middle"):
-			self.row_h["middle"] = want
-			self.apply_rows()
 
 	def save_sync_prefs(self):
 		self.ui["prefs"] = dict(self.prefs)
@@ -805,7 +848,7 @@ class MainWindow(Frameless, QMainWindow):
 		theme.refont(self)
 		self.drawer.progress.setStyleSheet(f"color: {theme.ACCENT};")
 		self.iris_layout()
-		for sp in (self.bsplit, self.hsplit, self.msplit):
+		for sp in (self.bsplit, self.hsplit, self.msplit, self.col_splits["left"], self.col_splits["right"]):
 			sp.setStyleSheet(f"QSplitter::handle {{ background: transparent; }} QSplitter::handle:hover {{ background: {theme.LINE2}; }}")
 		label, color = self.header.status
 		if color == old:
@@ -2393,6 +2436,10 @@ class MainWindow(Frameless, QMainWindow):
 		self.highlight_layers(tid)
 		self.grid_box.set_lever(tid)
 
+	def keep_cloud_pins(self, pins):
+		self.ui["cloud_pins"] = list(pins)
+		self.save_ui()
+
 	def on_cloud_hover(self, i):
 		i = i if i >= 0 else self.cloud.pinned
 		traits = self.snap.get("traits") or []
@@ -2493,6 +2540,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.lever_table.scale = float((self.snap.get("guard") or {}).get("scale", 1.0)) if any(self.applied.values()) else 1.0
 		self.lever_table.update()
 		self.levers_info()
+		if getattr(self, "pinned_card", None):
+			self.show_pinned_card()
 
 	def on_event(self, kind, p):
 		if kind == "judge_live":

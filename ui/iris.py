@@ -222,6 +222,7 @@ class IrisView(QWidget):
 	traitHovered = Signal(int)
 	traitClicked = Signal(int)
 	traitPinned = Signal(int)
+	cardUnpinned = Signal()
 	rotateToggled = Signal(bool)
 	conceptsModeChanged = Signal(str)
 	conceptHovered = Signal(int)
@@ -252,6 +253,9 @@ class IrisView(QWidget):
 		self.concept_pts = []
 		self.pan = [0.0, 0.0]
 		self.mouse = None
+		self.card_pin = None
+		self.moved_t = 0.0
+		self.edge_rects = []
 		self.pan_drag = None
 		self.goal = {}
 		self.press = None
@@ -796,6 +800,8 @@ class IrisView(QWidget):
 			elif self.bpinned:
 				card = self.band_card(self.bpinned)
 				self._draw_card(p, card["title"], card["rows"], True)
+			elif self.card_pin is not None:
+				self._draw_card(p, self.card_pin["title"], self.card_pin["rows"], True)
 			elif self.pinned >= 0:
 				self._card(p, self.state["traits"][self.pinned])
 		finally:
@@ -837,8 +843,29 @@ class IrisView(QWidget):
 			rows.append(("model concepts", " · ".join(tr["concepts"][:14]), theme.MUTED))
 		self._draw_card(p, tr["name"].upper(), rows, True)
 
-	def card_small(self, pinned):
-		return bool(pinned) and self.mouse is not None and not self.over_card(self.mouse)
+	def arm_point(self, th, inner):
+		for step in range(24, 2, -1):
+			r = (R_V1 + 0.18) * step / 25.0
+			pt = self.project((math.cos(th) * r, 0.0, math.sin(th) * r))
+			if pt is not None and inner.contains(pt):
+				return pt
+		return None
+
+	def busy_area(self):
+		pts = [self.project((math.cos(a) * R_V1, 0.0, math.sin(a) * R_V1)) for a in (k * math.pi / 12 for k in range(24))]
+		pts = [pt for pt in pts if pt is not None]
+		if len(pts) < 3:
+			return QRectF(self.rect())
+		xs, ys = [pt.x() for pt in pts], [pt.y() for pt in pts]
+		return QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)).adjusted(-30, -10, 30, 10)
+
+	def card_small(self, pinned, title, rows):
+		if not pinned or self.mouse is None or self.over_card(self.mouse):
+			return False
+		kf, vf, tf, lh, head = evahud.card_fonts()
+		_lw, width, _room, _lines, height = evahud.card_layout(self, title, rows, kf, vf, tf, lh, head)
+		x, y = self.card_pos(width, height)
+		return self.busy_area().intersects(QRectF(x, y, width, height))
 
 	def pan_limit(self):
 		return max(PAN, 0.33 * getattr(self, "dist", 10.0) * max(1.0, self.width() / max(self.height(), 1)))
@@ -848,7 +875,7 @@ class IrisView(QWidget):
 		return [float(x * top / r), float(z * top / r)] if r > top else [float(x), float(z)]
 
 	def _draw_card(self, p, title, rows, pinned):
-		compact = self.card_small(pinned)
+		compact = self.card_small(pinned, title, rows)
 		if compact and len(rows) > 2:
 			rows = list(rows[:2]) + [("", "move onto this card for the rest", theme.DIM)]
 		if eva.on():
@@ -923,11 +950,25 @@ class IrisView(QWidget):
 			x -= 6
 
 	def _chip_at(self, pos):
-		if (self.pinned >= 0 or self.cpinned >= 0 or self.bpinned) and self.card_close is not None and self.card_close.contains(pos):
+		if self.has_pin() and self.card_close is not None and self.card_close.contains(pos):
 			return "close"
 		return next((k for k, r in self.chips.items() if r.contains(pos)), None)
 
+	def has_pin(self):
+		return self.pinned >= 0 or self.cpinned >= 0 or bool(self.bpinned) or self.card_pin is not None
+
+	def set_card_pin(self, card):
+		self.card_pin = card
+		self.ov_dirty = True
+		self.update()
+
+	def contextMenuEvent(self, e):
+		e.accept()
+
 	def unpin_all(self):
+		if self.card_pin is not None:
+			self.card_pin = None
+			self.cardUnpinned.emit()
 		if self.cpinned >= 0:
 			self.pin_concept(-1)
 		if self.bpinned:
@@ -960,7 +1001,7 @@ class IrisView(QWidget):
 			self.reset_view()
 		elif e.key() == Qt.Key.Key_C and not e.modifiers():
 			self.center_view()
-		elif e.key() == Qt.Key.Key_Escape and (self.pinned >= 0 or self.cpinned >= 0 or self.bpinned):
+		elif e.key() == Qt.Key.Key_Escape and self.has_pin():
 			self.unpin_all()
 		else:
 			super().keyPressEvent(e)
@@ -997,9 +1038,12 @@ class IrisView(QWidget):
 		center = self.project((0.0, 0.0, 0.0))
 		cx = center.x() if center is not None else self.width() / 2
 		self.rects = [QRectF(0, 0, self.width(), evahud.hud_bottom(self, self.hud) if eva.on() else (126 if self.hud.get("side") else 100))] if self.hud else []
-		if (self.pinned >= 0 or self.cpinned >= 0 or self.bpinned) and self.card_rect is not None:
+		if self.has_pin() and self.card_rect is not None:
 			self.rects.append(QRectF(self.card_rect))
 		self.hits = []
+		self.edge_rects = []
+		inner = QRectF(34.0, self.rects[0].bottom() + 8.0 if self.hud else 12.0, self.width() - 68.0, 0.0)
+		inner.setBottom(self.height() - 44.0)
 		nerv = eva.on()
 		p.setFont(theme.mono(8.5))
 		fm = p.fontMetrics()
@@ -1007,6 +1051,9 @@ class IrisView(QWidget):
 			th = self.arm(k, K)
 			anchor = self.project((math.cos(th) * (R_V1 + 0.18), 0.0, math.sin(th) * (R_V1 + 0.18)))
 			tip = self.project((math.cos(th) * value_radius(tr.get("value", 0.0)), 0.02, math.sin(th) * value_radius(tr.get("value", 0.0))))
+			edge = anchor is None or not inner.contains(anchor)
+			if edge:
+				anchor = self.arm_point(th, inner)
 			if anchor is None:
 				continue
 			self.labels.append((k, anchor))
@@ -1014,7 +1061,7 @@ class IrisView(QWidget):
 			hot = k == self.focus()
 			left = anchor.x() < cx
 			if nerv:
-				evahud.trait_label(self, p, k, tr, anchor, tip, left, hot)
+				evahud.trait_label(self, p, k, tr, anchor, tip, left, hot, edge)
 				continue
 			name = tr["name"].upper()
 			val = f"{v:+.2f}"
@@ -1351,17 +1398,18 @@ class IrisView(QWidget):
 		self.setToolTip(f"{tr['name']}: {tr.get('plus', '')} ↔ {tr.get('minus', '')}" if tr else self._tip_at(e.position()))
 
 	def over_card(self, pos):
-		pinned = self.pinned >= 0 or self.cpinned >= 0 or self.bpinned
-		return bool(pinned) and self.card_rect is not None and self.card_rect.adjusted(-2, -2, 2, 2).contains(pos)
+		return self.has_pin() and self.card_rect is not None and self.card_rect.adjusted(-2, -2, 2, 2).contains(pos)
 
 	def _tip_at(self, pos):
-		pinned = self.pinned >= 0 or self.cpinned >= 0 or self.bpinned
+		pinned = self.has_pin()
 		return next((text for r, text in (self.card_tips if pinned else []) + (self.hud_hits if eva.on() else []) if r.contains(pos)), "")
 
 	def mouseReleaseEvent(self, e):
 		b = e.button()
 		press = self.press
 		moved = press is not None and (e.position() - press[0]).manhattanLength() > 4
+		if moved:
+			self.moved_t = time.perf_counter()
 		if self.pan_drag is not None and b == BUTTONS[self.pan_name]:
 			self.pan_drag = None
 			self.unsetCursor()
