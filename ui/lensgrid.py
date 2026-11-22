@@ -33,8 +33,8 @@ class LensCard(QWidget):
 	W = 340
 	LINE = 16
 
-	def __init__(self, parent):
-		super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+	def __init__(self):
+		super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
 		self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 		self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 		self.data = None
@@ -134,7 +134,7 @@ class LensGrid(QAbstractScrollArea):
 		self.hover = None
 		self.dirty = False
 		self.fits = {}
-		self.card = LensCard(self)
+		self.card = LensCard()
 		self.timer = QTimer(self)
 		self.timer.setInterval(66)
 		self.timer.timeout.connect(self.flush)

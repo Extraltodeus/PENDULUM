@@ -411,7 +411,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.cloud.pinsChanged.connect(self.keep_cloud_pins)
 		self.cloud_panel.body.addWidget(self.cloud_box)
 		self.cloud.traitHovered.connect(self.on_cloud_hover)
-		self.cloud.traitPinned.connect(self.on_cloud_hover)
+		self.cloud.traitPinned.connect(lambda k: self.on_pin("cloud", k >= 0))
 		self.concept_panel = Panel("CONCEPTS")
 		self.concepts = ConceptList()
 		self.concept_panel.body.addWidget(self.concepts)
@@ -508,6 +508,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.lever_table.hovered.connect(self.on_lever_hover)
 		self.lever_table.peek.connect(self.iris.set_peek)
 		self.pinned_card = None
+		self.pin_src = None
 		self.lever_table.card_pin.connect(self.pin_lever_card)
 		self.iris.cardUnpinned.connect(self.card_unpinned)
 		self.lever_table.edit_requested.connect(self.edit_trait)
@@ -528,7 +529,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris.traitHovered.connect(self.on_iris_hover)
 		self.iris.conceptHovered.connect(self.on_concept_hover)
 		self.iris.rotateToggled.connect(self.on_rotate)
-		self.iris.traitPinned.connect(self.on_iris_hover)
+		self.iris.traitPinned.connect(lambda k: self.on_pin("iris", k >= 0))
 		self.b_zero.clicked.connect(self.zero_levers)
 		self.b_presets.clicked.connect(self.open_presets)
 		self.b_active.clicked.connect(self.open_active)
@@ -666,6 +667,7 @@ class MainWindow(Frameless, QMainWindow):
 	def pin_lever_card(self, tid):
 		self.pinned_card = None if tid == self.pinned_card else tid
 		self.show_pinned_card()
+		self.on_pin("card", self.pinned_card is not None)
 
 	def show_pinned_card(self):
 		i = next((k for k, t in enumerate(self.lever_table.traits) if t["id"] == self.pinned_card), -1) if self.pinned_card else -1
@@ -677,6 +679,34 @@ class MainWindow(Frameless, QMainWindow):
 	def card_unpinned(self):
 		self.pinned_card = None
 		self.lever_table.card_pinned = None
+		self.on_pin("card", False)
+
+	def on_pin(self, src, on):
+		if on:
+			self.pin_src = src
+		self.refocus()
+
+	def pinned_tid(self):
+		traits = self.snap.get("traits") or []
+		at = lambda i: traits[i]["id"] if 0 <= i < len(traits) else None
+		found = {"iris": at(self.iris.pinned), "cloud": at(self.cloud.pinned), "card": self.pinned_card}
+		return found.get(self.pin_src) or next((t for t in found.values() if t), None)
+
+	def hovered_tid(self):
+		rows = self.lever_table.traits
+		i = self.lever_table.hover_row
+		if 0 <= i < len(rows):
+			return rows[i]["id"]
+		traits = self.snap.get("traits") or []
+		i = self.iris.hover if self.iris.hover >= 0 else self.cloud.hover
+		return traits[i]["id"] if 0 <= i < len(traits) else None
+
+	def refocus(self):
+		tid = self.hovered_tid() or self.pinned_tid()
+		self.lever_table.highlight = next((k for k, t in enumerate(self.lever_table.traits) if t["id"] == tid), -1)
+		self.lever_table.update()
+		self.highlight_layers(tid)
+		self.grid_box.set_lever(tid)
 
 	def open_grid(self):
 		self.dock.set_shown("grid", True)
@@ -2426,31 +2456,18 @@ class MainWindow(Frameless, QMainWindow):
 		tid = rows[i]["id"] if 0 <= i < len(rows) else None
 		self.iris.hover = next((k for k, t in enumerate(self.snap.get("traits") or []) if t["id"] == tid), -1)
 		self.iris.lines_dirty = self.iris.ov_dirty = True
-		self.highlight_layers(tid)
-		self.grid_box.set_lever(tid)
 		self.cloud.set_hover(self.iris.hover)
+		self.refocus()
 
 	def on_iris_hover(self, i):
-		i = i if i >= 0 else self.iris.pinned
-		traits = self.snap.get("traits") or []
-		tid = traits[i]["id"] if 0 <= i < len(traits) else None
-		self.lever_table.highlight = next((k for k, t in enumerate(self.lever_table.traits) if t["id"] == tid), -1)
-		self.lever_table.update()
-		self.highlight_layers(tid)
-		self.grid_box.set_lever(tid)
+		self.refocus()
 
 	def keep_cloud_pins(self, pins):
 		self.ui["cloud_pins"] = list(pins)
 		self.save_ui()
 
 	def on_cloud_hover(self, i):
-		i = i if i >= 0 else self.cloud.pinned
-		traits = self.snap.get("traits") or []
-		tid = traits[i]["id"] if 0 <= i < len(traits) else None
-		self.lever_table.highlight = next((k for k, t in enumerate(self.lever_table.traits) if t["id"] == tid), -1)
-		self.lever_table.update()
-		self.highlight_layers(tid)
-		self.grid_box.set_lever(tid)
+		self.refocus()
 
 	def on_concept_hover(self, ci):
 		concepts = self.iris.state.get("concepts") or []
