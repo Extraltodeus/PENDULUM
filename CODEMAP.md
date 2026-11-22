@@ -9,7 +9,7 @@ This file says where things live. It does not explain the logic: read the code f
 3. **Profile**: battery replies read by the lens, trait × layer matrix, radar.
 4. **Lever**: contrastive persona direction per layer, 7-layer window, calibrated gain.
 5. **Apply**: sum of the levers, guard (KL, then judge per mode), `llama_set_adapter_cvec`.
-6. **Chat**: steered generation, live lens frame per token.
+6. **Chat**: steered generation, live lens frame per token (heat strip, lens grid, iris, cloud).
 
 ## Root
 | File | Role |
@@ -51,7 +51,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `traits.json`, `traits.py` | Default and custom traits, per-model lexicons, `TraitScorer` |
 | `profile.py` | Prompt battery, written or read profile, `summarize()` |
 | `levers.py` | Persona direction extraction, calibration, guards (uniform / individual / quick / read) |
-| `mix.py` | How several levers add up: SUM or DECOUPLED (dual directions), type multipliers, overlap measure |
+| `mix.py` | How several levers add up: SUM, DECOUPLED (dual directions) or CAPPED (decoupled + per-layer cap), type multipliers, overlap and before/after matrix |
 | `coherence.py` | `Coherence` (test generations, surprise, read drop) and `Judge` (second model) |
 | `target.py` | TARGET mode solver (doses from target values) |
 | `goals.py` | Identity goals: questions, checks, dose search by reading |
@@ -64,6 +64,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `session.py` | `Session`: every operation the UI can ask (load, profile, levers, goals, chat, TRAIN, ALIGN) |
 | `export.py` | Exports: control vector, baked GGUF, LoRA, launcher, LM Studio block |
 | `lorafit.py` | Levers → rank-1 LoRA in closed form, fidelity |
+| `livelens.py` | `LiveLens`: what the lens grid needs per token (top 10 per layer, English by cosine, projection on unmeasured levers) |
 | `lorakeys.py` | LoRA layer name styles (pure Python) |
 | `catalog.py` | Model scan (GGUF and safetensors sources) |
 | `presets.py` | Presets files |
@@ -82,9 +83,12 @@ This file says where things live. It does not explain the logic: read the code f
 | `sync.py` | INTENT / APPLIED / MEASURED sync views and band |
 | `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
 | `mults.py` | STRENGTH × row: one multiplier per kind of lever |
+| `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog |
+| `lensgrid.py` | LENS GRID panel: layers × tokens, hover card, lever tint |
+| `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, alternative to the iris |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
-| `dock.py`, `snap.py` | Bottom panels layout, splitter snapping |
+| `dock.py`, `snap.py` | Panels layout over the two rows (move, stack, hide, float, reset), splitter snapping |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
 | `theme.py`, `eva.py` | Styles, accents, NERV drawing primitives |
@@ -115,7 +119,10 @@ This file says where things live. It does not explain the logic: read the code f
 - **`levers.VERSION`**: bump it when the extraction algorithm changes.
 - **Sliders**: they carry the user's intent, events never rewrite them; `applied` is informative.
 - **Lenses**: same shape does not mean valid; only name matches are picked automatically.
-- **Mixing**: every lever sum goes through `levers.combine` → `mix.py`; `mix.within` (set during `_apply_levers` only) names the levers decoupled together.
+- **Mixing**: every lever sum goes through `levers.combine` → `mix.py`; `mix.within` (set during `_apply_levers` only) names the levers decoupled together and gives the doses the CAPPED factors are computed from.
+- **Mix mode**: changed through the TO DO list (`mix` operation), so exports planned after it use it.
+- **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.
+- **Export name**: the model tag is added when the export runs (`export(tag=True)`), not when the dialog closes.
 - **Steering**: everything goes through `Engine.set_steering(dict)`, LoRA included (`LORA` key).
 - **llama-server**: `--control-vector-scaled FILE:STRENGTH` splits on `:`, so no absolute Windows path.
 - **Word directions**: J-lens word directions make the model name the word; levers use persona directions.

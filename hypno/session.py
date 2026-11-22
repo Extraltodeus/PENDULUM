@@ -19,6 +19,7 @@ from hypno import catalog
 from hypno import history as HI
 from hypno import presets as PS
 from hypno.export import write_lora
+from hypno.livelens import K as LENS_K, LiveLens
 from lens.lens import Lens, build_index, resolve_path
 from lens.match import best, lens_vram, score as lens_score
 from lens.readout import Readout, selfcheck
@@ -127,6 +128,7 @@ class Session:
 		self.guard_free = []
 		self.current_vectors = {}
 		self.image_cache = {}
+		self.live_lens = LiveLens(self)
 		self.probe = None
 		self.coh = None
 		self.judge = None
@@ -240,6 +242,56 @@ class Session:
 		ms = self.mix_settings()
 		MX.configure(ms["mode"], {t: ms["mult"][self.lever_type(t)] for t in self.levers})
 		return ms
+
+	def set_mix(self, mode):
+		mode = mode if mode in MX.MODES else "decoupled"
+		if self.mix_settings()["mode"] == mode:
+			return mode
+		self.set_setting("lever_mix", mode)
+		self.judged, self.guard_basis = {}, None
+		self.log(f"lever mixing: {mode.upper()}")
+		if self.engine is not None and self.engine.loaded and any(self.strengths.values()):
+			self.apply_levers()
+		return mode
+
+	def reads(self, direction, layer, norm, k=10):
+		h = torch.as_tensor(np.asarray(direction, dtype=np.float32) * float(norm) * 4.0, device=self.readout.device)[None, :]
+		ids, _p = self.readout.topk(h, layer, k=k)
+		items = [{"id": int(i), "str": self.strings[int(i)]} for i in ids[0]]
+		self.translate(items)
+		return [c["str"].strip() + (f"·{c['en']}" if c.get("en") and c["en"].lower() != c["str"].strip().lower() else "") for c in items]
+
+	def mix_report(self):
+		if self.engine is None or not self.engine.loaded:
+			raise RuntimeError("load a model first")
+		active, _free, _guarded = self.split_levers()
+		usable = lambda t: not MX.fixed(self.levers[t]) and bool(LV.unit_vectors(self.levers[t]))
+		ids = sorted(t for t in active if usable(t))
+		scope = "active"
+		if len(ids) < 2:
+			off = self.inactive()
+			ids = sorted(t for t in self.levers if usable(t) and GO.base_id(t) not in off)
+			scope = "built"
+		ms = self.mix_setup()
+		_ids, before, _n = MX.gram(self.levers, ids, LV.unit_vectors, "sum")
+		_ids, after, _n = MX.gram(self.levers, ids, LV.unit_vectors, "decoupled")
+		tab = MX.table(self.levers, ids, LV.unit_vectors, "decoupled")
+		rows = []
+		for t in ids:
+			lv = self.levers[t]
+			mine = LV.unit_vectors(lv)
+			center = sorted(mine)[len(mine) // 2]
+			own, d = np.asarray(mine[center], dtype=np.float64), tab[t][center]
+			kept = float(np.dot(d, own) / max(float(np.linalg.norm(d) * np.linalg.norm(own)), 1e-12))
+			u, w = LV.unit(own.astype(np.float32)), LV.unit(np.asarray(d, dtype=np.float32))
+			trait = self.trait_by_id(GO.base_id(t)) or {}
+			norm = lv["norm"][center]
+			rows.append({"id": t, "name": trait.get("name", t), "plus": trait.get("plus", "+"), "minus": trait.get("minus", "−"), "layer": int(center), "kept": kept, "dose": float(active.get(t, 0.0)), "alone": self.reads(u, center, norm), "mixed": self.reads(w, center, norm), "alone_minus": self.reads(-u, center, norm), "mixed_minus": self.reads(-w, center, norm)})
+		doses = {t: active.get(t, 0.0) for t in ids}
+		cut = {}
+		if scope == "active":
+			cut = MX.caps(self.levers, tab, doses, LV.unit_vectors, lambda lever: LV.effective_gain(lever, self.use_gen()))
+		return _jsonable({"scope": scope, "mode": ms["mode"], "ids": ids, "rows": rows, "before": before, "after": after, "cap": {int(l): float(v) for l, v in cut.items()}})
 
 	def index_lenses(self, online=True, refresh=False):
 		return build_index(online=online, refresh=refresh, extra=self.settings.get("extra_lenses") or [], repos=self.settings.get("lens_repos") or None, dirs=self.settings.get("lens_dirs") or [])
@@ -809,7 +861,9 @@ class Session:
 		if getattr(self.readout, "wnorm", None) is None:
 			self.readout.wnorm = torch.cat([W[i:i + 32768].float().norm(dim=-1) for i in range(0, W.shape[0], 32768)]).clamp_min(1e-6)
 		sims = (W @ q.T.to(W.dtype)).float() / self.readout.wnorm[:, None]
-		sims = sims.masked_fill(~self.english.to(W.device)[:, None], -1.0)
+		if getattr(self.readout, "plain", None) is None:
+			self.readout.plain = torch.tensor([bool(e) and (s.strip()[1:].islower() or (s.strip().isupper() and len(s.strip()) <= 5)) for e, s in zip(self.english.tolist(), self.strings)], dtype=torch.bool, device=W.device)
+		sims = sims.masked_fill(~self.readout.plain.to(W.device)[:, None], -1.0)
 		best = sims.argmax(0).tolist()
 		for c, b in zip(todo, best):
 			c["en"] = self.strings[b].strip()
@@ -1097,9 +1151,11 @@ class Session:
 		missing = [p for p in plus + minus if not os.path.isfile(p) and not self.saved_read(saved, where[p], p, layers, tag)]
 		if missing:
 			raise RuntimeError(f"'{trait['name']}': {len(missing)} image(s) missing in {os.path.dirname(missing[0])}, never read on this model")
-		vis, hits = [None], [0]
+		vis, hits, at = [None], [0], [0]
 
 		def read(path):
+			at[0] += 1
+			self.emit("progress", {"task": f"lever:{trait['id']}", "value": (at[0] - 1) / (len(where) + 1), "text": IW.counter(at[0], len(where), where[path][0], path)})
 			agg = self.image_cache.get(self.image_key(path, layers, tag)) if os.path.isfile(path) else None
 			if agg is None:
 				agg = self.saved_read(saved, where[path], path, layers, tag)
@@ -1212,6 +1268,7 @@ class Session:
 				acc = None
 				for path in paths:
 					check(stop)
+					self.emit("progress", {"task": "image_words", "value": done / total, "text": IW.counter(done + 1, total - 1, pole, path)})
 					caps, spans = vis.read(path, prompt, sorted(set(layers) | set(wide)))
 					self.keep_image(path, wide, IW.aggregate(caps, IW.rows_of(spans, "after"), wide), tag)
 					if where == "both":
@@ -1377,14 +1434,17 @@ class Session:
 	def mix_note(self, active, how, cs):
 		ms = self.mix_settings()
 		ov = MX.overlap(self.levers, sorted(active), LV.unit_vectors) if len(active) > 1 else {"overcount": 1.0, "pairs": []}
-		self.mix_info = {"mode": ms["mode"], "mult": ms["mult"], "overcount": round(ov["overcount"], 2), "kl": float(self.coherence_kl), "kl_limit": LV.GUARD_KL}
+		share = MX.share(self.levers, active, LV.unit_vectors, lambda lever: LV.effective_gain(lever, self.use_gen())) if len(active) > 1 else 1.0
+		self.mix_info = {"mode": ms["mode"], "mult": ms["mult"], "overcount": round(ov["overcount"], 2), "kl": float(self.coherence_kl), "kl_limit": LV.GUARD_KL, "share": round(float(share), 3)}
+		if share < 0.995:
+			self.log(f"CAPPED mixing: the levers together would push up to ×{1.0 / share:.1f} harder than the strongest one alone, the mix is scaled back to it (×{share:.2f} at the most crowded layer)")
 		name = lambda t: (self.trait_by_id(t) or {}).get("name", t)
 		if ov["overcount"] >= OVERCOUNT and ms["mode"] == "sum":
 			a, b, c = ov["pairs"][0]
 			self.log(f"these levers overlap: what they share is pushed ×{ov['overcount']:.1f} (closest: '{name(a)}' and '{name(b)}', cos {c:+.2f}) · ⚙ settings → LEVERS → DECOUPLED keeps each one to its own share", "warn")
 		unguarded = how == "manual" or not cs["guard"]
 		if unguarded and self.coherence_kl > LV.GUARD_KL:
-			self.log(f"the mix moves the model far from itself (KL {self.coherence_kl:.2f}, the guard would stop at {LV.GUARD_KL:g}): expect derailing · lower the doses, or let the guard scale them", "warn")
+			self.log(f"the mix moves the model far from itself (KL {self.coherence_kl:.2f}, the guard would stop at {LV.GUARD_KL:g}): expect derailing · lower the doses, set MIX to CAPPED, or let the guard scale them", "warn")
 
 	def guard_full(self, cs, guarded, use_gen):
 		basis = self.guard_basis
@@ -1517,7 +1577,7 @@ class Session:
 		lv = self.levers.get(tid) or {}
 		cs = self.coh_settings()
 		use_gen = max(0.0, min(1.0, float(cs["individual"]) / 100.0)) if cs["calibrate"] else 0.0
-		return [round(float(lv.get("gain", 0.0)), 6), round(float(lv.get("gen_mult") or 1.0), 6), [int(l) for l in lv.get("layers") or []], str(lv.get("sig", "")), round(use_gen, 3), self.system_prompt]
+		return [round(float(lv.get("gain", 0.0)), 6), round(float(lv.get("gen_mult") or 1.0), 6), [int(l) for l in lv.get("layers") or []], str(lv.get("sig", "")), round(use_gen, 3), self.system_prompt, round(float(self.type_mult(tid)), 3)]
 
 	def trait_scores(self, tag):
 		by = {t["id"]: float(t.get("score", 0.0)) for t in (self.summaries.get(tag) or {}).get("traits") or []}
@@ -1847,7 +1907,7 @@ class Session:
 		had = self.strengths.get(tid, 0.0)
 		self.drop_lever(tid)
 		self.reload_traits()
-		self.log(f"lever '{t['name']}' edited" + (": its strength was reset, set it again to rebuild the lever" if had else ""))
+		self.log(f"lever '{t['name']}' edited" + (": its strength was reset" if had else ""))
 		return t
 
 	def duplicate_trait(self, tid, values=None):
@@ -2546,13 +2606,21 @@ class Session:
 			if not live:
 				return
 			H = np.stack([caps[l][-1] for l in layers])
-			odds, ti, tp = self.readout.frame(H, layers, self.scorer)
-			top = ti.cpu().numpy()[expand]
-			prob = tp.cpu().numpy()[expand]
+			odds, ti, tp = self.readout.frame(H, layers, self.scorer, k=LENS_K)
+			top = ti[:, :3].cpu().numpy()[expand]
+			prob = tp[:, :3].cpu().numpy()[expand]
 			odds = odds.cpu().numpy()[:, expand]
-			self.emit("frame", {"i": i, "tok": self.strings[tok], "odds": odds.round(3).tolist(), "top": [[self.strings[x] for x in row] for row in top], "p": prob.round(4).tolist(), "trait": [[int(best_t[x]) for x in row] for row in top], "tv": [[float(best_v[x]) for x in row] for row in top], "ids": ids})
+			self.emit("frame", {"i": i, "tok": self.strings[tok], "tid": int(tok), "odds": odds.round(3).tolist(), "top": [[self.strings[x] for x in row] for row in top], "p": prob.round(4).tolist(), "trait": [[int(best_t[x]) for x in row] for row in top], "tv": [[float(best_v[x]) for x in row] for row in top], "ids": ids, "lens": self.live_lens.frame(H, layers, ti, tp)})
 
 		seed = SEED_LOCK if self.settings.get("chat_seed_lock") else int(np.random.default_rng().integers(1, 2**31 - 1))
+		if live:
+			try:
+				self.live_lens.prepare(layers)
+			except Stopped:
+				raise
+			except Exception as exc:
+				self.live_lens.plan = None
+				self.log(f"lens grid: the levers that are not measured get no tint this time ({exc})", "warn")
 		self.resteer()
 		cfg = self.chat_config(seed)
 		gid = f"{time.strftime('%Y%m%d%H%M%S')}-{seed % 100000:05d}"

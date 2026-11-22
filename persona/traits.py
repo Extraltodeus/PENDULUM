@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 
 import torch
 
@@ -96,8 +97,19 @@ def save_custom(traits):
 	os.replace(tmp, config.CUSTOM_TRAITS_PATH)
 
 
+RESERVED = {"con", "prn", "aux", "nul"} | {f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)}
+
+
+def trait_id(name):
+	base = "".join(c if c.isalnum() or c in "_-" else ("_" if c.isspace() else "") for c in name.lower())
+	base = re.sub(r"_{2,}", "_", base).strip("_-") or "custom"
+	if base.startswith("goal_") or base in RESERVED:
+		base = "lever_" + base
+	return base
+
+
 def make_trait(name, seeds_plus, seeds_minus, plus="", minus="", taken=()):
-	base = "".join(c for c in name.lower() if c.isalnum()) or "custom"
+	base = trait_id(name)
 	tid, n = base, 1
 	while tid in taken:
 		n += 1

@@ -174,9 +174,23 @@ def export_split(session, out_dir, name, dose, kind, style, prefix, on_progress)
 	return cvecs, loras
 
 
-def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyui", prefix=None, split=False):
+def tagged(name, tag):
+	name, tag = (name or "").strip(), (tag or "").strip()
+	if not tag:
+		return name
+	low, base = name.lower(), tag.split("-")[0].lower()
+	if low == tag.lower() or low.startswith(tag.lower() + "_"):
+		return name
+	if base != tag.lower() and (low == base or low.startswith(base + "_")):
+		name = name[len(base):].lstrip("_")
+	return f"{tag}_{name}" if name else tag
+
+
+def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyui", prefix=None, split=False, tag=False):
 	baked = kind == "baked"
 	split = bool(split) and not baked
+	if tag:
+		name = tagged(name, model_tag(session.engine.info))
 	name = safe_name(name)
 	out_dir = os.path.join(config.EXPORTS_DIR, name)
 	os.makedirs(out_dir, exist_ok=True)

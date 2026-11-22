@@ -67,6 +67,23 @@ def elide(f, text, w):
 	return metrics(f).elidedText(text, Qt.TextElideMode.ElideRight, max(0.0, w))
 
 
+def wrap(f, text, w, lines=0):
+	out, cur = [], ""
+	for word in str(text).split(" "):
+		t = word if not cur else cur + " " + word
+		if cur and text_w(f, t) > w:
+			out.append(cur)
+			cur = word
+		else:
+			cur = t
+	if cur or not out:
+		out.append(cur)
+	if lines and len(out) > lines:
+		out = out[:lines]
+		out[-1] = out[-1] + " …"
+	return [elide(f, s, w) for s in out]
+
+
 def bake(key, w, h, dpr, draw):
 	k = (key, round(w, 2), round(h, 2), dpr)
 	pm = BAKED.get(k)

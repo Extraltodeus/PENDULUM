@@ -1,8 +1,9 @@
 import numpy as np
 
-MODES = ("sum", "decoupled")
+MODES = ("sum", "decoupled", "capped")
+DUAL = ("decoupled", "capped")
 RIDGE = 0.1
-CFG = {"mode": "sum", "mult": {}, "within": None}
+CFG = {"mode": "sum", "mult": {}, "within": None, "doses": None}
 
 
 def configure(mode="sum", mult=None):
@@ -14,6 +15,7 @@ def configure(mode="sum", mult=None):
 
 def within(ids):
 	CFG["within"] = None if ids is None else set(ids)
+	CFG["doses"] = {t: float(s) for t, s in ids.items()} if isinstance(ids, dict) else None
 
 
 def fixed(lever):
@@ -40,7 +42,8 @@ def group(levers, strengths):
 	return sorted(t for t in ids if not fixed(levers[t]))
 
 
-def table(levers, ids, unit_vectors):
+def table(levers, ids, unit_vectors, mode=None):
+	mode = mode or CFG["mode"]
 	layers = {}
 	for tid in ids:
 		for l, v in unit_vectors(levers[tid]).items():
@@ -48,22 +51,45 @@ def table(levers, ids, unit_vectors):
 	out = {tid: {} for tid in ids}
 	for l, rows in layers.items():
 		V = np.stack([v for _t, v in rows])
-		D = duals(V) if CFG["mode"] == "decoupled" else V
+		D = duals(V) if mode in DUAL else V
 		for (tid, _v), d in zip(rows, D):
 			out[tid][l] = d
 	return out
 
 
+def caps(levers, tab, doses, unit_vectors, gain):
+	total, top = {}, {}
+	for tid, s in doses.items():
+		lever = levers.get(tid)
+		if not lever or not s or tid not in tab:
+			continue
+		g = gain(lever) * s * CFG["mult"].get(tid, 1.0)
+		for l, v in unit_vectors(lever).items():
+			if l not in tab[tid]:
+				continue
+			total[l] = total[l] + g * tab[tid][l] if l in total else g * tab[tid][l]
+			top[l] = max(top.get(l, 0.0), abs(g) * float(np.linalg.norm(v)))
+	out = {}
+	for l, v in total.items():
+		n = float(np.linalg.norm(v))
+		if n > 1e-12 and top[l] < n:
+			out[l] = top[l] / n
+	return out
+
+
 def separate(levers, strengths, unit_vectors, gain, scale=1.0):
 	tab = table(levers, group(levers, strengths), unit_vectors)
+	cut = caps(levers, tab, CFG["doses"] or strengths, unit_vectors, gain) if CFG["mode"] == "capped" else {}
 	out = {}
 	for tid, s in strengths.items():
 		lever = levers.get(tid)
 		if not lever or not s:
 			continue
 		g = gain(lever) * s * scale * CFG["mult"].get(tid, 1.0)
-		rows = tab[tid] if tid in tab else {l: np.asarray(v, dtype=np.float64) for l, v in unit_vectors(lever).items()}
-		out[tid] = {l: (g * v).astype(np.float32) for l, v in rows.items()}
+		if tid in tab:
+			out[tid] = {l: (g * cut.get(l, 1.0) * v).astype(np.float32) for l, v in tab[tid].items()}
+		else:
+			out[tid] = {l: (g * np.asarray(v, dtype=np.float64)).astype(np.float32) for l, v in unit_vectors(lever).items()}
 	return out
 
 
@@ -73,6 +99,32 @@ def combine(levers, strengths, unit_vectors, gain, scale=1.0):
 		for l, v in rows.items():
 			out[l] = out[l] + v if l in out else v.copy()
 	return out
+
+
+def share(levers, strengths, unit_vectors, gain):
+	tab = table(levers, group(levers, strengths), unit_vectors)
+	cut = caps(levers, tab, CFG["doses"] or strengths, unit_vectors, gain) if CFG["mode"] == "capped" else {}
+	return min(cut.values()) if cut else 1.0
+
+
+def gram(levers, ids, unit_vectors, mode="sum"):
+	ids = [t for t in ids if levers.get(t) and not fixed(levers[t])]
+	tab = table(levers, ids, unit_vectors, mode)
+	own = {t: {l: np.asarray(v, dtype=np.float64) for l, v in unit_vectors(levers[t]).items()} for t in ids}
+	n = len(ids)
+	num, den = np.zeros((n, n)), np.zeros((n, n))
+	for i, a in enumerate(ids):
+		for j, b in enumerate(ids):
+			for l, u in own[b].items():
+				d = tab[a].get(l)
+				if d is None:
+					continue
+				nu, nd = float(np.linalg.norm(u)), float(np.linalg.norm(own[a].get(l, d)))
+				if nu < 1e-12 or nd < 1e-12:
+					continue
+				num[i, j] += float(d @ u) / (nu * nd)
+				den[i, j] += 1.0
+	return ids, np.divide(num, den, out=np.zeros_like(num), where=den > 0), den
 
 
 def overlap(levers, ids, unit_vectors):

@@ -822,33 +822,30 @@ class IrisView(QWidget):
 			setting = tr.get("setting") or 0.0
 			rows.append(("lever", f"L{tr['layers'][0]}–L{tr['layers'][-1]} · gain {tr.get('gain') or 0:.2f} · setting {setting:+.2f}" + (f" → applied {applied:+.2f}" if abs(applied - setting) > 1e-3 else ""), theme.TEXT))
 			if tr.get("reads"):
-				rows.append(("reads as +", " · ".join(self._words(tr["reads"], 7)), theme.ACCENT2))
+				rows.append(("reads as +", " · ".join(self._words(tr["reads"], 12)), theme.ACCENT2))
 			if tr.get("reads_minus"):
-				rows.append(("reads as −", " · ".join(self._words(tr["reads_minus"], 7)), theme.COOL2))
+				rows.append(("reads as −", " · ".join(self._words(tr["reads_minus"], 12)), theme.COOL2))
 		else:
 			rows.append(("lever", "not calibrated yet (move its slider or CALIBRATE)", theme.MUTED))
 		if tr.get("lex_plus"):
-			rows.append(("measured with +", ", ".join(self._words(tr["lex_plus"], 8)), theme.MUTED))
+			rows.append(("measured with +", ", ".join(self._words(tr["lex_plus"], 24)), theme.MUTED))
 		if tr.get("lex_minus"):
-			rows.append(("measured with −", ", ".join(self._words(tr["lex_minus"], 8)), theme.MUTED))
+			rows.append(("measured with −", ", ".join(self._words(tr["lex_minus"], 24)), theme.MUTED))
 		if tr.get("concepts"):
-			rows.append(("model concepts", " · ".join(tr["concepts"][:6]), theme.MUTED))
+			rows.append(("model concepts", " · ".join(tr["concepts"][:14]), theme.MUTED))
 		self._draw_card(p, tr["name"].upper(), rows, True)
 
 	def _draw_card(self, p, title, rows, pinned):
 		if eva.on():
 			evahud.card(self, p, title, rows, pinned)
 			return
-		p.setFont(theme.mono(7.5))
-		fm = p.fontMetrics()
-		lw = max(fm.horizontalAdvance(k) for k, _v, _c in rows) + 14
-		p.setFont(theme.mono(9, True))
-		tw = p.fontMetrics().horizontalAdvance(title) + 60
-		p.setFont(theme.mono(7.5))
-		width = min(max(max(fm.horizontalAdvance(v) for _k, v, _c in rows) + lw + 28, tw), self.width() * 0.62)
+		font = theme.mono(7.5)
 		lh = 15
-		height = 34 + lh * len(rows) + 8
+		lw, width, room, lines, height = evahud.card_layout(self, title, rows, font, font, theme.mono(9, True), lh, 34.0)
 		x, y = self.card_pos(width, height)
+		cut = evahud.card_cut(rows, lines)
+		tops = [sum(len(ls) for ls in lines[:i]) for i in range(len(rows))]
+		self.card_tips = [(QRectF(x + 12, y + 34 + tops[i] * lh, width - 24, lh * len(lines[i])), v) for i, (_k, v, _c) in enumerate(rows) if pinned and cut[i]]
 		r = QRectF(x, y, width, height)
 		if pinned:
 			if self.card_rect is None or abs(self.card_rect.width() - width) > 0.5 or abs(self.card_rect.height() - height) > 0.5:
@@ -869,14 +866,15 @@ class IrisView(QWidget):
 			c = self.card_close.center()
 			p.drawLine(QPointF(c.x() - 4, c.y() - 4), QPointF(c.x() + 4, c.y() + 4))
 			p.drawLine(QPointF(c.x() - 4, c.y() + 4), QPointF(c.x() + 4, c.y() - 4))
-		p.setFont(theme.mono(7.5))
+		p.setFont(font)
 		yy = y + 34 + 10
-		for k, v, col in rows:
+		for (k, _v, col), ls in zip(rows, lines):
 			p.setPen(theme.qc(theme.DIM))
 			p.drawText(QPointF(x + 12, yy), k)
 			p.setPen(theme.qc(col))
-			p.drawText(QPointF(x + 12 + lw, yy), fm.elidedText(v, Qt.TextElideMode.ElideRight, int(width - lw - 24)))
-			yy += lh
+			for s in ls:
+				p.drawText(QPointF(x + 12 + lw, yy), s)
+				yy += lh
 
 	def card_pos(self, width, height, margin=12.0):
 		x, y = margin, self.height() - height - margin
@@ -1344,10 +1342,8 @@ class IrisView(QWidget):
 		return bool(pinned) and self.card_rect is not None and self.card_rect.adjusted(-2, -2, 2, 2).contains(pos)
 
 	def _tip_at(self, pos):
-		if not eva.on():
-			return ""
 		pinned = self.pinned >= 0 or self.cpinned >= 0 or self.bpinned
-		return next((text for r, text in (self.card_tips if pinned else []) + self.hud_hits if r.contains(pos)), "")
+		return next((text for r, text in (self.card_tips if pinned else []) + (self.hud_hits if eva.on() else []) if r.contains(pos)), "")
 
 	def mouseReleaseEvent(self, e):
 		b = e.button()

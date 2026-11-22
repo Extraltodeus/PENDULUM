@@ -43,6 +43,10 @@ def prompt_of(trait):
 	return PROMPT if p is None else str(p).strip()
 
 
+def counter(i, n, pole, path):
+	return f"image {i}/{n} · {'+' if pole == 'plus' else '−'} side · {os.path.basename(path)}"
+
+
 def read_tag(prompt, cap):
 	return f"{cap}|{prompt}"
 

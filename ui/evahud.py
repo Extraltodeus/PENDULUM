@@ -305,13 +305,29 @@ def chips(view, p):
 	p.drawPixmap(QPointF(left, y - 3), pm)
 
 
-def card(view, p, title, rows, pinned):
-	kf, vf, tf = eva.font(11, 700), eva.font(13, 600, False), eva.font(15, 800)
+def card_layout(view, title, rows, kf, vf, tf, lh, head):
 	lw = max(eva.text_w(kf, k) for k, _v, _c in rows) + 16
 	vw = max(eva.text_w(vf, v) for _k, v, _c in rows)
-	width = min(max(vw + lw + 34, eva.text_w(tf, title) + 78), view.width() * 0.62)
+	limit = min(view.width() - 24.0, max(view.width() * 0.62, 460.0))
+	width = max(170.0, min(max(vw + lw + 34, eva.text_w(tf, title) + 78), limit))
+	room = width - lw - 26
+	lines, height = [], 0.0
+	for cap in (8, 5, 3, 2, 1):
+		lines = [eva.wrap(vf, v, room, cap) for _k, v, _c in rows]
+		height = head + lh * sum(len(x) for x in lines) + 10
+		if height <= view.height() - 24.0:
+			break
+	return lw, width, room, lines, height
+
+
+def card_cut(rows, lines):
+	return [" ".join(ls) != v for (_k, v, _c), ls in zip(rows, lines)]
+
+
+def card(view, p, title, rows, pinned):
+	kf, vf, tf = eva.font(11, 700), eva.font(13, 600, False), eva.font(15, 800)
 	lh, head = 17.0, 40.0
-	height = head + lh * len(rows) + 10
+	lw, width, room, lines, height = card_layout(view, title, rows, kf, vf, tf, lh, head)
 	x, y = view.card_pos(width, height)
 	r = QRectF(x, y, width, height)
 	if pinned:
@@ -319,11 +335,11 @@ def card(view, p, title, rows, pinned):
 			view.ov_dirty = True
 		view.card_rect = r
 		view.card_close = QRectF(x + width - 26, y + 6, 20, 20)
-	room = width - lw - 26
-	shown = [eva.elide(vf, v, room) for _k, v, _c in rows]
-	view.card_tips = [(QRectF(x + 12 + lw, y + head + 11 + i * lh - 12, room, lh), v) for i, (_k, v, _c) in enumerate(rows) if pinned and shown[i] != v]
+	cut = card_cut(rows, lines)
+	tops = [sum(len(ls) for ls in lines[:i]) for i in range(len(rows))]
+	view.card_tips = [(QRectF(x + 12, y + head + 11 + tops[i] * lh - 12, width - 24, lh * len(lines[i])), v) for i, (_k, v, _c) in enumerate(rows) if pinned and cut[i]]
 	hot_close = pinned and view.chip_hover == "close"
-	key = ("card", title, tuple((k, s, str(c)) for (k, _v, c), s in zip(rows, shown)), pinned, hot_close, round(width, 1), theme.ACCENT_NAME)
+	key = ("card", title, tuple((k, tuple(ls), str(c)) for (k, _v, c), ls in zip(rows, lines)), pinned, hot_close, round(width, 1), theme.ACCENT_NAME)
 
 	def draw(q):
 		accent, hi = (theme.ACCENT, theme.NEON) if pinned else (theme.COOL, theme.COOL2)
@@ -350,14 +366,15 @@ def card(view, p, title, rows, pinned):
 		key_c = dim_accent(0.78)
 		dim_c = theme.mix(theme.DIM, theme.MUTED, 0.6).name()
 		yy = head + 11
-		for (k, _v, col), s in zip(rows, shown):
+		for (k, _v, col), ls in zip(rows, lines):
 			q.setFont(kf)
 			q.setPen(eva.col(key_c))
 			q.drawText(QPointF(12, yy), k)
 			q.setFont(vf)
 			q.setPen(theme.qc(dim_c if col == theme.DIM else col))
-			q.drawText(QPointF(12 + lw, yy), s)
-			yy += lh
+			for s in ls:
+				q.drawText(QPointF(12 + lw, yy), s)
+				yy += lh
 
 	p.drawPixmap(QPointF(x, y), eva.bake(key, width, height, view.devicePixelRatioF(), draw))
 

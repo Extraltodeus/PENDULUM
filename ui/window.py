@@ -8,23 +8,26 @@ import sys
 import time
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTimer, QUrl
+from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QSplitter, QToolTip, QVBoxLayout, QWidget
 
 import config
 from lens.match import best, file_entry, lens_vram, rank
 from persona import goals as GO
-from ui import icon, theme
+from ui import evahud, icon, theme
 from ui.goals import GoalsDialog
 from ui.history import HistoryDialog
 from ui.active import ActiveLeversDialog
 from ui.frame import EDGE, EdgeFilter, Frameless
 from ui.dock import Dock
+from ui.lensgrid import LensGridBox
+from ui.cloud import CloudView
 from ui.shutdown import DELAYS, Shutdown
 from ui.snap import Snapper
 from ui.models import ModelsWindow
 from ui.mults import MultBar, summary as mult_summary
+from ui.mixview import LABELS as MIX_LABELS, MODES as MIX_MODES, MixDialog
 from ui.plan import CHAT, INFO, INSTANT, Eta, Plan
 from ui.presets import PresetsDialog
 from ui.sfx import SFX
@@ -48,11 +51,11 @@ TRACE_LINKS = (
 )
 UNDO_MAX = 60
 PROFILE_TIP = "measure the personality\nwith levers set: a quick measure of the steered model (6 prompts, informative: a chat sent meanwhile goes first)\nwithout levers: the full baseline profile\nShift+click: the full profile of the steered model · right-click: every choice"
-SKIP_JUDGE = ("levers", "judge", "exempt", "apply_settings", "active")
-STAGE_OF = {"levers_as_set": "LEVERS", "align": "LEVERS", "load": "MODEL", "unload": "MODEL", "map": "WORKSPACE", "profile": "PROFILE", "measure": "PROFILE", "read_scale": "PROFILE", "levers": "LEVERS", "calibrate": "LEVERS", "add_trait": "LEVERS", "chat": "DIALOGUE", "goal_check": "PROFILE", "goal_align": "LEVERS", "goal_optimize": "LEVERS", "goal_save": "LEVERS", "goal_delete": "LEVERS", "recalibrate": "LEVERS", "trait_edit": "LEVERS", "load_options": "MODEL", "exempt": "LEVERS", "goal_as_lever": "LEVERS", "active": "LEVERS", "judge": "LEVERS"}
-JOB_LABELS = {"levers_as_set": "apply the levers as set (judgement skipped)", "judge": "judge the changed levers", "rebuild": "rebuild the lever list", "drop": "drop an outdated goal lever", "apply_settings": "apply the new settings to the levers", "load": "load a model", "unload": "unload the model", "catalog": "scan models and lenses", "catalog_refresh": "scan the model folders again", "plan": "plan the VRAM placement", "map": "re-map the workspace band", "profile": "full personality profile", "measure": "measure the steered model (quick profile)", "read_scale": "measure the reading scale of new levers (READ + WRITE)", "levers": "apply the lever settings", "calibrate": "calibrate levers", "recalibrate": "recalibrate levers", "add_trait": "build a new lever", "trait_edit": "save a lever", "load_options": "save the load options", "system": "set the system prompt", "chat": "reply in the dialogue", "export": "export", "goal_optimize": "TRAIN a goal", "goal_check": "check a goal", "goal_align": "align on a goal", "goal_save": "save a goal", "goal_delete": "delete a goal", "prefs": "save a setting", "settings": "apply the settings", "reset_chat": "clear the dialogue", "image_words": "read images for lever words", "rewind_chat": "take back the last message", "chat_pick": "use the reply shown in the dialogue", "align": "align the levers on the targets", "preset_save": "save a preset", "preset_load": "load a preset", "exempt": "change a guard exemption", "goal_as_lever": "make a lever from a goal", "active": "set the active levers", "shot": "screenshot"}
-READY_AFTER = {"levers_as_set": "LEVERS APPLIED", "judge": "LEVERS JUDGED", "align": "TARGETS ALIGNED", "load": "MODEL LOADED", "levers": "LEVERS APPLIED", "calibrate": "LEVERS CALIBRATED", "recalibrate": "LEVERS CALIBRATED", "exempt": "LEVERS APPLIED", "profile": "PROFILE MEASURED", "map": "WORKSPACE MAPPED", "settings": "SETTINGS APPLIED", "add_trait": "NEW LEVER BUILT", "trait_edit": "LEVERS UPDATED", "goal_align": "GOAL ALIGNED", "goal_optimize": "GOAL TRAINED", "active": "ACTIVE LEVERS SET"}
-TITLES = {"levers_as_set": "APPLYING LEVERS AS SET", "judge": "JUDGING THE LEVERS", "guard": "CHECKING COHERENCE", "rebuild": "REBUILDING THE LEVER LIST", "drop": "DROPPING A GOAL LEVER", "apply_settings": "APPLYING THE SETTINGS", "load": "LOADING", "convert": "CONVERTING TO GGUF", "lens download": "DOWNLOADING THE LENS", "workspace": "MAPPING THE WORKSPACE", "profile": "PROFILING THE PERSONALITY", "map": "MAPPING THE WORKSPACE", "measure": "MEASURING THE STEERED MODEL", "read_scale": "SCALING THE READING", "levers": "APPLYING LEVERS", "calibrate": "CALIBRATING LEVERS", "add_trait": "BUILDING THE NEW LEVER", "chat": "GENERATING", "plan": "PLANNING", "catalog": "SCANNING MODELS AND LENSES", "catalog_refresh": "SCANNING THE MODEL FOLDERS", "export": "EXPORTING", "unload": "UNLOADING", "reset_chat": "CLEARING THE DIALOGUE", "image_words": "READING THE IMAGES", "rewind_chat": "TAKING BACK THE LAST MESSAGE", "chat_pick": "KEEPING THE REPLY SHOWN", "align": "ALIGNING ON THE TARGETS", "preset_save": "SAVING THE PRESET", "preset_load": "LOADING THE PRESET", "system": "SETTING THE SYSTEM PROMPT", "fit": "TRAINING A LENS", "goal_check": "CHECKING THE GOAL", "goal_align": "ALIGNING ON THE GOAL", "goal_optimize": "TRAINING THE GOAL LEVER", "goal_save": "SAVING THE GOAL", "goal_delete": "DELETING THE GOAL", "recalibrate": "RECALIBRATING LEVERS", "trait_edit": "EDITING LEVERS", "prefs": "SAVING SETTINGS", "settings": "APPLYING THE SETTINGS", "load_options": "SAVING LOAD OPTIONS", "exempt": "APPLYING LEVERS", "goal_as_lever": "MAKING A LEVER FROM THE GOAL", "active": "SETTING THE ACTIVE LEVERS"}
+SKIP_JUDGE = ("levers", "judge", "exempt", "apply_settings", "active", "mix")
+STAGE_OF = {"build": "LEVERS", "mix": "LEVERS", "levers_as_set": "LEVERS", "align": "LEVERS", "load": "MODEL", "unload": "MODEL", "map": "WORKSPACE", "profile": "PROFILE", "measure": "PROFILE", "read_scale": "PROFILE", "levers": "LEVERS", "calibrate": "LEVERS", "add_trait": "LEVERS", "chat": "DIALOGUE", "goal_check": "PROFILE", "goal_align": "LEVERS", "goal_optimize": "LEVERS", "goal_save": "LEVERS", "goal_delete": "LEVERS", "recalibrate": "LEVERS", "trait_edit": "LEVERS", "load_options": "MODEL", "exempt": "LEVERS", "goal_as_lever": "LEVERS", "active": "LEVERS", "judge": "LEVERS"}
+JOB_LABELS = {"build": "build the new lever", "mix": "change how the levers are mixed", "levers_as_set": "apply the levers as set (judgement skipped)", "judge": "judge the changed levers", "rebuild": "rebuild the lever list", "drop": "drop an outdated goal lever", "apply_settings": "apply the new settings to the levers", "load": "load a model", "unload": "unload the model", "catalog": "scan models and lenses", "catalog_refresh": "scan the model folders again", "plan": "plan the VRAM placement", "map": "re-map the workspace band", "profile": "full personality profile", "measure": "measure the steered model (quick profile)", "read_scale": "measure the reading scale of new levers (READ + WRITE)", "levers": "apply the lever settings", "calibrate": "calibrate levers", "recalibrate": "recalibrate levers", "add_trait": "build a new lever", "trait_edit": "save a lever", "load_options": "save the load options", "system": "set the system prompt", "chat": "reply in the dialogue", "export": "export", "goal_optimize": "TRAIN a goal", "goal_check": "check a goal", "goal_align": "align on a goal", "goal_save": "save a goal", "goal_delete": "delete a goal", "prefs": "save a setting", "settings": "apply the settings", "reset_chat": "clear the dialogue", "image_words": "read images for lever words", "rewind_chat": "take back the last message", "chat_pick": "use the reply shown in the dialogue", "align": "align the levers on the targets", "preset_save": "save a preset", "preset_load": "load a preset", "exempt": "change a guard exemption", "goal_as_lever": "make a lever from a goal", "active": "set the active levers", "shot": "screenshot"}
+READY_AFTER = {"build": "LEVER READY", "mix": "LEVERS MIXED", "levers_as_set": "LEVERS APPLIED", "judge": "LEVERS JUDGED", "align": "TARGETS ALIGNED", "load": "MODEL LOADED", "levers": "LEVERS APPLIED", "calibrate": "LEVERS CALIBRATED", "recalibrate": "LEVERS CALIBRATED", "exempt": "LEVERS APPLIED", "profile": "PROFILE MEASURED", "map": "WORKSPACE MAPPED", "settings": "SETTINGS APPLIED", "add_trait": "NEW LEVER BUILT", "trait_edit": "LEVERS UPDATED", "goal_align": "GOAL ALIGNED", "goal_optimize": "GOAL TRAINED", "active": "ACTIVE LEVERS SET"}
+TITLES = {"build": "BUILDING THE LEVER", "mix": "MIXING THE LEVERS", "levers_as_set": "APPLYING LEVERS AS SET", "judge": "JUDGING THE LEVERS", "guard": "CHECKING COHERENCE", "rebuild": "REBUILDING THE LEVER LIST", "drop": "DROPPING A GOAL LEVER", "apply_settings": "APPLYING THE SETTINGS", "load": "LOADING", "convert": "CONVERTING TO GGUF", "lens download": "DOWNLOADING THE LENS", "workspace": "MAPPING THE WORKSPACE", "profile": "PROFILING THE PERSONALITY", "map": "MAPPING THE WORKSPACE", "measure": "MEASURING THE STEERED MODEL", "read_scale": "SCALING THE READING", "levers": "APPLYING LEVERS", "calibrate": "CALIBRATING LEVERS", "add_trait": "BUILDING THE NEW LEVER", "chat": "GENERATING", "plan": "PLANNING", "catalog": "SCANNING MODELS AND LENSES", "catalog_refresh": "SCANNING THE MODEL FOLDERS", "export": "EXPORTING", "unload": "UNLOADING", "reset_chat": "CLEARING THE DIALOGUE", "image_words": "READING THE IMAGES", "rewind_chat": "TAKING BACK THE LAST MESSAGE", "chat_pick": "KEEPING THE REPLY SHOWN", "align": "ALIGNING ON THE TARGETS", "preset_save": "SAVING THE PRESET", "preset_load": "LOADING THE PRESET", "system": "SETTING THE SYSTEM PROMPT", "fit": "TRAINING A LENS", "goal_check": "CHECKING THE GOAL", "goal_align": "ALIGNING ON THE GOAL", "goal_optimize": "TRAINING THE GOAL LEVER", "goal_save": "SAVING THE GOAL", "goal_delete": "DELETING THE GOAL", "recalibrate": "RECALIBRATING LEVERS", "trait_edit": "EDITING LEVERS", "prefs": "SAVING SETTINGS", "settings": "APPLYING THE SETTINGS", "load_options": "SAVING LOAD OPTIONS", "exempt": "APPLYING LEVERS", "goal_as_lever": "MAKING A LEVER FROM THE GOAL", "active": "SETTING THE ACTIVE LEVERS"}
 
 
 def dark_title(hwnd):
@@ -205,7 +208,7 @@ class MainWindow(Frameless, QMainWindow):
 		v.setContentsMargins(0, 0, 0, 0)
 		v.setSpacing(0)
 		self.header = HeaderBar()
-		for key, text, tip in (("models", "MODELS", "the models: pick one, its VRAM plan and load options, LOAD or plan it (Ctrl+M)"), ("todo", "TO DO", "show / hide the TO DO list: every operation that computes waits there for APPLY, or runs at once with AUTO (Ctrl+J)"), ("profile", "PROFILE", PROFILE_TIP), ("calibrate", "CALIBRATE", "extract and calibrate every lever in the background (~10-40 s per lever)"), ("map", "REMAP", "re-map the workspace band"), ("goals", "GOALS", "identity goals: who are you? what do you want? who am I to you? (answers scored by the judge, goal levers)"), ("export", "EXPORT", "export the active levers as a llama.cpp control vector"), ("assets", "ASSETS", "the files written in the working folder: model states, exports, lenses, conversions, cache… with their size, what is in use, SHOW IN FOLDER and MOVE TO TRASH (Ctrl+Shift+A)"), ("settings", "⚙", "settings (Ctrl+,)")):
+		for key, text, tip in (("models", "MODELS", "the models: pick one, its VRAM plan and load options, LOAD or plan it (Ctrl+M)"), ("todo", "TO DO", "show / hide the TO DO list: every operation that computes waits there for APPLY, or runs at once with AUTO (Ctrl+J)"), ("profile", "PROFILE", PROFILE_TIP), ("calibrate", "CALIBRATE", "extract and calibrate every lever in the background (~10-40 s per lever)"), ("map", "REMAP", "re-map the workspace band"), ("goals", "GOALS", "identity goals: who are you? what do you want? who am I to you? (answers scored by the judge, goal levers)"), ("export", "EXPORT", "export the active levers as a llama.cpp control vector"), ("assets", "ASSETS", "the files written in the working folder: model states, exports, lenses, conversions, cache… with their size, what is in use, SHOW IN FOLDER and MOVE TO TRASH (Ctrl+Shift+A)"), ("panels", "PANELS", "show, hide, float or move the panels, the SYNC band included · RESET THE LAYOUT is there too\nright-clicking a panel title opens the same menu · drag a title onto another panel to move it, out of the window to float it"), ("settings", "⚙", "settings (Ctrl+,)")):
 			if key == "settings":
 				self.header.add_glyph("exports", "folder", "open the exports folder\n" + config.EXPORTS_DIR.replace("\\", "/"))
 				self.header.add_glyph("sound", "sound", "")
@@ -224,6 +227,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.hsplit.setChildrenCollapsible(False)
 		self.hsplit.setStyleSheet(f"QSplitter::handle {{ background: transparent; }} QSplitter::handle:hover {{ background: {theme.LINE2}; }}")
 		th.addWidget(self.hsplit)
+		self.top_box = top
 		self.todo_panel = Panel("TO DO")
 		self.todo = TodoPanel()
 		self.todo_panel.body.addWidget(self.todo)
@@ -268,6 +272,7 @@ class MainWindow(Frameless, QMainWindow):
 		QTimer.singleShot(0, self.fit_sync)
 		self.split.addWidget(self.tsplit)
 		bottom = QWidget()
+		self.bottom_box = bottom
 		outer = QHBoxLayout(bottom)
 		outer.setContentsMargins(6, 3, 6, 6)
 		outer.setSpacing(0)
@@ -301,6 +306,12 @@ class MainWindow(Frameless, QMainWindow):
 		self.mode_hint.setStyleSheet(f"color: {theme.MUTED};")
 		self.mode_hint.setMinimumWidth(40)
 		mrow.addWidget(self.mode_hint, 1)
+		self.mix_mode = config.load_settings().get("lever_mix") or "decoupled"
+		self.mix_dlg = None
+		self.b_mix = button("MIX", "")
+		self.b_mix.clicked.connect(lambda: self.mix_menu(self.b_mix.mapToGlobal(QPoint(0, self.b_mix.height()))))
+		mrow.addWidget(self.b_mix)
+		self.update_mix()
 		self.b_align = button("ALIGN", "run the alignment again on the current targets (another round or two can get closer)")
 		mrow.addWidget(self.b_align)
 		self.levers_panel.body.addLayout(mrow)
@@ -346,12 +357,29 @@ class MainWindow(Frameless, QMainWindow):
 		self.heat.cell = float(self.ui.get("lens_cell", 7.0))
 		self.heat.zoomed.connect(self.on_heat_zoom)
 		self.lens_panel.body.addWidget(self.heat, 1)
-		self.live = tab_focus(QCheckBox("live readout while chatting (slower)"))
+		self.live = tab_focus(QCheckBox("live readout"))
 		theme.tag_font(self.live, 7.5)
 		self.live.setChecked(self.ui.get("live", True))
-		self.live.setToolTip("read every layer through the lens at each generated token (≈ -40% tokens/s)")
-		self.lens_panel.body.addWidget(self.live)
+		self.live.setToolTip("read every layer through the lens at each generated token, while the model writes\nit feeds this panel, the LENS GRID and the live iris · slower (≈ -40% tokens/s)")
+		lrow = QHBoxLayout()
+		lrow.setContentsMargins(0, 0, 0, 0)
+		lrow.addWidget(self.live, 1)
+		self.b_grid = button("GRID", "the detailed lens: one cell per layer and per token, with the token each layer reads written in it\nhover a cell for its 10 next tokens, hover a lever to see the cells it leans on\nit opens in its own window (PANELS or its DOCK button put it in the main window)")
+		self.b_grid.clicked.connect(self.open_grid)
+		lrow.addWidget(self.b_grid)
+		self.lens_panel.body.addLayout(lrow)
 		bh.addWidget(self.lens_panel)
+		self.grid_panel = Panel("LENS GRID")
+		self.grid_box = LensGridBox()
+		self.grid = self.grid_box.grid
+		self.grid.set_cell(int(self.ui.get("grid_cell") or 66))
+		self.grid_panel.body.addWidget(self.grid_box)
+		self.grid.changed.connect(lambda: self.grid_panel.set_info(self.grid.status()))
+		self.cloud_panel = Panel("CONCEPT CLOUD")
+		self.cloud = CloudView()
+		self.cloud_panel.body.addWidget(self.cloud)
+		self.cloud.traitHovered.connect(self.on_cloud_hover)
+		self.cloud.traitPinned.connect(self.on_cloud_hover)
 		self.concept_panel = Panel("CONCEPTS")
 		self.concepts = ConceptList()
 		self.concept_panel.body.addWidget(self.concepts)
@@ -473,11 +501,18 @@ class MainWindow(Frameless, QMainWindow):
 		self.judge_box.skip_judge.connect(self.skip_judge)
 		self.judge_box.changed.connect(self.judge_settings)
 		self.b_add.clicked.connect(self.add_trait)
-		self.todo_panel.setVisible(self.ui.get("todo", True))
 		self.snapper = Snapper(self, self.sync_band, {"top": self.hsplit, "bottom": self.bsplit})
 		self.snapper.load(self.ui.get("snap"))
-		self.dock = Dock(self, self.bsplit, 1, [("workspace", self.ws_panel, 3, 160), ("lens", self.lens_panel, 3, 180), ("concepts", self.concept_panel, 2, 140), ("log", self.log_panel, 3, 160), ("judge", self.judge_panel, 3, 280)], (("workspace", "WORKSPACE"), ("lens", "LIVE LENS"), ("concepts", "CONCEPTS"), ("judge", "JUDGE")), on_change=self.snapper.apply)
-		self.dock.load(self.ui.get("dock"))
+		spots = [("todo", "TO DO", self.todo_panel, "top", 0, 210, "title"), ("iris", "PERSONA IRIS", self.iris_panel, "top", 1, 360, "title"), ("chat", "DIALOGUE", self.chat_panel, "top", 0, 300, "title"), ("levers", "LEVERS", self.levers_panel, "bottom", 5, 548, "title"), ("workspace", "WORKSPACE", self.ws_panel, "bottom", 3, 160, ""), ("lens", "LIVE LENS", self.lens_panel, "bottom", 3, 180, ""), ("concepts", "CONCEPTS", self.concept_panel, "bottom", 2, 140, ""), ("log", "RUN LOG", self.log_panel, "bottom", 3, 160, ""), ("judge", "JUDGE", self.judge_panel, "bottom", 3, 280, "")]
+		panels = [{"key": k, "label": label, "panel": p, "row": row, "stretch": s, "minw": mw, "menu": menu} for k, label, p, row, s, mw, menu in spots]
+		panels.insert(2, {"key": "cloud", "label": "CONCEPT CLOUD", "panel": self.cloud_panel, "row": "top", "stretch": 1, "minw": 300, "menu": "", "hidden": True})
+		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
+		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, more=self.panels_more, sizes={"top": [260, -1, 420, 430], "bottom": [500, 300, 300, 200, 300, 430]})
+		self.band_alone = False
+		self.split_keep = None
+		self.dock.add_grip(self.iris, "iris", self.iris_grip)
+		self.dock.load(self.legacy_dock())
+		self.header.buttons["panels"].clicked.connect(lambda: self.dock.menu(QCursor.pos()))
 		self.shutdown = Shutdown(self, self.list_idle, int(self.ui.get("shutdown_min") or 15), log=self.log.add, sfx=SFX.play, force=bool(self.ui.get("shutdown_force")))
 		self.shutdown.changed.connect(self.show_shutdown)
 		self.todo.b_off.toggled.connect(self.shutdown.set_armed)
@@ -498,12 +533,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.toggle_max()
 		s = self.ui.get("split")
 		self.split.setSizes(s if s else [700, 280])
-		bs = self.ui.get("bsplit")
-		ok = bs and len(bs) == self.bsplit.count() and all(v >= self.bsplit.widget(i).minimumWidth() or self.bsplit.widget(i).isHidden() for i, v in enumerate(bs))
-		self.bsplit.setSizes(bs if ok else [500, 300, 300, 200, 300, 430])
-		cw = int(self.ui.get("chat_w") or 430)
-		self.todo_w = int(self.ui.get("todo_w") or 0) or None
-		QTimer.singleShot(0, lambda w=cw: self.set_chat_width(w, self.todo_w))
+		self.dock.restore_sizes()
+		QTimer.singleShot(0, self.dock.restore_sizes)
 
 	def iris_layout(self):
 		nerv = theme.STYLE_NAME == "nerv"
@@ -511,21 +542,61 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris.plate = "PERSONA IRIS" if nerv else ""
 		self.iris.ov_dirty = True
 
-	def set_chat_width(self, w, todo=None):
-		sizes = self.hsplit.sizes()
-		if len(sizes) != 3 or sum(sizes) <= 0:
-			return
-		total = sum(sizes)
-		t = max(self.todo_panel.minimumWidth(), int(todo)) if todo and self.todo_panel.isVisible() else sizes[0]
-		t = min(t, total - self.iris_panel.minimumWidth() - self.chat_panel.minimumWidth()) if t else t
-		w = max(self.chat_panel.minimumWidth(), min(int(w), total - t - self.iris_panel.minimumWidth()))
-		self.hsplit.setSizes([t, total - t - w, w])
+	def legacy_dock(self):
+		d = self.ui.get("dock")
+		if isinstance(d, dict) and d.get("v") == 2:
+			return d
+		d = d if isinstance(d, dict) else {}
+		slots = d.get("slots") if isinstance(d.get("slots"), list) else [[k] for k in d.get("order") or []]
+		rest = [[k] for k in ("workspace", "lens", "concepts", "log", "judge") if not any(k in s for s in slots)]
+		sizes = {"top": [int(self.ui.get("todo_w") or 260), -1, int(self.ui.get("chat_w") or 430)]}
+		bs = self.ui.get("bsplit")
+		if isinstance(bs, list) and len(bs) == 1 + len(slots) + len(rest):
+			sizes["bottom"] = bs
+		return {"v": 2, "rows": {"top": [["todo"], ["iris"], ["chat"]], "bottom": [["levers"]] + slots + rest}, "hidden": list(d.get("hidden") or []) + ([] if self.ui.get("todo", True) else ["todo"]), "stacks": d.get("stacks") or {}, "sizes": sizes}
+
+	def on_dock_change(self):
+		top = not self.top_box.isHidden()
+		band = not self.sync_box.isHidden()
+		self.tsplit.setVisible(top or band)
+		alone = band and not top and not self.bottom_box.isHidden()
+		if alone != self.band_alone:
+			self.band_alone = alone
+			sizes = self.split.sizes()
+			if alone and len(sizes) == 2 and sum(sizes) > 0:
+				self.split_keep = list(sizes)
+				h = int(self.prefs.get("sync_height", 150)) + 14
+				self.split.setSizes([h, sum(sizes) - h])
+			elif not alone and self.split_keep:
+				self.split.setSizes(self.split_keep)
+		if top and band:
+			self.fit_sync()
+		self.snapper.apply()
+
+	def panels_more(self, menu):
+		a = menu.addAction("SYNC BAND")
+		a.setCheckable(True)
+		a.setChecked(self.prefs.get("sync_place", "band") == "band")
+		a.setToolTip("the full-width INTENT / APPLIED / MEASURED band between the two rows\n⚙ → sync display can also put it as a small strip in LEVERS")
+		a.toggled.connect(self.set_sync_band)
+
+	def set_sync_band(self, on):
+		self.prefs["sync_place"] = "band" if on else "off"
+		self.apply_sync_prefs()
+		self.save_sync_prefs()
+
+	def iris_grip(self, pos):
+		r = evahud.plate_rect(self.iris)
+		return r is not None and r.adjusted(-4, -4, 4, 4).contains(QPointF(pos))
+
+	def open_grid(self):
+		self.dock.set_shown("grid", True)
 
 	def save_ui(self):
 		if not self.persist_ui:
 			return
 		g = self.normal_geom or self.geometry()
-		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "split": self.split.sizes(), "bsplit": self.bsplit.sizes(), "chat_w": self.chat_panel.width(), "todo_w": self.todo_panel.width() if self.todo_panel.isVisible() else getattr(self, "todo_w", None), "lens_cell": self.heat.cell, "todo": self.todo_panel.isVisible(), "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked(), "live": self.live.isChecked()})
+		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "split": self.split_keep if self.band_alone and self.split_keep else self.split.sizes(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked(), "live": self.live.isChecked()})
 		self.ui.pop("geometry", None)
 		os.makedirs(config.DATA_DIR, exist_ok=True)
 		tmp = UI_PATH + ".tmp"
@@ -596,6 +667,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.sync_view.set_fps(*fps)
 		self.sync_band.set_fps(*fps)
 		self.fit_sync()
+		if getattr(self, "dock", None) is not None:
+			self.on_dock_change()
 
 	def fit_sync(self):
 		sizes = self.tsplit.sizes()
@@ -888,6 +961,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def plan_changed(self):
 		self.plan_dispatch()
+		self.update_mix()
 		self.update_models_breath()
 		places = self.planned_places()
 		if places != self.lever_table.planned:
@@ -1066,7 +1140,7 @@ class MainWindow(Frameless, QMainWindow):
 	def plan_dropped(self, it):
 		if it["kind"] in ("levers", "align", "system", "active"):
 			self.reconcile_levers()
-		if it["kind"] in ("calibrate", "recalibrate"):
+		if it["kind"] in ("calibrate", "recalibrate", "build"):
 			self.uncalib(it["params"].get("ids") or [])
 
 	def plan_clear(self):
@@ -1097,8 +1171,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.cancel()
 
 	def show_todo(self):
-		if not self.todo_panel.isVisible():
-			self.toggle_todo()
+		self.dock.set_shown("todo", True)
 
 	def stop_all(self):
 		self.todo_plan.going = False
@@ -1115,11 +1188,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.update_hud()
 
 	def toggle_todo(self):
-		w = self.chat_panel.width()
-		if self.todo_panel.isVisible():
-			self.todo_w = self.todo_panel.width()
-		self.todo_panel.setVisible(not self.todo_panel.isVisible())
-		QTimer.singleShot(0, lambda: (self.set_chat_width(w, getattr(self, "todo_w", None)), self.snapper.apply()))
+		self.dock.set_shown("todo", not self.dock.is_shown("todo"))
 
 	def refresh_models(self):
 		self.worker.light("catalog_refresh", lambda s: s.catalog())
@@ -1438,6 +1507,63 @@ class MainWindow(Frameless, QMainWindow):
 
 		self.worker.light("catalog", job)
 
+	def mix_wanted(self):
+		last = next((i for i in reversed(self.todo_plan.items) if i["kind"] == "mix" and i["state"] in ("pending", "running")), None)
+		return last["params"]["mode"] if last is not None else self.mix_mode
+
+	def update_mix(self):
+		want = self.mix_wanted()
+		moving = want != self.mix_mode
+		self.b_mix.setText(f"MIX · {MIX_LABELS.get(self.mix_mode, '?')}" + (f" → {MIX_LABELS.get(want, '?')}" if moving else ""))
+		self.b_mix.setStyleSheet(f"color: {theme.WARN};" if moving else "")
+		tip = next((t for k, _l, t in MIX_MODES if k == self.mix_mode), "")
+		self.b_mix.setToolTip(f"how several levers are put together · now {MIX_LABELS.get(self.mix_mode, '?')}:\n{tip}" + (f"\n\n{MIX_LABELS.get(want, '?')} is planned in TO DO" if moving else "") + "\n\nclick to change it: the change goes through TO DO like a lever move, so exports can be planned between two modes")
+
+	def mix_menu(self, gpos):
+		menu = QMenu(self)
+		menu.setFont(theme.ui(8))
+		menu_title(menu, "SEVERAL LEVERS AT ONCE")
+		want = self.mix_wanted()
+		for key, label, tip in MIX_MODES:
+			a = menu.addAction(label)
+			a.setCheckable(True)
+			a.setChecked(key == want)
+			a.setToolTip(tip + "\na lever alone is the same in the three modes")
+			a.triggered.connect(lambda _c=False, k=key: self.set_mix(k))
+		menu.addSeparator()
+		a = menu.addAction("WHAT THE LEVERS SHARE…")
+		a.setToolTip("how much the levers overlap, and what is left of each one once the shared part is removed")
+		a.setEnabled(bool(self.snap.get("loaded")))
+		a.triggered.connect(self.open_mix)
+		menu.setToolTipsVisible(True)
+		menu.exec(gpos)
+		menu.deleteLater()
+
+	def set_mix(self, mode):
+		if mode == self.mix_wanted():
+			return
+		label = f"mix the levers: {MIX_LABELS[mode]}"
+		run = lambda s, m=mode: s.set_mix(m)
+		it = self.todo_plan.mergeable("mix")
+		if it is not None and mode == self.mix_mode:
+			self.plan_remove(it["id"])
+		elif it is not None:
+			it.update(label=label, run=run, params={"mode": mode})
+			it.pop("held", None)
+			self.plan_changed()
+		else:
+			self.plan_add("mix", label, run, {"mode": mode})
+		self.update_mix()
+
+	def open_mix(self):
+		if self.mix_dlg is None:
+			self.mix_dlg = MixDialog(self)
+			self.mix_dlg.refresh.connect(self.open_mix)
+		self.mix_dlg.set_busy("reading the levers…")
+		self.mix_dlg.show()
+		self.mix_dlg.raise_()
+		self.worker.light("mix_report", lambda s: s.mix_report(), "what the levers share")
+
 	def show_mult_bar(self, on):
 		self.mult_bar.setVisible(bool(on))
 		self.ui["mult_bar"] = bool(on)
@@ -1453,7 +1579,9 @@ class MainWindow(Frameless, QMainWindow):
 	def levers_info(self):
 		n_active = sum(1 for t, v in self.strengths.items() if v and not t.endswith(GO.LORA))
 		mult = mult_summary(config.load_settings().get("lever_mult"))
-		text = (f"{n_active} steering" if n_active else "drag to steer") + (f" · {mult}" if mult else "")
+		mix = (self.snap.get("guard") or {}).get("mix") or {}
+		share = float(mix.get("share") or 1.0)
+		text = (f"{n_active} steering" if n_active else "drag to steer") + (f" · capped ×{share:.2f}" if n_active > 1 and mix.get("mode") == "capped" and share < 0.995 else "") + (f" · {mult}" if mult else "")
 		self.levers_panel.set_info(text, theme.WARN if mult else (theme.ACCENT if n_active else theme.MUTED))
 
 	def add_lens_folder(self, d):
@@ -1468,7 +1596,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.log.add(f"lens folder remembered: {d} · reading its lenses…")
 		self.worker.light("catalog_refresh", job)
 
-	def calibrate_all(self, only=None):
+	def calibrate_all(self, only=None, now=False):
 		gen = config.load_settings()["coherence"]["calibrate"]
 		todo = [t["id"] for t in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if t["id"] not in self.inactive and (only is None or t["id"] in only) and (t["id"] not in self.levers or (gen and self.levers[t["id"]].get("gen_mult") is None))]
 		if only is not None and not todo:
@@ -1483,7 +1611,11 @@ class MainWindow(Frameless, QMainWindow):
 			s.calibrate_all(ids, self.worker.stop)
 			return len(ids)
 
-		self.plan_add("calibrate", f"calibrate {len(todo)} lever{'s' if len(todo) > 1 else ''}: " + ", ".join(self.lever_name(t) for t in todo[:4]) + ("…" if len(todo) > 4 else ""), job, {"ids": todo}, units=len(todo))
+		names = ", ".join(self.lever_name(t) for t in todo[:4]) + ("…" if len(todo) > 4 else "")
+		if now:
+			self.plan_add("build", f"build the lever {names}", job, {"ids": todo}, units=len(todo))
+			return
+		self.plan_add("calibrate", f"calibrate {len(todo)} lever{'s' if len(todo) > 1 else ''}: " + names, job, {"ids": todo}, units=len(todo))
 
 	def uncalib(self, ids):
 		self.calib_pending.difference_update(ids)
@@ -1860,7 +1992,7 @@ class MainWindow(Frameless, QMainWindow):
 		dlg = self.trait_dialog()
 		if dlg:
 			v = dlg.data()
-			self.plan_add("add_trait", f"build the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt")))
+			self.plan_add("add_trait", f"create the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt")), {"build": True})
 
 	def trait_row(self, tid):
 		return next((t for t in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if t["id"] == tid), None)
@@ -1871,7 +2003,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		dlg = self.trait_dialog(t, "edit")
 		if dlg:
-			self.plan_add("trait_edit", f"save the lever {t['name']}", lambda s, i=tid, v=dlg.data(): s.update_trait(i, v))
+			self.plan_add("trait_edit", f"save the lever {t['name']}", lambda s, i=tid, v=dlg.data(): s.update_trait(i, v), {"build": True})
 
 	def duplicate_trait(self, tid):
 		t = self.trait_row(tid)
@@ -1879,7 +2011,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		dlg = self.trait_dialog(t, "duplicate")
 		if dlg:
-			self.plan_add("trait_edit", f"duplicate the lever {t['name']}", lambda s, i=tid, v=dlg.data(): s.duplicate_trait(i, v))
+			self.plan_add("trait_edit", f"duplicate the lever {t['name']}", lambda s, i=tid, v=dlg.data(): s.duplicate_trait(i, v), {"build": True})
 
 	def delete_trait(self, tid):
 		t = self.trait_row(tid)
@@ -2059,7 +2191,7 @@ class MainWindow(Frameless, QMainWindow):
 		if not dlg.exec():
 			return
 		name, dose, kind, style, prefix, split = dlg.values()
-		self.plan_add("export", f"export {name}" + (" as a LoRA" if kind == "lora" else "") + (", one file per lever" if split else ""), lambda s, n=name, d=dose, k=kind, st=style, px=prefix, sp=split: export(s, n, d, k, on_progress=lambda v: s.emit("progress", {"task": "export", "value": v}), style=st, prefix=px, split=sp))
+		self.plan_add("export", f"export {name or 'the levers'}" + (" as a LoRA" if kind == "lora" else "") + (", one file per lever" if split else "") + f" · mix {MIX_LABELS.get(self.mix_wanted(), '?')}", lambda s, n=name, d=dose, k=kind, st=style, px=prefix, sp=split: export(s, n, d, k, on_progress=lambda v: s.emit("progress", {"task": "export", "value": v}), style=st, prefix=px, split=sp, tag=True))
 
 	def lmstudio_note(self, res):
 		if res.get("lmstudio"):
@@ -2109,7 +2241,12 @@ class MainWindow(Frameless, QMainWindow):
 			self.lever_table.set_range(config.load_settings().get("dose_max") or 1.5)
 			if res.get("stale"):
 				self.plan_add("apply_settings", "unload the previous judge", lambda s: s.apply_settings())
+		elif name == "mix_report" and isinstance(res, dict):
+			if self.mix_dlg is not None:
+				self.mix_dlg.set_report(res)
 		elif name == "settings" and isinstance(res, dict):
+			self.mix_mode = config.load_settings().get("lever_mix") or "decoupled"
+			self.update_mix()
 			self.judge_box.load(config.load_settings())
 			self.mult_bar.set_values(config.load_settings().get("lever_mult"))
 			self.levers_info()
@@ -2214,6 +2351,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris.hover = next((k for k, t in enumerate(self.snap.get("traits") or []) if t["id"] == tid), -1)
 		self.iris.lines_dirty = self.iris.ov_dirty = True
 		self.highlight_layers(tid)
+		self.grid_box.set_lever(tid)
+		self.cloud.set_hover(self.iris.hover)
 
 	def on_iris_hover(self, i):
 		i = i if i >= 0 else self.iris.pinned
@@ -2222,6 +2361,16 @@ class MainWindow(Frameless, QMainWindow):
 		self.lever_table.highlight = next((k for k, t in enumerate(self.lever_table.traits) if t["id"] == tid), -1)
 		self.lever_table.update()
 		self.highlight_layers(tid)
+		self.grid_box.set_lever(tid)
+
+	def on_cloud_hover(self, i):
+		i = i if i >= 0 else self.cloud.pinned
+		traits = self.snap.get("traits") or []
+		tid = traits[i]["id"] if 0 <= i < len(traits) else None
+		self.lever_table.highlight = next((k for k, t in enumerate(self.lever_table.traits) if t["id"] == tid), -1)
+		self.lever_table.update()
+		self.highlight_layers(tid)
+		self.grid_box.set_lever(tid)
 
 	def on_concept_hover(self, ci):
 		concepts = self.iris.state.get("concepts") or []
@@ -2245,8 +2394,11 @@ class MainWindow(Frameless, QMainWindow):
 		self.judge_state = p.get("judge") or self.judge_state
 
 	def refresh_iris(self):
+		self.grid.set_ref(self.ref_odds if self.snap.get("loaded") else None)
+		self.grid.set_band(self.snap.get("band") if self.snap.get("loaded") else None)
 		if not self.snap.get("loaded"):
 			self.iris.set_state(demo_state())
+			self.cloud.set_state(None)
 			self.fill_levers(None, None)
 			return
 		traits = self.snap.get("traits") or []
@@ -2270,7 +2422,7 @@ class MainWindow(Frameless, QMainWindow):
 			lex = t.get("lexicon") or {}
 			row = act[k] if act is not None and k < len(act) else None
 			peaks = sorted(int(l) for l in np.argsort(-np.abs(row))[:3]) if row is not None and len(row) else []
-			cards.append({"id": t["id"], "name": t["name"], "plus": t["plus"], "minus": t["minus"], "value": values.get(t["id"], 0.0), "base": basev.get(t["id"]), "lever": self.strengths.get(t["id"]) or None, "reads": lv.get("reads_as"), "reads_minus": lv.get("reads_as_minus"), "layers": lv.get("layers"), "gain": lv.get("gain"), "setting": self.strengths.get(t["id"], 0.0), "applied": self.applied.get(t["id"], 0.0) * scale, "v_base": base_all.get(t["id"]), "v_now": cur_all.get(t["id"]), "peaks": peaks, "lex_plus": lex.get("plus", [])[:8], "lex_minus": lex.get("minus", [])[:8], "concepts": [c["str"].strip() + (f"·{c['en']}" if c.get("en") else "") for c in concepts if c.get("trait") == k and abs(c.get("tv") or 0.0) >= 0.005][:6]})
+			cards.append({"id": t["id"], "name": t["name"], "plus": t["plus"], "minus": t["minus"], "value": values.get(t["id"], 0.0), "base": basev.get(t["id"]), "lever": self.strengths.get(t["id"]) or None, "reads": lv.get("reads_as"), "reads_minus": lv.get("reads_as_minus"), "layers": lv.get("layers"), "gain": lv.get("gain"), "setting": self.strengths.get(t["id"], 0.0), "applied": self.applied.get(t["id"], 0.0) * scale, "v_base": base_all.get(t["id"]), "v_now": cur_all.get(t["id"]), "peaks": peaks, "lex_plus": lex.get("plus", [])[:24], "lex_minus": lex.get("minus", [])[:24], "concepts": [c["str"].strip() + (f"·{c['en']}" if c.get("en") else "") for c in concepts if c.get("trait") == k and abs(c.get("tv") or 0.0) >= 0.005][:14]})
 		st = {
 			"L": info["n_layer"],
 			"band": self.snap.get("band") or [int(info["n_layer"] * 0.33), int(info["n_layer"] * 0.88)],
@@ -2281,6 +2433,7 @@ class MainWindow(Frameless, QMainWindow):
 			"ws": {"autocorr": (self.snap.get("workspace") or {}).get("autocorr"), "agree_top5": (self.snap.get("workspace") or {}).get("agree_top5")},
 		}
 		self.iris.set_state(st)
+		self.cloud.set_state(st)
 		self.fill_levers(ref, cur)
 		self.concepts.set_items(concepts[:n_concepts], [t["name"] for t in traits])
 		self.heat.band = self.snap.get("band")
@@ -2292,6 +2445,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def fill_levers(self, ref, cur):
 		rows = self.lever_rows()
+		self.grid.set_names(rows)
 		if self.goals_dlg is not None:
 			self.goals_dlg.set_twins(self.goal_twins())
 		self.lever_table.custom_order = bool(self.ui.get("lever_order"))
@@ -2357,6 +2511,8 @@ class MainWindow(Frameless, QMainWindow):
 			a["progress"] = self.job_part(a, p.get("value"))
 			a["stage"] = "WORKSPACE" if task == "workspace" else ("LEVERS" if task.startswith("lever") or task == "guard" else ("MODEL" if task in ("load", "lens download", "plan", "convert") else a.get("stage")))
 			a["task"] = task
+			if p.get("text"):
+				a["detail"] = p["text"]
 			if task == "lens download":
 				a["detail"] = f"downloading the lens · {p.get('value', 0) * 100:.0f}%"
 			elif task == "convert":
@@ -2500,7 +2656,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.iris.set_fps(int(self.prefs.get("fps_busy", 30)) if self.busy else int(self.prefs.get("fps_idle", 60)))
 			if self.goals_dlg is not None:
 				self.goals_dlg.set_busy(str(self.busy or "").startswith("goal_"))
-			label = {"judge": "JUDGING", "align": "ALIGNING", "calibrate": "CALIBRATING", "load": "LOADING", "unload": "UNLOADING", "chat": "LIVE", "profile": "PROFILING", "measure": "MEASURING", "levers": "APPLYING", "map": "MAPPING", "export": "EXPORTING", "goal_check": "CHECKING", "goal_align": "ALIGNING", "goal_optimize": "TRAINING", "recalibrate": "CALIBRATING", "trait_edit": "SAVING", "add_trait": "BUILDING", "apply_settings": "APPLYING", "system": "APPLYING", "active": "APPLYING", "exempt": "APPLYING", "rebuild": "REBUILDING", "drop": "APPLYING"}.get(self.busy, (self.busy or "").upper())
+			label = {"build": "BUILDING", "mix": "MIXING", "judge": "JUDGING", "align": "ALIGNING", "calibrate": "CALIBRATING", "load": "LOADING", "unload": "UNLOADING", "chat": "LIVE", "profile": "PROFILING", "measure": "MEASURING", "levers": "APPLYING", "map": "MAPPING", "export": "EXPORTING", "goal_check": "CHECKING", "goal_align": "ALIGNING", "goal_optimize": "TRAINING", "recalibrate": "CALIBRATING", "trait_edit": "SAVING", "add_trait": "BUILDING", "apply_settings": "APPLYING", "system": "APPLYING", "active": "APPLYING", "exempt": "APPLYING", "rebuild": "REBUILDING", "drop": "APPLYING"}.get(self.busy, (self.busy or "").upper())
 			self.header.job = p.get("label") or ""
 			if self.busy:
 				self.set_status(label, theme.ACCENT)
@@ -2523,7 +2679,7 @@ class MainWindow(Frameless, QMainWindow):
 				self.update_mode_hint()
 		if kind in ("done", "error") and p.get("name") == "levers" and not self.planned("levers"):
 			self.reconcile_levers()
-		if kind in ("done", "error") and p.get("name") in ("calibrate", "recalibrate", "levers") and not (self.planned("calibrate") or self.planned("recalibrate")):
+		if kind in ("done", "error") and p.get("name") in ("calibrate", "recalibrate", "levers", "build") and not (self.planned("calibrate") or self.planned("recalibrate") or self.planned("build")):
 			self.calib_pending.clear()
 			self.sync_pending()
 		if kind == "done" and p.get("stopped") and p.get("id") in self.superseded:
@@ -2540,6 +2696,10 @@ class MainWindow(Frameless, QMainWindow):
 			name, res = p["name"], p.get("result")
 			if name == "system":
 				self.applied_system = (p.get("params") or {}).get("text", self.applied_system)
+			elif name == "mix":
+				self.mix_mode = res if isinstance(res, str) else self.mix_mode
+				self.update_mix()
+				self.levers_info()
 			elif name == "preset_load" and isinstance(res, dict):
 				self.use_preset(res)
 			elif name == "load" and res == "converted":
@@ -2563,9 +2723,13 @@ class MainWindow(Frameless, QMainWindow):
 				self.log.add(f"exported → {res['baked'] or res['cvec'] or res['dir']}" + (f" · dose {res['manifest']['dose']:g}" if res.get("manifest") else ""), "ok")
 				self.lmstudio_note(res)
 				SFX.play("done")
-			elif name in ("add_trait", "trait_edit") and self.snap.get("loaded") and "baseline" not in self.summaries and not self.planned("profile"):
-				self.log.add("the set of levers changed: profiling the model again")
-				self.reprofile()
+			elif name in ("add_trait", "trait_edit") and self.snap.get("loaded"):
+				if isinstance(res, dict) and res.get("id") and (p.get("params") or {}).get("build") and res["id"] not in self.inactive:
+					self.log.add(f"'{res.get('name', res['id'])}': built right away, its slider is ready as soon as this is done")
+					self.calibrate_all([res["id"]], now=True)
+				if "baseline" not in self.summaries and not self.planned("profile"):
+					self.log.add("the set of levers changed: profiling the model again")
+					self.reprofile()
 			elif name == "exempt":
 				self.lever_table.exempt = set(res or [])
 				self.lever_table.update()
@@ -2581,7 +2745,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if kind == "progress":
 			task, v = p["task"], p["value"]
-			self.drawer.progress.setText(f"{task} {v * 100:.0f}%")
+			self.drawer.progress.setText(f"{task} {v * 100:.0f}%" + (f" · {p['text']}" if p.get("text") else ""))
 			return
 		if kind == "plan":
 			self.loaded_plan = dict(p.get("plan") or {}, lens_bytes=p.get("lens_bytes", 0))
@@ -2605,6 +2769,7 @@ class MainWindow(Frameless, QMainWindow):
 				self.chat.msgs = []
 				self.chat.view.clear()
 				self.heat.clear()
+				self.grid.clear()
 				self.goal_scores = {}
 			elif not p.get("loaded"):
 				self.use_unloaded(p)
@@ -2707,6 +2872,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if kind == "chat_start":
 			self.heat.clear()
+			self.grid.clear()
 			if not p.get("retry") and p.get("text") is not None:
 				self.chat.add_user(p["text"])
 			self.chat.start_assistant(any(self.applied.values()), self.chat_config(p.get("config")), bool(p.get("retry")))
@@ -2719,6 +2885,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if kind == "frame":
 			self.heat.add(p)
+			self.grid.add(p)
 			if p["i"] % 10 == 0:
 				self.lens_panel.set_info(self.heat.span_text())
 			if self.ref_odds is not None:
@@ -2726,6 +2893,7 @@ class MainWindow(Frameless, QMainWindow):
 				ref = np.asarray(self.ref_odds, dtype=np.float32)
 				if odds.shape == ref.shape:
 					self.iris.set_live(odds - ref)
+					self.cloud.set_live(odds - ref)
 			else:
 				self.iris.pulse()
 			return
@@ -2745,6 +2913,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if kind == "chat_reset":
 			self.heat.clear()
+			self.grid.clear()
 			return
 		if kind == "image_words":
 			return

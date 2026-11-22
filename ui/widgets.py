@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QFontMetricsF, QIcon, QImage, QPainter, QPixmap, QPainterPath, QPen, QPolygonF, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QProxyStyle, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QTextBrowser, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QProxyStyle, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QTextBrowser, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction
 
 import config
 from audio.bank import SOUNDS
@@ -55,6 +55,82 @@ def toggle(text, tip="", checked=False):
 	b.setChecked(bool(checked))
 	b.setProperty("toggle", True)
 	return b
+
+
+class FlowLayout(QLayout):
+	def __init__(self, gap=4, right=True):
+		super().__init__()
+		self.items = []
+		self.gap = gap
+		self.right = right
+		self.fill = None
+		self.setContentsMargins(0, 0, 0, 0)
+
+	def addItem(self, item):
+		self.items.append(item)
+
+	def count(self):
+		return len(self.items)
+
+	def itemAt(self, i):
+		return self.items[i] if 0 <= i < len(self.items) else None
+
+	def takeAt(self, i):
+		return self.items.pop(i) if 0 <= i < len(self.items) else None
+
+	def expandingDirections(self):
+		return Qt.Orientation(0)
+
+	def hasHeightForWidth(self):
+		return True
+
+	def heightForWidth(self, w):
+		return self.place(QRect(0, 0, w, 0), False)
+
+	def setGeometry(self, rect):
+		super().setGeometry(rect)
+		self.place(rect, True)
+
+	def sizeHint(self):
+		return self.minimumSize()
+
+	def minimumSize(self):
+		s = QSize(0, 0)
+		for it in self.items:
+			if it.widget() is not None and it.widget() is not self.fill and not it.widget().isHidden():
+				s = s.expandedTo(it.sizeHint())
+		return s
+
+	def place(self, rect, apply):
+		rows, row, x = [], [], 0
+		for it in self.items:
+			w = it.widget()
+			if w is not None and w.isHidden():
+				continue
+			width = min(it.sizeHint().width(), rect.width()) if w is self.fill else it.sizeHint().width()
+			if w is self.fill and not width:
+				continue
+			if row and x + width > rect.width():
+				rows.append(row)
+				row, x = [], 0
+			row.append((it, width))
+			x += width + self.gap
+		if row:
+			rows.append(row)
+		y = rect.y()
+		for row in rows:
+			h = max(it.sizeHint().height() for it, _w in row)
+			spare = max(0, rect.width() - sum(w for _it, w in row) - self.gap * (len(row) - 1))
+			grow = any(it.widget() is self.fill for it, _w in row)
+			x = rect.x() + (spare if self.right and not grow else 0)
+			for it, w in row:
+				if grow and it.widget() is self.fill:
+					w += spare
+				if apply:
+					it.setGeometry(QRect(x, y, w, h))
+				x += w + self.gap
+			y += h + self.gap
+		return y - rect.y() - (self.gap if rows else 0)
 
 
 class SegSwitch(QWidget):
@@ -2536,11 +2612,12 @@ class ChatPanel(QWidget):
 		self.input.setFixedHeight(64)
 		self.input.installEventFilter(self)
 		lay.addWidget(self.input)
-		row = QHBoxLayout()
+		row = FlowLayout()
 		self.meta = QLabel("")
 		self.meta.setFont(theme.mono(7.5))
 		self.meta.setStyleSheet(f"color: {theme.MUTED};")
-		row.addWidget(self.meta, 1)
+		row.addWidget(self.meta)
+		row.fill = self.meta
 		self.b_stop = button("STOP", "stop the generation (Esc)")
 		self.b_retry = button("↻ RETRY", "regenerate the last answer with the current levers (Ctrl+R or F5)\nthe earlier tries stay: ‹ › on the reply browses them")
 		self.b_rewind = button("↶ REWIND", "take back the last message and its reply: the dialogue goes back one exchange, so RETRY works on the message before\nthe message comes back in the input (if it is empty) to edit or send again · its replies stay in the HISTORY")
@@ -2842,6 +2919,8 @@ class ChatPanel(QWidget):
 		self.render()
 		if stats:
 			self.meta.setText(f"{stats.get('tokens', 0)} tok · {stats.get('tps', 0)} tok/s · prompt {stats.get('prompt_tokens', 0)} tok")
+			self.meta.setToolTip(self.meta.text())
+			self.layout().invalidate()
 
 
 def vision_tag(m):
@@ -3914,9 +3993,10 @@ class SettingsDialog(EvaDialog):
 		section("LEVERS · mixing")
 		mx = guard_wheel(QComboBox())
 		mx.addItem("DECOUPLED (each lever keeps to its own share)", "decoupled")
+		mx.addItem("CAPPED (decoupled, never harder than the strongest lever)", "capped")
 		mx.addItem("SUM (levers simply add up)", "sum")
 		mx.setCurrentIndex(max(0, mx.findData(settings.get("lever_mix") or "decoupled")))
-		row("lever_mix", "several levers at once", mx, "SUM: the levers' vectors are added; what they have in common is pushed once per lever, which can derail the model when several push together\nDECOUPLED: each lever is corrected so that its dose moves its own direction and not the others': the common part is counted once\na lever alone is the same either way · exports with ONE FILE PER LEVER follow this choice")
+		row("lever_mix", "several levers at once", mx, "SUM: the levers' vectors are added; what they have in common is pushed once per lever, which can derail the model when several push together\nDECOUPLED: each lever is corrected so that its dose moves its own direction and not the others': the common part is counted once\nCAPPED: decoupled, and the whole never pushes harder than its strongest lever alone: more levers share the push instead of piling it up\na lever alone is the same either way · exports with ONE FILE PER LEVER follow this choice\nthe MIX button of the LEVERS panel changes it too, through TO DO")
 		note("strength per kind of lever (words, images, goals): the STRENGTH × row of the LEVERS panel (× KINDS shows it)")
 		tol = percent(coh["tolerance"])
 		self.tol_label = QLabel("")
@@ -4368,6 +4448,7 @@ class ImageDelegate(QStyledItemDelegate):
 
 
 class ImageList(QListWidget):
+	changed = Signal()
 	EXT = (".png", ".jpg", ".jpeg", ".bmp", ".gif")
 	THUMB = 84
 
@@ -4385,6 +4466,8 @@ class ImageList(QListWidget):
 		self.setItemDelegate(ImageDelegate(self))
 		self.setToolTip("drop images here, or double-click an empty spot to pick some\nclick an image: POLE or not · Delete removes the selected ones")
 		self.itemClicked.connect(self.toggle_pole)
+		for sig in (self.model().rowsInserted, self.model().rowsRemoved, self.model().modelReset):
+			sig.connect(lambda *_a: self.changed.emit())
 
 	def paths(self):
 		return [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count())]
@@ -4395,6 +4478,7 @@ class ImageList(QListWidget):
 	def toggle_pole(self, it):
 		it.setData(POLE_ROLE, not it.data(POLE_ROLE))
 		it.setToolTip(it.data(Qt.ItemDataRole.UserRole) + ("\nPOLE: the lever leans on it most" if it.data(POLE_ROLE) else ""))
+		self.changed.emit()
 
 	def add(self, paths, poles=()):
 		have = set(self.paths())
@@ -4501,7 +4585,9 @@ class TraitDialog(EvaDialog):
 		if t.get("images_plus") or t.get("images_minus"):
 			self._page("images")
 		if mode == "edit":
-			lay.addWidget(_note("saving rebuilds the lever: it goes back to 0 and is extracted again the next time you move it"))
+			lay.addWidget(_note("saving rebuilds the lever: it goes back to 0 and is extracted again right after (with a model loaded)"))
+		elif mode == "new":
+			lay.addWidget(_note("with a model loaded the lever is built right after CREATE: its slider is ready as soon as TO DO is through"))
 		elif mode == "duplicate":
 			lay.addWidget(_note("the copy is a custom lever: edit it freely, the original stays as it is"))
 		self.hint = _note("", theme.WARN)
@@ -4546,11 +4632,14 @@ class TraitDialog(EvaDialog):
 		hscroll(self.img_prompt)
 		v.addWidget(self.img_prompt)
 		self.img_lists = {}
+		self.img_caps = {}
 		for pole, cap in (("plus", "PLUS IMAGES"), ("minus", "MINUS IMAGES")):
 			row = QHBoxLayout()
-			row.addWidget(self._caption(cap, "images of this side: drop them in, click one to make it a POLE"))
+			self.img_caps[pole] = self._caption(cap, "images of this side: drop them in, click one to make it a POLE")
+			row.addWidget(self.img_caps[pole])
 			row.addStretch(1)
 			lst = ImageList()
+			lst.changed.connect(self._count_images)
 			add = button("ADD…", "pick images for this side (or drop them in the box)")
 			add.clicked.connect(lst.browse)
 			clr = button("CLEAR", "remove every image of this side")
@@ -4562,7 +4651,23 @@ class TraitDialog(EvaDialog):
 			lst.add(self._trait.get(f"images_{pole}") or [], self._trait.get(f"poles_{pole}") or [])
 			self.img_lists[pole] = lst
 		v.addWidget(_note("click an image to make it a POLE: the lever leans on it most (every image counts, poles included)\nthe model only looks at them, no text is written · one side only: compared with no image\nthe images are copied into the working folder so the lever can be rebuilt on any model that sees"))
+		self.img_total = _note("")
+		v.addWidget(self.img_total)
+		self._count_images()
 		return w
+
+	def _count_images(self):
+		n = {}
+		for pole, label in (("plus", "PLUS IMAGES"), ("minus", "MINUS IMAGES")):
+			lst = self.img_lists.get(pole)
+			if lst is None or not hasattr(self, "img_total"):
+				return
+			n[pole], poles = lst.count(), len(lst.poles())
+			self.img_caps[pole].setText(label + (f" · {n[pole]}" + (f" · {poles} POLE{'S' if poles > 1 else ''}" if poles else "") if n[pole] else " · NONE"))
+			self.img_caps[pole].setStyleSheet(f"color: {theme.TEXT if n[pole] else theme.MUTED}; padding-top: 4px;")
+		total = n["plus"] + n["minus"]
+		uneven = n["plus"] and n["minus"] and n["plus"] != n["minus"]
+		self.img_total.setText(f"{total} image{'s' if total != 1 else ''} to read: {n['plus']} on the + side, {n['minus']} on the − side" + (" · both sides weigh the same whatever their sizes" if uneven else "") if total else "no image yet")
 
 	def _page(self, key):
 		self.words_page.setVisible(key == "words")
@@ -4627,7 +4732,7 @@ class ExportDialog(EvaDialog):
 		self.name = QLineEdit(name)
 		self.name.setFont(theme.mono(9))
 		self.name.setPlaceholderText("persona name (folder under exports)")
-		self.name.setToolTip(f"the model architecture and size are always put before it: {self.arch}_<name> (unless the name already starts with them)")
+		self.name.setToolTip("the architecture and size of the model are always put before it, " + (f"{self.arch}_<name>" if self.arch else "<model>_<name>") + " (unless the name already starts with them)\nthey are read when the export runs: an export planned after a model load gets the name of that model")
 		lay.addWidget(self.name)
 		dose_row = QHBoxLayout()
 		dose_row.addWidget(_caption("GLOBAL DOSE"))
@@ -4713,18 +4818,12 @@ class ExportDialog(EvaDialog):
 		lay.addLayout(btns)
 
 	def final_name(self):
-		name, tag = self.name.text().strip(), self.arch
-		if not tag:
-			return name
-		low, base = name.lower(), tag.split("-")[0].lower()
-		if low == tag.lower() or low.startswith(tag.lower() + "_"):
-			return name
-		if base != tag.lower() and (low == base or low.startswith(base + "_")):
-			name = name[len(base):].lstrip("_")
-		return f"{tag}_{name}" if name else tag
+		from hypno.export import tagged
+		return tagged(self.name.text(), self.arch)
 
 	def _where(self, _t=""):
-		self.where.setText(f"written to {config.EXPORTS_DIR.replace(os.sep, '/')}/{self.final_name()}/ with a manifest (pendulum.json) of the levers, strengths and profiles, a run_llama_server launcher (.bat or .sh) and the LM Studio override (lmstudio_override.txt)")
+		shown = self.final_name() if self.arch else f"<model>_{self.name.text().strip()}"
+		self.where.setText(f"written to {config.EXPORTS_DIR.replace(os.sep, '/')}/{shown}/ with a manifest (pendulum.json) of the levers, strengths and profiles, a run_llama_server launcher (.bat or .sh) and the LM Studio override (lmstudio_override.txt)")
 
 	def _dose_text(self, v):
 		self.dose_hint.setText("  as now" if abs(v - 1.0) < 1e-6 else (f"  {v:.0%} of the current strength" if v < 1 else f"  {v:.2f}× stronger than now: check coherence"))
@@ -4741,7 +4840,7 @@ class ExportDialog(EvaDialog):
 
 	def values(self):
 		kind = "lora" if self.fmt_lora.isChecked() and self.fmt_lora.isEnabled() else ("baked" if self.fmt_bake.isChecked() and self.fmt_bake.isEnabled() else "cvec")
-		return self.final_name(), round(float(self.dose.value()), 3), kind, self.style.currentData() or "comfyui", self.prefix.text(), self.split.isChecked() and self.split.isEnabled() and kind != "baked"
+		return self.name.text().strip(), round(float(self.dose.value()), 3), kind, self.style.currentData() or "comfyui", self.prefix.text(), self.split.isChecked() and self.split.isEnabled() and kind != "baked"
 
 
 SPLIT_TIPS = {"layer": "layer: whole layers per GPU (default: best with two GPUs on PCIe)", "row": "row: every matrix split across the GPUs (tensor parallel: needs a fast link, often slower on PCIe)", "none": "none: the whole model on the main GPU"}
