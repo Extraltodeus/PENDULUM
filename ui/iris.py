@@ -3,9 +3,9 @@ import time
 
 import moderngl
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter, QPen
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QApplication, QToolTip, QWidget
 
 from ui import eva, evahud, theme
 
@@ -255,6 +255,8 @@ class IrisView(QWidget):
 		self.mouse = None
 		self.card_pin = None
 		self.moved_t = 0.0
+		self.rdrag = None
+		self.menu_block = 0.0
 		self.edge_rects = []
 		self.pan_drag = None
 		self.goal = {}
@@ -1321,8 +1323,21 @@ class IrisView(QWidget):
 			self.pin(-1 if self.pinned == self.hover else self.hover)
 			self.traitClicked.emit(self.hover)
 
+	def eventFilter(self, obj, e):
+		if e.type() == QEvent.Type.ContextMenu and ((self.rdrag is not None and self.rdrag[1]) or time.perf_counter() < self.menu_block):
+			e.accept()
+			return True
+		return False
+
+	def unfilter(self):
+		if self.rdrag is None:
+			QApplication.instance().removeEventFilter(self)
+
 	def mousePressEvent(self, e):
 		b = e.button()
+		if b == Qt.MouseButton.RightButton:
+			self.rdrag = [e.position(), False]
+			QApplication.instance().installEventFilter(self)
 		if b == Qt.MouseButton.LeftButton:
 			chip = self._chip_at(e.position())
 			if chip:
@@ -1339,6 +1354,8 @@ class IrisView(QWidget):
 
 	def mouseMoveEvent(self, e):
 		self.mouse = e.position()
+		if self.rdrag is not None and not self.rdrag[1] and (e.position() - self.rdrag[0]).manhattanLength() > 4:
+			self.rdrag[1] = True
 		if self.pan_drag is not None:
 			start, (px, pz) = self.pan_drag
 			dx = e.position().x() - start.x()
@@ -1406,6 +1423,11 @@ class IrisView(QWidget):
 
 	def mouseReleaseEvent(self, e):
 		b = e.button()
+		if b == Qt.MouseButton.RightButton and self.rdrag is not None:
+			if self.rdrag[1] or (e.position() - self.rdrag[0]).manhattanLength() > 4:
+				self.menu_block = time.perf_counter() + 0.5
+			self.rdrag = None
+			QTimer.singleShot(700, self.unfilter)
 		press = self.press
 		moved = press is not None and (e.position() - press[0]).manhattanLength() > 4
 		if moved:
