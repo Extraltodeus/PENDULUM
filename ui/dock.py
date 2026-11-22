@@ -11,6 +11,7 @@ EDGE_V = 0.3
 EDGE_H = 0.2
 FLOOR = 90
 REST = -1
+ZONE = 34
 
 
 class StayMenu(QMenu):
@@ -42,7 +43,7 @@ class FloatBar(QWidget):
 		self.win = win
 		self.setFixedHeight(22)
 		self.setCursor(Qt.CursorShape.SizeAllCursor)
-		self.setToolTip("drag to move this window · double-click: back into the main window")
+		self.setToolTip("drag to move this window · drag it onto a panel or an empty row of the main window to dock it there\ndouble-click: back where it was")
 		row = QHBoxLayout(self)
 		row.setContentsMargins(6, 0, 0, 0)
 		row.setSpacing(4)
@@ -67,7 +68,14 @@ class FloatBar(QWidget):
 
 	def mousePressEvent(self, e):
 		if e.button() == Qt.MouseButton.LeftButton:
-			self.win.drag_from(e.globalPosition().toPoint())
+			self.win.dock.drag_start(self.win.key, e.globalPosition().toPoint())
+
+	def mouseMoveEvent(self, e):
+		self.win.dock.drag_move(e.globalPosition().toPoint())
+
+	def mouseReleaseEvent(self, e):
+		if e.button() == Qt.MouseButton.LeftButton:
+			self.win.dock.drag_end(e.globalPosition().toPoint())
 
 	def mouseDoubleClickEvent(self, e):
 		if e.button() == Qt.MouseButton.LeftButton:
@@ -125,7 +133,7 @@ class FloatWindow(Frameless, QWidget):
 
 
 class Dock(QObject):
-	def __init__(self, win, rows, panels, on_change=None, more=None, sizes=None):
+	def __init__(self, win, rows, panels, on_change=None, more=None, sizes=None, area=None, on_reset=None):
 		super().__init__(win)
 		self.win = win
 		self.rows = {name: sp for name, sp, _box in rows}
@@ -138,6 +146,8 @@ class Dock(QObject):
 		self.minw = {k: d.get("minw", 140) for k, d in self.defs.items()}
 		self.slots = {name: [] for name in self.rows}
 		self.on_change = on_change
+		self.on_reset = on_reset
+		self.area = area
 		self.more = more
 		self.press = None
 		self.target = None
@@ -151,8 +161,10 @@ class Dock(QObject):
 		self.default_sizes = {name: list(v) for name, v in (sizes or {}).items()}
 		self.sizes = {name: list(v) for name, v in self.default_sizes.items()}
 		self.marker = Marker(win)
-		for p in self.panels.values():
+		for k, p in self.panels.items():
 			p.installEventFilter(self)
+			if self.defs[k].get("cue"):
+				p.setMouseTracking(True)
 		for sp in self.rows.values():
 			sp.installEventFilter(self)
 		self.reset(False)
@@ -176,6 +188,8 @@ class Dock(QObject):
 		if notify:
 			self.sizes = {name: list(v) for name, v in self.default_sizes.items()}
 			self.restore_sizes()
+			if self.on_reset is not None:
+				self.on_reset()
 			self.changed()
 
 	def add_grip(self, widget, key, test):
@@ -203,7 +217,34 @@ class Dock(QObject):
 	def holder(self, slot):
 		return self.panels[slot[0]] if len(slot) == 1 else self.stacks.get(tuple(slot))
 
+	def box_rect(self, name):
+		b = self.boxes[name]
+		return QRect(b.mapTo(self.win, QPoint(0, 0)), b.size())
+
+	def row_empty(self, name):
+		return not any(self.is_shown(k) for s in self.slots[name] for k in s)
+
+	def row_zone(self, name):
+		names = list(self.rows)
+		i = names.index(name)
+		seen = [(names.index(n), self.box_rect(n)) for n in names if self.boxes[n].isVisible()]
+		above = [r for k, r in seen if k < i]
+		below = [r for k, r in seen if k > i]
+		if above and below:
+			y = (above[-1].bottom() + below[0].top()) // 2
+			return QRect(below[0].left(), y - ZONE // 2, below[0].width(), ZONE)
+		if below:
+			return QRect(below[0].left(), below[0].top(), below[0].width(), ZONE)
+		if above:
+			return QRect(above[-1].left(), above[-1].bottom() - ZONE + 1, above[-1].width(), ZONE)
+		a = self.area
+		return QRect(a.mapTo(self.win, QPoint(0, 0)), a.size()) if a is not None else self.win.rect()
+
 	def at(self, gpos):
+		pos = self.win.mapFromGlobal(gpos)
+		for name in self.rows:
+			if self.row_empty(name) and self.row_zone(name).contains(pos):
+				return name, "row"
 		for k, p in self.panels.items():
 			if k in self.floats or not p.isVisible():
 				continue
@@ -246,6 +287,12 @@ class Dock(QObject):
 			if grip is None:
 				return False
 			key, test = grip
+		if t == QEvent.Type.MouseMove and self.press is None and test is None and self.defs[key].get("cue") and e.buttons() == Qt.MouseButton.NoButton:
+			if e.position().y() < TITLE:
+				obj.setCursor(Qt.CursorShape.SizeAllCursor)
+			else:
+				obj.unsetCursor()
+			return False
 		if t == QEvent.Type.ContextMenu:
 			if test is not None and not test(e.pos()):
 				return False
@@ -261,36 +308,68 @@ class Dock(QObject):
 				self.press = None
 				QTimer.singleShot(0, lambda k=key: self.toggle_float(k))
 				return True
-			self.press = {"key": key, "at": e.globalPosition().toPoint(), "drag": False}
+			self.drag_start(key, e.globalPosition().toPoint())
 			return True
 		if self.press is None:
 			return False
 		if t == QEvent.Type.MouseMove:
-			g = e.globalPosition().toPoint()
-			if not self.press["drag"] and (g - self.press["at"]).manhattanLength() >= QApplication.startDragDistance():
-				fw = self.floats.get(self.press["key"])
-				if fw is not None:
-					self.press = None
-					fw.drag_from(g)
-					return True
-				self.press["drag"] = True
-				QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
-			if self.press["drag"]:
-				self.mark(self.allowed(self.press["key"], self.at(g)))
+			self.drag_move(e.globalPosition().toPoint())
 			return True
 		if t == QEvent.Type.MouseButtonRelease and e.button() == Qt.MouseButton.LeftButton:
-			press, self.press = self.press, None
-			if press["drag"]:
-				QApplication.restoreOverrideCursor()
-				target = self.target
-				self.mark(None)
-				g = e.globalPosition().toPoint()
-				if target is not None:
-					self.drop(press["key"], *target)
-				elif not self.win.frameGeometry().contains(g):
-					self.float_out(press["key"], at=g)
+			self.drag_end(e.globalPosition().toPoint())
 			return True
 		return False
+
+	def drag_start(self, key, g):
+		self.press = {"key": key, "at": g, "drag": False, "grab": None}
+
+	def drag_move(self, g):
+		press = self.press
+		if press is None:
+			return
+		key = press["key"]
+		fw = self.floats.get(key)
+		if not press["drag"] and (g - press["at"]).manhattanLength() >= QApplication.startDragDistance():
+			press["drag"] = True
+			press["grab"] = press["at"] - fw.frameGeometry().topLeft() if fw is not None else None
+			QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
+		if not press["drag"]:
+			return
+		hit = self.allowed(key, self.at(g))
+		if fw is not None and press["grab"] is not None:
+			fw.move(g - press["grab"])
+			if hit is not None and not self.win.frameGeometry().contains(g):
+				hit = None
+			if hit is not None and hit[1] == "center":
+				hit = (hit[0], "right")
+			fw.setWindowOpacity(0.45 if hit is not None else 1.0)
+		self.mark(hit)
+
+	def drag_end(self, g):
+		press, self.press = self.press, None
+		if press is None or not press["drag"]:
+			return
+		QApplication.restoreOverrideCursor()
+		key, target = press["key"], self.target
+		self.mark(None)
+		fw = self.floats.get(key)
+		if fw is not None:
+			fw.setWindowOpacity(1.0)
+			if target is not None:
+				self.dock_at(key, *target)
+			return
+		if target is not None:
+			self.drop(key, *target)
+		elif not self.win.frameGeometry().contains(g):
+			self.float_out(key, at=g)
+
+	def dock_at(self, key, b, zone):
+		if zone == "row":
+			self.dock_in(key, b)
+			return
+		before = self.all_widths()
+		self.take_in(key)
+		self.drop(key, b, zone, before)
 
 	def mark(self, hit):
 		self.target = hit
@@ -298,6 +377,11 @@ class Dock(QObject):
 			self.marker.hide()
 			return
 		key, zone = hit
+		if zone == "row":
+			self.marker.setGeometry(self.row_zone(key))
+			self.marker.raise_()
+			self.marker.show()
+			return
 		p = self.panels[key]
 		r = QRect(p.mapTo(self.win, p.rect().topLeft()), p.size())
 		if zone == "top":
@@ -335,8 +419,11 @@ class Dock(QObject):
 		for name in self.rows:
 			self.slots[name] = [s for s in self.slots[name] if s]
 
-	def drop(self, a, b, zone):
-		before = self.all_widths()
+	def drop(self, a, b, zone, before=None):
+		if zone == "row":
+			self.move_to(a, b)
+			return
+		before = before if before is not None else self.all_widths()
 		src = self.where(a)
 		if zone == "center":
 			if src is None:
@@ -542,12 +629,22 @@ class Dock(QObject):
 		want = [(self.holder(s), max(self.minw[k] for k in s)) for s in self.slots[name]]
 		want = [(h, m) for h, m in want if h is not None]
 		shown = [(h, m) for h, m in want if not h.isHidden()]
-		need = sum(m for _h, m in shown) + sp.handleWidth() * max(0, len(shown) - 1)
 		screen = self.win.screen()
-		room = max(sp.width(), (screen.availableGeometry().width() if screen is not None else 0) - 4 * EDGE - 12)
-		k = min(1.0, room / need) if need > 0 and room > 200 else 1.0
+		room = (screen.availableGeometry().width() if screen is not None else 1920) - 2 * EDGE - 18 - sp.handleWidth() * max(0, len(shown) - 1)
+		floor = min(FLOOR, max(40, room // max(1, len(shown))))
+		out, free, k = {}, list(shown), 1.0
+		while free and room > 200:
+			total = sum(m for _h, m in free)
+			k = min(1.0, room / total) if total > 0 else 1.0
+			low = [(h, m) for h, m in free if m * k < min(floor, m)]
+			if not low:
+				break
+			for h, m in low:
+				out[id(h)] = min(floor, m)
+				room -= out[id(h)]
+			free = [x for x in free if x not in low]
 		for h, m in want:
-			v = max(min(FLOOR, m), int(m * k))
+			v = out.get(id(h), max(min(floor, m), int(m * k)))
 			if h.minimumWidth() != v:
 				h.setMinimumWidth(v)
 
@@ -556,6 +653,8 @@ class Dock(QObject):
 			on = any(self.is_shown(k) for s in self.slots[name] for k in s)
 			if box is not None and on == box.isHidden():
 				box.setVisible(on)
+		for name in self.rows:
+			self.fit_mins(name)
 
 	def menu(self, gpos, key=None):
 		m = StayMenu(self.win)
@@ -586,7 +685,7 @@ class Dock(QObject):
 				if at is not None and at[0] == row:
 					continue
 				a = m.addAction(f"MOVE {name} TO THE {self.row_names[row]} ROW")
-				a.setToolTip("at the right end of that row: drag its title onto another panel to place it precisely\n(edges: next to it or stacked with it · middle: swap)")
+				a.setToolTip("at the right end of that row · dragging its title does it too: onto another panel to place it precisely\n(edges: next to it or stacked with it · middle: swap), or onto the edge of the window where an empty row would be")
 				a.triggered.connect(lambda _c=False, k=key, r=row: (m.close(), self.move_to(k, r)))
 			if at is not None and len(self.slots[at[0]][at[1]]) == 2:
 				u = m.addAction(f"UNSTACK {name}")
@@ -707,6 +806,8 @@ class Dock(QObject):
 		self.float_geom = {k: v for k, v in (d.get("geom") or {}).items() if k in self.panels and isinstance(v, list) and len(v) == 4}
 		self.home = {k: v for k, v in (d.get("home") or {}).items() if k in self.panels and isinstance(v, list) and len(v) == 2 and v[0] in self.rows}
 		self.sizes = {name: list(v) + grown.get(name, []) for name, v in (d.get("sizes") or {}).items() if name in self.rows and isinstance(v, list)}
+		for name, v in self.default_sizes.items():
+			self.sizes.setdefault(name, list(v))
 		hidden = set(d.get("hidden") or []) | {k for k in fresh if self.defs[k].get("hidden")}
 		self.layout_all()
 		for k, p in self.panels.items():

@@ -6,7 +6,7 @@ from PySide6.QtGui import QPainter, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from ui import eva, theme
-from ui.widgets import Breath, GlyphButton, button, toggle
+from ui.widgets import Breath, FlowLayout, GlyphButton, button, toggle
 
 GLYPH = {"pending": "○", "running": "▶", "done": "✓", "failed": "✗", "stopped": "⊘", "replaced": "↻"}
 
@@ -258,15 +258,14 @@ class TodoPanel(QWidget):
 		self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 		self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
 		lay.addWidget(self.scroll, 1)
-		row = QHBoxLayout()
-		row.setSpacing(6)
+		row = FlowLayout(6)
 		self.auto = toggle("AUTO", "AUTO (outlined when on): every operation runs as soon as it is added (no APPLY)\noff: operations wait in the list until APPLY · a chat message or a LOAD with nothing else waiting still starts at once")
 		self.auto.toggled.connect(self.auto_changed.emit)
 		self.b_done = toggle("SHOW DONE", "show the finished operations in the list too (done, failed, stopped, replaced: the last 60 are kept)\noff: only what waits and what runs", True)
 		self.b_done.toggled.connect(self._show_done)
 		row.addWidget(self.auto)
 		row.addWidget(self.b_done)
-		row.addStretch(1)
+		row.spacer()
 		self.b_go = button("APPLY", "run the operations of the list, in order (Ctrl+Enter)", accent=True)
 		self.b_go.clicked.connect(self._go)
 		self.breath = Breath(self.b_go)

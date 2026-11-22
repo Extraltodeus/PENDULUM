@@ -305,14 +305,14 @@ def chips(view, p):
 	p.drawPixmap(QPointF(left, y - 3), pm)
 
 
-def card_layout(view, title, rows, kf, vf, tf, lh, head):
+def card_layout(view, title, rows, kf, vf, tf, lh, head, compact=False):
 	lw = max(eva.text_w(kf, k) for k, _v, _c in rows) + 16
 	vw = max(eva.text_w(vf, v) for _k, v, _c in rows)
-	limit = min(view.width() - 24.0, max(view.width() * 0.62, 460.0))
+	limit = min(view.width() - 24.0, 340.0 if compact else max(view.width() * 0.62, 460.0))
 	width = max(170.0, min(max(vw + lw + 34, eva.text_w(tf, title) + 78), limit))
 	room = width - lw - 26
 	lines, height = [], 0.0
-	for cap in (8, 5, 3, 2, 1):
+	for cap in ((1,) if compact else (8, 5, 3, 2, 1)):
 		lines = [eva.wrap(vf, v, room, cap) for _k, v, _c in rows]
 		height = head + lh * sum(len(x) for x in lines) + 10
 		if height <= view.height() - 24.0:
@@ -324,10 +324,10 @@ def card_cut(rows, lines):
 	return [" ".join(ls) != v for (_k, v, _c), ls in zip(rows, lines)]
 
 
-def card(view, p, title, rows, pinned):
+def card(view, p, title, rows, pinned, compact=False):
 	kf, vf, tf = eva.font(11, 700), eva.font(13, 600, False), eva.font(15, 800)
 	lh, head = 17.0, 40.0
-	lw, width, room, lines, height = card_layout(view, title, rows, kf, vf, tf, lh, head)
+	lw, width, room, lines, height = card_layout(view, title, rows, kf, vf, tf, lh, head, compact)
 	x, y = view.card_pos(width, height)
 	r = QRectF(x, y, width, height)
 	if pinned:

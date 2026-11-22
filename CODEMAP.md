@@ -80,7 +80,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `plan.py` | TO DO list model (`Plan`, `Eta`), no Qt |
 | `todo.py` | TO DO panel |
 | `iris.py`, `evahud.py` | Persona iris (off-screen moderngl) and its NERV 2D overlay |
-| `sync.py` | INTENT / APPLIED / MEASURED sync views and band |
+| `sync.py` | INTENT / APPLIED / MEASURED sync views; `SyncBand(part=…)` draws one of the three sync panels, `SyncGroup` feeds them together |
 | `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
 | `mults.py` | STRENGTH × row: one multiplier per kind of lever |
 | `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog |
@@ -88,7 +88,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, alternative to the iris |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
-| `dock.py`, `snap.py` | Panels layout over the two rows (move, stack, hide, float, reset), splitter snapping |
+| `dock.py`, `snap.py` | Panels layout over the three rows (move, stack, hide, float, drop on an empty row, reset), splitter snapping |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
 | `theme.py`, `eva.py` | Styles, accents, NERV drawing primitives |
@@ -122,6 +122,8 @@ This file says where things live. It does not explain the logic: read the code f
 - **Mixing**: every lever sum goes through `levers.combine` → `mix.py`; `mix.within` (set during `_apply_levers` only) names the levers decoupled together and gives the doses the CAPPED factors are computed from.
 - **Mix mode**: changed through the TO DO list (`mix` operation), so exports planned after it use it.
 - **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.
+- **Row widths**: `Dock.fit_mins` scales the minimum widths of a row to the screen (handles included) after every visibility change, else Qt widens the window past the screen.
+- **Row heights**: `MainWindow.row_h` + `apply_rows`; the middle row keeps its height, the two others share the rest.
 - **Export name**: the model tag is added when the export runs (`export(tag=True)`), not when the dialog closes.
 - **Steering**: everything goes through `Engine.set_steering(dict)`, LoRA included (`LORA` key).
 - **llama-server**: `--control-vector-scaled FILE:STRENGTH` splits on `:`, so no absolute Windows path.

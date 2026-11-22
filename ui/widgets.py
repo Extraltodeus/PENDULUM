@@ -101,6 +101,14 @@ class FlowLayout(QLayout):
 				s = s.expandedTo(it.sizeHint())
 		return s
 
+	def spacer(self):
+		w = QWidget()
+		w.setFixedSize(0, 0)
+		w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+		self.addWidget(w)
+		self.fill = w
+		return w
+
 	def place(self, rect, apply):
 		rows, row, x = [], [], 0
 		for it in self.items:
@@ -108,8 +116,6 @@ class FlowLayout(QLayout):
 			if w is not None and w.isHidden():
 				continue
 			width = min(it.sizeHint().width(), rect.width()) if w is self.fill else it.sizeHint().width()
-			if w is self.fill and not width:
-				continue
 			if row and x + width > rect.width():
 				rows.append(row)
 				row, x = [], 0
@@ -3824,15 +3830,13 @@ class TrainDialog(EvaDialog):
 		self.progress.setText("  ·  ".join(parts))
 
 
-PREF_DEFAULTS = {"fps_idle": 60, "fps_busy": 30, "spin": 2.0, "concepts": 6, "accent": "ember", "rotate": True, "concepts_mode": "auto", "orbit_button": "left", "pan_button": "right", "concept_count": 120, "tooltip_ms": 700, "concepts_spread": True, "concepts_fade": False, "arm_order": "profile", "center_click": "middle click", "reset_click": "middle double-click", "style": "nerv", "sync_place": "band", "sync_scenes": "both", "sync_height": 150, "sync_warn": True, "sync_ready": True, "scanlines": True, "sync_mode": "sine", "sound": True, "sound_volume": 60, "sound_groups": {k: True for k in SOUND_GROUPS}}
+PREF_DEFAULTS = {"sync_strip": False, "fps_idle": 60, "fps_busy": 30, "spin": 2.0, "concepts": 6, "accent": "ember", "rotate": True, "concepts_mode": "auto", "orbit_button": "left", "pan_button": "right", "concept_count": 120, "tooltip_ms": 700, "concepts_spread": True, "concepts_fade": False, "arm_order": "profile", "center_click": "middle click", "reset_click": "middle double-click", "style": "nerv", "sync_place": "band", "sync_scenes": "both", "sync_height": 150, "sync_warn": True, "sync_ready": True, "scanlines": True, "sync_mode": "sine", "sound": True, "sound_volume": 60, "sound_groups": {k: True for k in SOUND_GROUPS}}
 SOUND_PREVIEW = {"lever": 0.6, "target": 0.5, "toggle": "target", "type": 0}
 SOUND_DEMO = [("start", None, 0.0), ("boot", None, 0.9), ("lever", -1.0, 3.0), ("lever", 0.0, 0.25), ("lever", 1.0, 0.25), ("magi", None, 0.6), ("ready", None, 1.0), ("toggle", "target", 1.6), ("target", 0.5, 0.5), ("tick", None, 0.6), ("tick", None, 0.35), ("sync", None, 0.6), ("type", 0, 3.4), ("type", 2, 0.07), ("type", 1, 0.07), ("type", 3, 0.07), ("type", 0, 0.07), ("type", 2, 0.07), ("eot", None, 0.12), ("pattern", None, 0.8), ("done", None, 2.6), ("warning", None, 1.6), ("error", None, 1.8), ("abort", None, 0.9), ("click", None, 0.8)]
-SYNC_PLACES = {"band": "full-width band between the panels", "levers": "small strip in LEVERS", "off": "hidden"}
-SYNC_SCENES = {"both": "sine waves + deviation graph", "sine": "sine waves only", "graph": "deviation graph only"}
 ARM_ORDERS = {"profile": "profile order (traits list)", "similar": "similar traits side by side"}
 GUARD_MODES = {"uniform": "scale every lever together", "individual": "only the changed levers, the others keep their judged factor", "quick": "quick check, full check only if it fails", "read": "read first, the judge only between the thresholds"}
 DISPLAY_KEYS = ("fps_idle", "fps_busy", "spin", "concepts", "concept_count", "tooltip_ms", "sync_height")
-STYLE_COMBOS = ("style", "sync_place", "sync_scenes")
+STYLE_COMBOS = ("style",)
 
 
 def section_style(l):
@@ -3845,6 +3849,7 @@ def section_style(l):
 class SettingsDialog(EvaDialog):
 	refresh_lenses = Signal()
 	preview = Signal(object)
+	reset_layout = Signal()
 
 	def __init__(self, settings, prefs, parent=None, models=(), gpus=()):
 		super().__init__(parent)
@@ -4056,17 +4061,12 @@ class SettingsDialog(EvaDialog):
 		accent.addItems(list(theme.ACCENTS))
 		accent.setCurrentText(self.prefs["accent"])
 		row("accent", "accent color", guard_wheel(accent), "previewed as you pick it · CANCEL restores the previous one")
-		place = guard_wheel(QComboBox())
-		for key, label in SYNC_PLACES.items():
-			place.addItem(label, key)
-		place.setCurrentIndex(max(0, place.findData(self.prefs["sync_place"])))
-		row("sync_place", "sync display", place, "where the INTENT / APPLIED / MEASURED synchro display goes\nband: full width between the top and bottom panels (drag the edge above it to resize)\nstrip: the small sine or graph strip at the top of LEVERS (click it to switch)")
-		scenes = guard_wheel(QComboBox())
-		for key, label in SYNC_SCENES.items():
-			scenes.addItem(label, key)
-		scenes.setCurrentIndex(max(0, scenes.findData(self.prefs["sync_scenes"])))
-		row("sync_scenes", "sync band scenes", scenes, "what the band shows next to the SYNCHRO RATIO readout\n(a click on the band cycles through them too)")
-		row("sync_height", "sync band height (px)", spin(64, 420, 10, int(self.prefs["sync_height"])), "height of the sync band · dragging the edge above the band sets it too")
+		reset = button("RESET THE LAYOUT")
+		reset.clicked.connect(self.reset_layout.emit)
+		row("layout", "panels", reset, "every panel back at its original place, shown, docked, with its original size\nonly the positions and the way the panels are shown change: nothing else of the settings is touched\ndone at once (CANCEL does not undo it) · PANELS has the same entry")
+		note("SYNCHRO RATIO, SYNC WAVES and SYNC GRAPH are panels like the others: PANELS shows, hides, moves or floats them")
+		self.c_strip = check("small sync strip at the top of LEVERS", self.prefs.get("sync_strip", False), "a small sine or graph strip above the lever sliders (click it to switch), for when the sync panels are hidden")
+		row("sync_height", "middle row height (px)", spin(64, 1200, 10, int(self.prefs["sync_height"])), "height of the row between the top and the bottom ones, where the sync panels are by default\ndragging the edge above or below that row sets it too")
 		self.c_warn = check("sync band: flash a WARNING banner when coherence falls below the guard", self.prefs["sync_warn"], "a red WARNING banner flashes for a few seconds when the coherence guard measures the steered replies below its threshold:\nat the strengths you set (it then scales the levers down, the banner shows before → after) or still after its corrections\nthe small WARNING or CAUTION badge stays either way")
 		self.c_ready = check("sync band: flash READY when the model is ready to talk", self.prefs.get("sync_ready", True), "a green READY banner shows for a few seconds when a job that changes the model ends (load, levers, calibration, profile, goal) and nothing else is queued · the small READY badge stays either way")
 		self.c_scan = check("sync band: CRT scanlines", self.prefs["scanlines"], "thin dark scanlines over the sync band, like an old monitor")
@@ -4208,6 +4208,7 @@ class SettingsDialog(EvaDialog):
 		for k in STYLE_COMBOS:
 			self.w[k].currentIndexChanged.connect(self._preview)
 		self.c_warn.toggled.connect(self._preview)
+		self.c_strip.toggled.connect(self._preview)
 		self.c_ready.toggled.connect(self._preview)
 		self.c_scan.toggled.connect(self._preview)
 		self.fit_margins()
@@ -4369,6 +4370,7 @@ class SettingsDialog(EvaDialog):
 		for k in STYLE_COMBOS:
 			self.w[k].setCurrentIndex(max(0, self.w[k].findData(PREF_DEFAULTS[k])))
 		self.c_warn.setChecked(PREF_DEFAULTS["sync_warn"])
+		self.c_strip.setChecked(PREF_DEFAULTS["sync_strip"])
 		self.c_ready.setChecked(PREF_DEFAULTS["sync_ready"])
 		self.c_scan.setChecked(PREF_DEFAULTS["scanlines"])
 		self.c_sound.setChecked(PREF_DEFAULTS["sound"])
@@ -4393,7 +4395,7 @@ class SettingsDialog(EvaDialog):
 			"coherence": {**(self.settings.get("coherence") or {}), "calibrate": self.c_cal.isChecked(), "guard": self.c_guard.isChecked(), "tolerance": int(w["tolerance"].value()), "absurdity": int(w["absurdity"].value()), "judge": w["judge"].currentData() or "", "guard_mode": w["guard_mode"].currentData() or "uniform", "individual": int(w["individual"].value()), "guard_optimized": self.c_gopt.isChecked(), "judge_temperature": round(w["judge_temperature"].value(), 3), "judge_prompt": w["judge_prompt"].toPlainText().strip(), "test_prompts": [l.strip() for l in w["test_prompts"].toPlainText().splitlines() if l.strip()], "test_system": w["test_system"].text().strip(), "test_tokens": int(w["test_tokens"].value()), "test_samples": int(w["test_samples"].value())},
 			"sampling": {"temperature": round(w["temperature"].value(), 3), "top_p": round(w["top_p"].value(), 3), "top_k": int(w["top_k"].value()), "repeat_penalty": round(w["repeat_penalty"].value(), 3), "max_tokens": int(w["max_tokens"].value())},
 		}
-		prefs = {**self.prefs, "style": w["style"].currentData() or "nerv", "sync_place": w["sync_place"].currentData() or "band", "sync_scenes": w["sync_scenes"].currentData() or "both", "sync_height": int(w["sync_height"].value()), "sync_warn": self.c_warn.isChecked(), "sync_ready": self.c_ready.isChecked(), "scanlines": self.c_scan.isChecked(), "sound": self.c_sound.isChecked(), "sound_volume": int(w["sound_volume"].value()), "sound_groups": {k: cb.isChecked() for k, cb in self.c_groups.items()}, "fps_idle": int(w["fps_idle"].value()), "fps_busy": int(w["fps_busy"].value()), "spin": round(w["spin"].value(), 2), "concepts": int(w["concepts"].value()), "accent": w["accent"].currentText(), "rotate": self.prefs.get("rotate", True), "concepts_mode": self.prefs.get("concepts_mode", "auto"), "orbit_button": w["orbit_button"].currentText(), "pan_button": w["pan_button"].currentText(), "concept_count": int(w["concept_count"].value()), "tooltip_ms": int(w["tooltip_ms"].value()), "concepts_spread": self.c_spread.isChecked(), "concepts_fade": self.c_fade.isChecked(), "arm_order": w["arm_order"].currentData() or "profile", "center_click": w["center_click"].currentText(), "reset_click": w["reset_click"].currentText()}
+		prefs = {**self.prefs, "style": w["style"].currentData() or "nerv", "sync_strip": self.c_strip.isChecked(), "sync_height": int(w["sync_height"].value()), "sync_warn": self.c_warn.isChecked(), "sync_ready": self.c_ready.isChecked(), "scanlines": self.c_scan.isChecked(), "sound": self.c_sound.isChecked(), "sound_volume": int(w["sound_volume"].value()), "sound_groups": {k: cb.isChecked() for k, cb in self.c_groups.items()}, "fps_idle": int(w["fps_idle"].value()), "fps_busy": int(w["fps_busy"].value()), "spin": round(w["spin"].value(), 2), "concepts": int(w["concepts"].value()), "accent": w["accent"].currentText(), "rotate": self.prefs.get("rotate", True), "concepts_mode": self.prefs.get("concepts_mode", "auto"), "orbit_button": w["orbit_button"].currentText(), "pan_button": w["pan_button"].currentText(), "concept_count": int(w["concept_count"].value()), "tooltip_ms": int(w["tooltip_ms"].value()), "concepts_spread": self.c_spread.isChecked(), "concepts_fade": self.c_fade.isChecked(), "arm_order": w["arm_order"].currentData() or "profile", "center_click": w["center_click"].currentText(), "reset_click": w["reset_click"].currentText()}
 		return settings, prefs
 
 

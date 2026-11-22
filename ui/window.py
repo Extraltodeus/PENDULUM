@@ -33,14 +33,16 @@ from ui.presets import PresetsDialog
 from ui.sfx import SFX
 from ui.todo import TodoPanel
 from ui.trace import TraceDialog
-from ui.sync import SyncBand, SyncView
+from ui.sync import SyncBand, SyncGroup, SyncView
 from ui.iris import IrisView, demo_state
 from ui.wizard import Wizard
-from ui.widgets import PREF_DEFAULTS, menu_title, Breath, ChatPanel, ConceptList, ExportDialog, HeaderBar, LensHeat, LensPicker, LeverTable, LogView, ModeSwitch, Panel, SettingsDialog, TrainDialog, TraitDialog, WorkspaceChart, button, set_tooltip_delay, tab_focus, toggle
+from ui.widgets import PREF_DEFAULTS, menu_title, Breath, ChatPanel, FlowLayout, ConceptList, ExportDialog, HeaderBar, LensHeat, LensPicker, LeverTable, LogView, ModeSwitch, Panel, SettingsDialog, TrainDialog, TraitDialog, WorkspaceChart, button, set_tooltip_delay, tab_focus, toggle
 from lens.fit import Fitter
 from ui.worker import Planner, Relay, Worker
 
 UI_PATH = os.path.join(config.DATA_DIR, "ui.json")
+ROW_H = {"top": 550, "middle": 156, "bottom": 290}
+SYNC_PANELS = (("sync_ratio", "SYNCHRO RATIO", "info", 0), ("sync_waves", "SYNC WAVES", "sine", 3), ("sync_graph", "SYNC GRAPH", "graph", 2))
 TRACE_LINKS = (
 	("guard", ("guard",), re.compile(r"checking coherence|^coherence \d|levers only lowered|^blame:|^worst lever:|^INDIVIDUAL: (checking|coherence)|^scaling the levers|coherence guard cut|^JUDGE: (checking|coherence)", re.I)),
 	("calibration", ("calibration",), re.compile(r"^calibrating '|strength 1 = ", re.I)),
@@ -124,6 +126,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
 		self.ui = _load_ui()
 		self.prefs = {**PREF_DEFAULTS, **(self.ui.get("prefs") or {})}
+		if "sync_strip" not in (self.ui.get("prefs") or {}):
+			self.prefs["sync_strip"] = self.prefs.get("sync_place") == "levers"
 		set_tooltip_delay(self.prefs.get("tooltip_ms", 700))
 		theme.apply_accent(self.prefs.get("accent", "ember"))
 		self.setStyleSheet(theme.STYLE)
@@ -216,7 +220,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.header.add_window_controls(self)
 		v.addWidget(self.header)
 		self.split = QSplitter(Qt.Orientation.Vertical)
-		self.split.setHandleWidth(3)
+		self.split.setHandleWidth(4)
+		self.split.setChildrenCollapsible(False)
 		v.addWidget(self.split, 1)
 		top = QWidget()
 		th = QHBoxLayout(top)
@@ -250,27 +255,29 @@ class MainWindow(Frameless, QMainWindow):
 		self.hsplit.addWidget(self.chat_panel)
 		for i, s in enumerate((0, 1, 0)):
 			self.hsplit.setStretchFactor(i, s)
-		self.tsplit = QSplitter(Qt.Orientation.Vertical)
-		self.tsplit.setHandleWidth(4)
-		self.tsplit.setChildrenCollapsible(False)
-		self.tsplit.addWidget(top)
+		self.split.addWidget(top)
 		self.sync_box = QWidget()
-		sb = QVBoxLayout(self.sync_box)
+		sb = QHBoxLayout(self.sync_box)
 		sb.setContentsMargins(6, 3, 6, 3)
-		self.sync_band = SyncBand(scenes=self.prefs.get("sync_scenes", "both"))
+		sb.setSpacing(0)
+		self.msplit = QSplitter(Qt.Orientation.Horizontal)
+		self.msplit.setHandleWidth(6)
+		self.msplit.setChildrenCollapsible(False)
+		self.msplit.setStyleSheet(f"QSplitter::handle {{ background: transparent; }} QSplitter::handle:hover {{ background: {theme.LINE2}; }}")
+		sb.addWidget(self.msplit)
+		self.sync_parts = {name: SyncBand(part=name) for name in ("info", "sine", "graph")}
+		for w in self.sync_parts.values():
+			self.msplit.addWidget(w)
+		self.sync_band = SyncGroup(self.sync_parts)
 		self.sync_band.set_names(("INTENT", "APPLIED", "MEASURED"))
 		self.sync_band.set_source(self.eva_status)
-		self.sync_band.scenes_changed.connect(self.set_sync_scenes)
-		sb.addWidget(self.sync_band)
-		self.tsplit.addWidget(self.sync_box)
-		self.tsplit.setStretchFactor(0, 1)
-		self.tsplit.setStretchFactor(1, 0)
-		self.tsplit.splitterMoved.connect(self.on_sync_moved)
+		self.split.addWidget(self.sync_box)
+		self.split.splitterMoved.connect(self.on_rows_moved)
+		self.row_h = dict(ROW_H)
+		self.rows_seen = None
 		self.sync_save = QTimer(self)
 		self.sync_save.setSingleShot(True)
 		self.sync_save.timeout.connect(self.save_sync_prefs)
-		QTimer.singleShot(0, self.fit_sync)
-		self.split.addWidget(self.tsplit)
 		bottom = QWidget()
 		self.bottom_box = bottom
 		outer = QHBoxLayout(bottom)
@@ -323,13 +330,13 @@ class MainWindow(Frameless, QMainWindow):
 		self.targets = {}
 		self.align_info = {}
 		self.lever_mode = "dose"
-		row = QHBoxLayout()
+		row = FlowLayout(4)
 		self.auto_measure = tab_focus(QCheckBox("auto-measure"))
 		theme.tag_font(self.auto_measure, 7.5)
 		self.auto_measure.setChecked(self.ui.get("auto_measure", True))
 		self.auto_measure.setToolTip("add a quick measure (6 prompts) after each lever change in TO DO\nit is only informative: a chat sent meanwhile goes first")
 		row.addWidget(self.auto_measure)
-		row.addStretch(1)
+		row.spacer()
 		self.b_mult = toggle("× KINDS", "show or hide the STRENGTH × row: one multiplier for the word levers, one for the image levers, one for the goal levers\nwhen one is not 1 it stays written in the LEVERS title, row hidden or not", bool(self.ui.get("mult_bar", True)))
 		self.b_mult.toggled.connect(self.show_mult_bar)
 		row.addWidget(self.b_mult)
@@ -407,8 +414,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.bsplit.setStretchFactor(i, s)
 			self.bsplit.widget(i).setMinimumWidth(mw)
 		self.split.addWidget(bottom)
-		self.split.setStretchFactor(0, 5)
-		self.split.setStretchFactor(1, 2)
+		for i, s in enumerate((5, 0, 2)):
+			self.split.setStretchFactor(i, s)
 		self.header.buttons["models"].clicked.connect(self.open_models)
 		self.models_breath = Breath(self.header.buttons["models"])
 		self.models_seen = False
@@ -440,7 +447,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.header.buttons["goals"].clicked.connect(lambda: self.open_goals())
 		self.header.buttons["settings"].clicked.connect(self.open_settings)
 		self.header.status_clicked.connect(lambda _pos: self.show_todo())
-		self.sync_band.queue_clicked.connect(lambda _pos: self.show_todo())
+		self.sync_parts["info"].queue_clicked.connect(lambda _pos: self.show_todo())
 		self.drawer.selected.connect(self.plan_model)
 		self.drawer.pick_lens.connect(self.open_lens_picker)
 		self.drawer.ctx_changed.connect(lambda _v: self.request_plan())
@@ -501,17 +508,21 @@ class MainWindow(Frameless, QMainWindow):
 		self.judge_box.skip_judge.connect(self.skip_judge)
 		self.judge_box.changed.connect(self.judge_settings)
 		self.b_add.clicked.connect(self.add_trait)
-		self.snapper = Snapper(self, self.sync_band, {"top": self.hsplit, "bottom": self.bsplit})
+		self.snapper = Snapper(self, None, {"top": self.hsplit, "middle": self.msplit, "bottom": self.bsplit})
 		self.snapper.load(self.ui.get("snap"))
 		spots = [("todo", "TO DO", self.todo_panel, "top", 0, 210, "title"), ("iris", "PERSONA IRIS", self.iris_panel, "top", 1, 360, "title"), ("chat", "DIALOGUE", self.chat_panel, "top", 0, 300, "title"), ("levers", "LEVERS", self.levers_panel, "bottom", 5, 548, "title"), ("workspace", "WORKSPACE", self.ws_panel, "bottom", 3, 160, ""), ("lens", "LIVE LENS", self.lens_panel, "bottom", 3, 180, ""), ("concepts", "CONCEPTS", self.concept_panel, "bottom", 2, 140, ""), ("log", "RUN LOG", self.log_panel, "bottom", 3, 160, ""), ("judge", "JUDGE", self.judge_panel, "bottom", 3, 280, "")]
 		panels = [{"key": k, "label": label, "panel": p, "row": row, "stretch": s, "minw": mw, "menu": menu} for k, label, p, row, s, mw, menu in spots]
 		panels.insert(2, {"key": "cloud", "label": "CONCEPT CLOUD", "panel": self.cloud_panel, "row": "top", "stretch": 1, "minw": 300, "menu": "", "hidden": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
-		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, more=self.panels_more, sizes={"top": [260, -1, 420, 430], "bottom": [500, 300, 300, 200, 300, 430]})
-		self.band_alone = False
-		self.split_keep = None
+		for key, label, part, stretch in SYNC_PANELS:
+			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
+		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset)
 		self.dock.add_grip(self.iris, "iris", self.iris_grip)
-		self.dock.load(self.legacy_dock())
+		saved = self.legacy_dock()
+		self.dock.load(saved)
+		if self.prefs.get("sync_place", "band") != "band" and not any(key in str(saved.get("rows")) + str(saved.get("floating")) for key, _l, _p, _s in SYNC_PANELS):
+			for key, _l, _p, _s in SYNC_PANELS:
+				self.dock.set_shown(key, False)
 		self.header.buttons["panels"].clicked.connect(lambda: self.dock.menu(QCursor.pos()))
 		self.shutdown = Shutdown(self, self.list_idle, int(self.ui.get("shutdown_min") or 15), log=self.log.add, sfx=SFX.play, force=bool(self.ui.get("shutdown_force")))
 		self.shutdown.changed.connect(self.show_shutdown)
@@ -531,10 +542,20 @@ class MainWindow(Frameless, QMainWindow):
 			self.resize(w, h)
 		elif self.ui.get("maxed"):
 			self.toggle_max()
-		s = self.ui.get("split")
-		self.split.setSizes(s if s else [700, 280])
+		rh = self.ui.get("rows_h")
+		if not isinstance(rh, dict):
+			s = self.ui.get("split") if isinstance(self.ui.get("split"), list) and len(self.ui.get("split")) == 2 else [700, 280]
+			band = int(self.prefs.get("sync_height", 150)) + 6
+			rh = {"top": max(200, int(s[0]) - band), "middle": band, "bottom": int(s[1])}
+		self.row_h = {k: max(60, int(rh.get(k) or v)) for k, v in ROW_H.items()}
+		self.apply_rows()
 		self.dock.restore_sizes()
-		QTimer.singleShot(0, self.dock.restore_sizes)
+		QTimer.singleShot(0, self.settle_layout)
+
+	def settle_layout(self):
+		self.rows_seen = None
+		self.dock.restore_sizes()
+		self.on_dock_change()
 
 	def iris_layout(self):
 		nerv = theme.STYLE_NAME == "nerv"
@@ -555,35 +576,56 @@ class MainWindow(Frameless, QMainWindow):
 			sizes["bottom"] = bs
 		return {"v": 2, "rows": {"top": [["todo"], ["iris"], ["chat"]], "bottom": [["levers"]] + slots + rest}, "hidden": list(d.get("hidden") or []) + ([] if self.ui.get("todo", True) else ["todo"]), "stacks": d.get("stacks") or {}, "sizes": sizes}
 
+	def row_boxes(self):
+		return (("top", self.top_box), ("middle", self.sync_box), ("bottom", self.bottom_box))
+
 	def on_dock_change(self):
-		top = not self.top_box.isHidden()
-		band = not self.sync_box.isHidden()
-		self.tsplit.setVisible(top or band)
-		alone = band and not top and not self.bottom_box.isHidden()
-		if alone != self.band_alone:
-			self.band_alone = alone
-			sizes = self.split.sizes()
-			if alone and len(sizes) == 2 and sum(sizes) > 0:
-				self.split_keep = list(sizes)
-				h = int(self.prefs.get("sync_height", 150)) + 14
-				self.split.setSizes([h, sum(sizes) - h])
-			elif not alone and self.split_keep:
-				self.split.setSizes(self.split_keep)
-		if top and band:
-			self.fit_sync()
+		seen = tuple(not b.isHidden() for _n, b in self.row_boxes())
+		if seen != self.rows_seen and self.apply_rows():
+			self.rows_seen = seen
+		self.sync_band.lead()
 		self.snapper.apply()
 
-	def panels_more(self, menu):
-		a = menu.addAction("SYNC BAND")
-		a.setCheckable(True)
-		a.setChecked(self.prefs.get("sync_place", "band") == "band")
-		a.setToolTip("the full-width INTENT / APPLIED / MEASURED band between the two rows\n⚙ → sync display can also put it as a small strip in LEVERS")
-		a.toggled.connect(self.set_sync_band)
+	def apply_rows(self):
+		boxes = self.row_boxes()
+		vis = [n for n, b in boxes if not b.isHidden()]
+		total = sum(self.split.sizes())
+		if total <= 0 or not vis:
+			return False
+		want = {n: max(60, int(self.row_h.get(n) or ROW_H[n])) for n in vis}
+		flex = [n for n in vis if n != "middle"] or vis
+		fixed = sum(want[n] for n in vis if n not in flex)
+		if fixed:
+			fixed = max(60, min(fixed, total - 160 * len(flex)))
+		share = sum(want[n] for n in flex)
+		self.split.setSizes([0 if n not in vis else (fixed if n not in flex else int((total - fixed) * want[n] / share)) for n, _b in boxes])
+		return True
 
-	def set_sync_band(self, on):
-		self.prefs["sync_place"] = "band" if on else "off"
-		self.apply_sync_prefs()
-		self.save_sync_prefs()
+	def keep_rows(self):
+		if self.rows_seen is None:
+			return
+		sizes = self.split.sizes()
+		vis = [n for (n, b), s in zip(self.row_boxes(), sizes) if not b.isHidden() and s > 0]
+		for (n, _b), s in zip(self.row_boxes(), sizes):
+			if n in vis and (n != "middle" or len(vis) > 1):
+				self.row_h[n] = int(s)
+
+	def on_rows_moved(self, pos, index):
+		self.keep_rows()
+		self.prefs["sync_height"] = max(40, self.row_h["middle"] - 6)
+		self.sync_save.start(700)
+
+	def rows_reset(self):
+		self.row_h = dict(ROW_H)
+		self.prefs["sync_height"] = ROW_H["middle"] - 6
+		self.snapper.links = {}
+		self.rows_seen = None
+		self.apply_rows()
+		QTimer.singleShot(0, self.settle_layout)
+
+	def reset_layout(self):
+		self.dock.reset()
+		self.log.add("layout reset: every panel is back at its place, shown, with its original size")
 
 	def iris_grip(self, pos):
 		r = evahud.plate_rect(self.iris)
@@ -596,13 +638,17 @@ class MainWindow(Frameless, QMainWindow):
 		if not self.persist_ui:
 			return
 		g = self.normal_geom or self.geometry()
-		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "split": self.split_keep if self.band_alone and self.split_keep else self.split.sizes(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked(), "live": self.live.isChecked()})
+		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "rows_h": self.saved_rows(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked(), "live": self.live.isChecked()})
 		self.ui.pop("geometry", None)
 		os.makedirs(config.DATA_DIR, exist_ok=True)
 		tmp = UI_PATH + ".tmp"
 		with open(tmp, "w", encoding="utf-8") as f:
 			json.dump(self.ui, f)
 		os.replace(tmp, UI_PATH)
+
+	def saved_rows(self):
+		self.keep_rows()
+		return dict(self.row_h)
 
 	def closeEvent(self, e):
 		if self.fitter.running():
@@ -658,39 +704,22 @@ class MainWindow(Frameless, QMainWindow):
 		self._concept_count = self.prefs.get("concept_count", 120)
 
 	def apply_sync_prefs(self):
-		place = self.prefs.get("sync_place", "band")
-		self.sync_box.setVisible(place == "band")
-		self.sync_view.setVisible(place == "levers")
-		self.sync_band.set_layout(self.prefs.get("sync_scenes", "both"))
+		self.sync_view.setVisible(bool(self.prefs.get("sync_strip")))
 		self.sync_band.set_options(self.prefs.get("sync_warn", True), self.prefs.get("scanlines", True), self.prefs.get("sync_ready", True))
 		fps = (min(30, int(self.prefs.get("fps_busy", 30))), min(10, int(self.prefs.get("fps_idle", 60))))
 		self.sync_view.set_fps(*fps)
 		self.sync_band.set_fps(*fps)
 		self.fit_sync()
-		if getattr(self, "dock", None) is not None:
-			self.on_dock_change()
 
 	def fit_sync(self):
-		sizes = self.tsplit.sizes()
-		total = sum(sizes)
-		if total <= 0 or len(sizes) != 2 or not self.sync_box.isVisibleTo(self):
-			return
 		want = int(self.prefs.get("sync_height", 150)) + 6
-		box = max(self.sync_box.minimumSizeHint().height(), min(want, total - max(self.tsplit.widget(0).minimumSizeHint().height(), 200)))
-		if abs(sizes[1] - box) > 1:
-			self.tsplit.setSizes([total - box, box])
-
-	def on_sync_moved(self, pos, index):
-		self.prefs["sync_height"] = max(40, self.sync_box.height() - 6)
-		self.sync_save.start(700)
+		if want != self.row_h.get("middle"):
+			self.row_h["middle"] = want
+			self.apply_rows()
 
 	def save_sync_prefs(self):
 		self.ui["prefs"] = dict(self.prefs)
 		self.save_ui()
-
-	def set_sync_scenes(self, scenes):
-		self.prefs["sync_scenes"] = scenes
-		self.save_sync_prefs()
 
 	def eva_status(self):
 		h = self.iris.hud or {}
@@ -776,7 +805,7 @@ class MainWindow(Frameless, QMainWindow):
 		theme.refont(self)
 		self.drawer.progress.setStyleSheet(f"color: {theme.ACCENT};")
 		self.iris_layout()
-		for sp in (self.bsplit, self.hsplit):
+		for sp in (self.bsplit, self.hsplit, self.msplit):
 			sp.setStyleSheet(f"QSplitter::handle {{ background: transparent; }} QSplitter::handle:hover {{ background: {theme.LINE2}; }}")
 		label, color = self.header.status
 		if color == old:
@@ -813,6 +842,7 @@ class MainWindow(Frameless, QMainWindow):
 		dlg = SettingsDialog(config.load_settings(), self.prefs, self, self.catalog, self.gpus)
 		dlg.refresh_lenses.connect(lambda: self.worker.light("catalog", lambda s: s.catalog(refresh_lenses=True)))
 		dlg.preview.connect(self.preview_prefs)
+		dlg.reset_layout.connect(self.reset_layout)
 		if not dlg.exec():
 			if self.prefs != before:
 				self.prefs = before

@@ -153,6 +153,7 @@ BUTTONS = {"left": Qt.MouseButton.LeftButton, "right": Qt.MouseButton.RightButto
 NAMES = {v: k for k, v in BUTTONS.items()}
 CLICKS = {"none": None, "middle click": ("middle", 1), "middle double-click": ("middle", 2), "right click": ("right", 1), "right double-click": ("right", 2), "left double-click": ("left", 2)}
 GOLDEN = math.pi * (3.0 - math.sqrt(5.0))
+PAN = 9.0
 NO_AXIS = 0.005
 
 
@@ -250,6 +251,7 @@ class IrisView(QWidget):
 		self.card_tips = []
 		self.concept_pts = []
 		self.pan = [0.0, 0.0]
+		self.mouse = None
 		self.pan_drag = None
 		self.goal = {}
 		self.press = None
@@ -835,13 +837,26 @@ class IrisView(QWidget):
 			rows.append(("model concepts", " · ".join(tr["concepts"][:14]), theme.MUTED))
 		self._draw_card(p, tr["name"].upper(), rows, True)
 
+	def card_small(self, pinned):
+		return bool(pinned) and self.mouse is not None and not self.over_card(self.mouse)
+
+	def pan_limit(self):
+		return max(PAN, 0.33 * getattr(self, "dist", 10.0) * max(1.0, self.width() / max(self.height(), 1)))
+
+	def clamp_pan(self, x, z):
+		r, top = math.hypot(x, z), self.pan_limit()
+		return [float(x * top / r), float(z * top / r)] if r > top else [float(x), float(z)]
+
 	def _draw_card(self, p, title, rows, pinned):
+		compact = self.card_small(pinned)
+		if compact and len(rows) > 2:
+			rows = list(rows[:2]) + [("", "move onto this card for the rest", theme.DIM)]
 		if eva.on():
-			evahud.card(self, p, title, rows, pinned)
+			evahud.card(self, p, title, rows, pinned, compact)
 			return
 		font = theme.mono(7.5)
 		lh = 15
-		lw, width, room, lines, height = evahud.card_layout(self, title, rows, font, font, theme.mono(9, True), lh, 34.0)
+		lw, width, room, lines, height = evahud.card_layout(self, title, rows, font, font, theme.mono(9, True), lh, 34.0, compact)
 		x, y = self.card_pos(width, height)
 		cut = evahud.card_cut(rows, lines)
 		tops = [sum(len(ls) for ls in lines[:i]) for i in range(len(rows))]
@@ -1276,6 +1291,7 @@ class IrisView(QWidget):
 			self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
 	def mouseMoveEvent(self, e):
+		self.mouse = e.position()
 		if self.pan_drag is not None:
 			start, (px, pz) = self.pan_drag
 			dx = e.position().x() - start.x()
@@ -1284,10 +1300,7 @@ class IrisView(QWidget):
 			sa, ca = math.sin(self.az), math.cos(self.az)
 			nx = px - sa * dx * k - ca * dy * k
 			nz = pz + ca * dx * k - sa * dy * k
-			r = math.hypot(nx, nz)
-			if r > 9.0:
-				nx, nz = nx * 9.0 / r, nz * 9.0 / r
-			self.pan = [float(nx), float(nz)]
+			self.pan = self.clamp_pan(nx, nz)
 			self.ov_dirty = True
 			return
 		if self.drag is not None:
@@ -1402,15 +1415,12 @@ class IrisView(QWidget):
 		self.zoom = new
 		if pivot is not None:
 			s = new / old
-			nx = pivot[0] + (self.pan[0] - pivot[0]) * s
-			nz = pivot[2] + (self.pan[1] - pivot[2]) * s
-			r = math.hypot(nx, nz)
-			if r > 9.0:
-				nx, nz = nx * 9.0 / r, nz * 9.0 / r
-			self.pan = [float(nx), float(nz)]
+			self.pan = [pivot[0] + (self.pan[0] - pivot[0]) * s, pivot[2] + (self.pan[1] - pivot[2]) * s]
+		self.pan = self.clamp_pan(*self.pan)
 		self.ov_dirty = True
 
 	def leaveEvent(self, e):
+		self.mouse = None
 		if self.chip_hover:
 			self.chip_hover = None
 			self.unsetCursor()

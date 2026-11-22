@@ -17,7 +17,8 @@ class Snapper(QObject):
 		for name, sp in rows.items():
 			sp.splitterMoved.connect(lambda _pos, i, n=name: self.moved(n, i))
 			sp.installEventFilter(self)
-		band.installEventFilter(self)
+		if band is not None:
+			band.installEventFilter(self)
 
 	def eventFilter(self, obj, e):
 		if e.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Hide):
@@ -36,7 +37,7 @@ class Snapper(QObject):
 
 	def band_edges(self, every=False):
 		b = self.band
-		if not b.isVisible():
+		if b is None or not b.isVisible():
 			return {}
 		x = self.x0(b)
 		info, sine, graph = b.split(b.width(), b.height(), "both")

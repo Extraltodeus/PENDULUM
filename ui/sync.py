@@ -955,6 +955,8 @@ class SyncView(QWidget):
 
 
 SCENES = ("both", "sine", "graph")
+PARTS = {"info": (170, 64), "sine": (240, 64), "graph": (220, 64)}
+MOVE_TIP = "drag its top edge to move it · double-click it: its own window · right-click: PANELS"
 FLASH_S = 4.5
 READY_S = 2.8
 FUSE_LO = 0.55
@@ -1020,9 +1022,11 @@ class SyncBand(SyncView):
 	queue_clicked = Signal(object)
 	headline = False
 
-	def __init__(self, parent=None, scenes="both"):
+	def __init__(self, parent=None, scenes="both", part=None):
 		super().__init__(parent, "sine")
-		self.setMinimumSize(320, 64)
+		self.part = part if part in PARTS else None
+		self.badges = True
+		self.setMinimumSize(*(PARTS[self.part] if self.part else (320, 64)))
 		self.layout_mode = scenes if scenes in SCENES else "both"
 		self.ports = {"sine": Port(self), "graph": Port(self, True)}
 		self.status_fn = None
@@ -1048,10 +1052,10 @@ class SyncBand(SyncView):
 		self._tip()
 
 	def sizeHint(self):
-		return QSize(1400, 150)
+		return QSize(1400 if not self.part else PARTS[self.part][0] * 2, 150)
 
 	def minimumSizeHint(self):
-		return QSize(320, 64)
+		return QSize(*(PARTS[self.part] if self.part else (320, 64)))
 
 	def set_layout(self, mode):
 		mode = mode if mode in SCENES else "both"
@@ -1157,10 +1161,10 @@ class SyncBand(SyncView):
 			a = self.anim
 			trend = {1: "rising", -1: "falling"}.get(a.trend, "steady") if a.running else "steady"
 			rows = [f"<b>SYNCHRO RATIO {a.sync * 100:.1f} %</b> · {trend}", "how closely the three readings agree (100 % = all the same):"] + self.legend_rows() + self.guard_rows()
-			return "<br>".join(rows + [mute("click: sine + graph / sine / graph · drag the edge above the band to resize it")])
+			return "<br>".join(rows + [mute(MOVE_TIP if self.part else "click: sine + graph / sine / graph · drag the edge above the band to resize it")])
 		for mode, r in (("sine", sine), ("graph", graph)):
 			if r is not None and r.contains(pos):
-				return self.scene_tip(mode).replace("click: switch the scene", "click: sine + graph / sine / graph")
+				return self.scene_tip(mode).replace("click: switch the scene", MOVE_TIP if self.part else "click: sine + graph / sine / graph")
 		return ""
 
 	def _tick(self):
@@ -1191,10 +1195,15 @@ class SyncBand(SyncView):
 		if jr is not None and jr.contains(e.position()):
 			self.queue_clicked.emit(e.globalPosition().toPoint())
 			return
+		if self.part:
+			return
 		self.set_layout(SCENES[(SCENES.index(self.layout_mode) + 1) % len(SCENES)])
 		self.scenes_changed.emit(self.layout_mode)
 
 	def split(self, w, h, mode=None):
+		if self.part:
+			full = QRectF(0, 0, w, h)
+			return tuple(full if name == self.part else None for name in ("info", "sine", "graph"))
 		mode = mode or self.layout_mode
 		gap = 6
 		iw = int(clamp(h * 1.6, 200, 270)) if w >= 640 else 0
@@ -1363,7 +1372,7 @@ class SyncBand(SyncView):
 	def paint_badges(self, p, sine, graph, now, flash=False):
 		self.badge_tips = []
 		host = sine or graph
-		if host is None or flash:
+		if host is None or flash or not self.badges:
 			return
 		h = clamp(self.height() * 0.11, 13, 18)
 		x = host.left() + (10 if sine else 64)
@@ -1434,7 +1443,7 @@ class SyncBand(SyncView):
 		p = QPainter(self)
 		w, h = self.width(), self.height()
 		p.fillRect(self.rect(), QColor(0, 0, 0))
-		if w < 200 or h < 40:
+		if w < (90 if self.part else 200) or h < 40:
 			p.end()
 			return
 		self.rects = self.split(w, h)
@@ -1454,7 +1463,7 @@ class SyncBand(SyncView):
 		if info is not None:
 			self.paint_info(p, info, t0)
 		p.setRenderHint(AA)
-		flash = self.paint_flash(p, sine or graph, t0)
+		flash = self.paint_flash(p, (sine or graph) if self.badges else None, t0)
 		self.paint_badges(p, sine, graph, t0, flash)
 		p.setCompositionMode(OVER)
 		p.drawImage(0, 0, self.chrome(w, h))
@@ -1475,3 +1484,21 @@ class SyncBand(SyncView):
 			p.end()
 			self.chrome_key, self.chrome_img = key, img
 		return self.chrome_img
+
+
+class SyncGroup:
+	def __init__(self, parts):
+		self.parts = dict(parts)
+
+	def __getattr__(self, name):
+		def call(*a, **k):
+			out = [getattr(p, name)(*a, **k) for p in self.parts.values()]
+			return out[0] if out else None
+		return call
+
+	def lead(self):
+		sine, graph = self.parts.get("sine"), self.parts.get("graph")
+		if sine is not None and graph is not None:
+			sine.badges = True
+			graph.badges = not sine.isVisible()
+			graph.update()
