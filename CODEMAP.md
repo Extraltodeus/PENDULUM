@@ -82,13 +82,13 @@ This file says where things live. It does not explain the logic: read the code f
 | `iris.py`, `evahud.py` | Persona iris (off-screen moderngl) and its NERV 2D overlay |
 | `sync.py` | INTENT / APPLIED / MEASURED sync views; `SyncBand(part=…)` draws one of the three sync panels, `SyncGroup` feeds them together |
 | `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
-| `mults.py` | STRENGTH × row: one multiplier per kind of lever |
-| `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog |
-| `lensgrid.py` | LENS GRID panel: layers × tokens, hover card, lever tint |
-| `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, pinned words, search (`CloudBox`) |
+| `mults.py` | STRENGTH × row: one signed multiplier for every lever (`ScaleSlider`, clickable scale) |
+| `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog (lever list, pairs with a verdict and the DECOUPLED/SUM push, words) |
+| `lensgrid.py` | LENS GRID panel: layers × tokens, hover card (Shift freezes it), lever tint, pinned token, workspace-only rows |
+| `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, pinned words, search, vocabulary hits from `Session.vocab_find` (`CloudBox`) |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
-| `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), splitter snapping |
+| `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`) |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
 | `theme.py`, `eva.py` | Styles, accents, NERV drawing primitives |
@@ -115,10 +115,11 @@ This file says where things live. It does not explain the logic: read the code f
 - **GIL**: UI and engine share the interpreter; heavy Python in the UI slows generation.
 - **No OpenGL surface in the window**: the iris is rendered off screen, then drawn as raster.
 - **Threads**: event payloads are shared with the engine thread, `deepcopy` on reception.
-- **Persistence**: atomic writes (tmp then `os.replace`); `np.load` inside a `with`.
+- **Persistence**: atomic writes (tmp then `os.replace`); `np.load` inside a `with`. `settings.json`, `ui.json` and the TO DO file go through `config.swap` (retry while Windows holds the file); settings reads and writes share `config.WRITE_LOCK` (UI and engine threads both write it).
 - **`levers.VERSION`**: bump it when the extraction algorithm changes.
 - **Sliders**: they carry the user's intent, events never rewrite them; `applied` is informative.
 - **Lenses**: same shape does not mean valid; only name matches are picked automatically.
+- **Strength ×**: `lever_mult.all` is the only multiplier read (`Session.mix_settings`), −3 to +3; the old per-kind keys are ignored.
 - **Mixing**: every lever sum goes through `levers.combine` → `mix.py`; `mix.within` (set during `_apply_levers` only) names the levers decoupled together and gives the doses the CAPPED factors are computed from.
 - **Mix mode**: changed through the TO DO list (`mix` operation), so exports planned after it use it.
 - **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.
