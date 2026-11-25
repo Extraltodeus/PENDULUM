@@ -1,6 +1,6 @@
 import numpy as np
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ui import eva, theme
@@ -33,11 +33,50 @@ class LensCard(QWidget):
 	W = 340
 	LINE = 16
 
+	picked = Signal(object)
+
 	def __init__(self):
 		super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
 		self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 		self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+		self.setMouseTracking(True)
 		self.data = None
+		self.frozen = False
+		self.pinned = None
+		self.over = -1
+
+	def freeze(self, on):
+		on = bool(on)
+		if on == self.frozen:
+			return
+		self.frozen = on
+		self.over = -1
+		self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not on)
+		self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
+		self.update()
+
+	def row_at(self, y):
+		if self.data is None:
+			return -1
+		k = int((y - 28) // self.LINE)
+		return k if y >= 28 and 0 <= k < len(self.data["rows"]) else -1
+
+	def mouseMoveEvent(self, e):
+		k = self.row_at(e.position().y()) if self.frozen else -1
+		if k != self.over:
+			self.over = k
+			self.update()
+
+	def leaveEvent(self, e):
+		self.over = -1
+		self.update()
+
+	def mousePressEvent(self, e):
+		k = self.row_at(e.position().y()) if self.frozen else -1
+		if k >= 0 and e.button() == Qt.MouseButton.LeftButton:
+			r = self.data["rows"][k]
+			self.picked.emit({"tid": r["tid"], "s": r["s"]})
+			self.update()
 
 	def show_at(self, data, gpos):
 		self.data = data
@@ -61,7 +100,7 @@ class LensCard(QWidget):
 		p = QPainter(self)
 		w, h = self.width(), self.height()
 		p.fillRect(self.rect(), theme.qc("#000000" if eva.on() else theme.PANEL2))
-		p.setPen(QPen(theme.qc(theme.ACCENT if eva.on() else theme.LINE2), 1))
+		p.setPen(QPen(theme.qc(theme.ACCENT2 if self.frozen else (theme.ACCENT if eva.on() else theme.LINE2)), 2 if self.frozen else 1))
 		p.drawRect(0, 0, w - 1, h - 1)
 		bold, font, small = theme.mono(8.5, True), theme.mono(8.5), theme.mono(7.5)
 		p.setFont(bold)
@@ -73,7 +112,10 @@ class LensCard(QWidget):
 		p.drawLine(6, 24, w - 7, 24)
 		y = 28
 		top = max((r["p"] for r in d["rows"]), default=1.0) or 1.0
-		for r in d["rows"]:
+		for k, r in enumerate(d["rows"]):
+			pin = self.pinned is not None and r["tid"] == self.pinned
+			if pin or k == self.over:
+				p.fillRect(QRectF(2, y, w - 4, self.LINE), theme.qc(theme.ACCENT2, 70 if pin else 36))
 			color = theme.OK if r["hit"] else theme.TEXT
 			p.setFont(small)
 			p.setPen(theme.qc(theme.DIM))
@@ -134,7 +176,13 @@ class LensGrid(QAbstractScrollArea):
 		self.hover = None
 		self.dirty = False
 		self.fits = {}
+		self.only_band = False
+		self.pin = None
 		self.card = LensCard()
+		self.card.picked.connect(self.pin_token)
+		self.poll = QTimer(self)
+		self.poll.setInterval(50)
+		self.poll.timeout.connect(self.watch_shift)
 		self.timer = QTimer(self)
 		self.timer.setInterval(66)
 		self.timer.timeout.connect(self.flush)
@@ -242,8 +290,63 @@ class LensGrid(QAbstractScrollArea):
 		if repaint:
 			self.viewport().update()
 
+	def in_band(self, li):
+		return bool(self.band) and self.band[0] <= self.layers[li] <= self.band[1]
+
+	def shown_rows(self):
+		every = list(range(len(self.layers) - 1, -1, -1))
+		if not self.only_band or not self.band:
+			return every
+		return [li for li in every if self.in_band(li)] or every
+
+	def set_only_band(self, on):
+		self.only_band = bool(on)
+		self.hover = None
+		self.sync_bars()
+		self.viewport().update()
+		self.changed.emit()
+
+	def pin_token(self, tok):
+		tid = None if tok is None else int(tok["tid"])
+		self.pin = None if tid is None or (self.pin is not None and self.pin["tid"] == tid) else {"tid": tid, "s": tok["s"]}
+		self.card.pinned = self.pin["tid"] if self.pin else None
+		self.card.update()
+		self.viewport().update()
+		self.changed.emit()
+
+	def pin_hits(self, fr, li):
+		ids = fr["ids"][li]
+		tid = self.pin["tid"]
+		for k, t in enumerate(ids):
+			if t == tid:
+				return k, float(fr["p"][li][k])
+		return None, 0.0
+
+	def watch_shift(self):
+		shift = bool(QGuiApplication.queryKeyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+		if not self.card.isVisible():
+			self.card.freeze(False)
+			self.poll.stop()
+			return
+		if shift:
+			self.card.freeze(True)
+			return
+		if not self.card.frozen:
+			return
+		self.card.freeze(False)
+		pos = self.viewport().mapFromGlobal(QCursor.pos())
+		hit = self.cell_at(pos) if self.viewport().rect().contains(pos) else None
+		if hit is None:
+			self.hover = None
+			self.card.hide()
+			self.viewport().update()
+			return
+		self.hover = hit
+		self.card.show_at(self.card_data(*hit), QCursor.pos())
+		self.viewport().update()
+
 	def row_h(self):
-		n = len(self.layers)
+		n = len(self.shown_rows())
 		if not n:
 			return ROW
 		return max(ROW, min(ROW_MAX, (self.viewport().height() - HEAD) // n))
@@ -254,7 +357,7 @@ class LensGrid(QAbstractScrollArea):
 		follow = self.follow
 		hb.setRange(0, max(0, len(self.frames) * self.cell - (vw - GUT)))
 		hb.setPageStep(max(1, vw - GUT))
-		vb.setRange(0, max(0, len(self.layers) * self.row_h() - (vh - HEAD)))
+		vb.setRange(0, max(0, len(self.shown_rows()) * self.row_h() - (vh - HEAD)))
 		vb.setPageStep(max(1, vh - HEAD))
 		if follow:
 			hb.setValue(hb.maximum())
@@ -284,14 +387,17 @@ class LensGrid(QAbstractScrollArea):
 			return None
 		c = int((pos.x() - GUT + self.horizontalScrollBar().value()) // self.cell)
 		r = int((pos.y() - HEAD + self.verticalScrollBar().value()) // self.row_h())
-		n = len(self.layers)
-		if 0 <= c < len(self.frames) and 0 <= r < n:
-			return c, n - 1 - r
+		rows = self.shown_rows()
+		if 0 <= c < len(self.frames) and 0 <= r < len(rows):
+			return c, rows[r]
 		return None
 
 	def status(self):
 		if not self.frames:
 			return ""
+		if self.pin is not None:
+			n = sum(1 for fr in self.frames for li in self.shown_rows() if self.pin["tid"] in fr["ids"][li])
+			return f"pinned {shown(self.pin['s'])!r}: in the top 10 of {n} cells · click it again or Esc to unpin"
 		if self.lever is not None:
 			name = (self.names.get(self.lever) or {}).get("name", self.lever)
 			if self.tint is None:
@@ -313,10 +419,15 @@ class LensGrid(QAbstractScrollArea):
 				p.drawText(QRectF(6, 0, vw - 12, vh), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, EMPTY)
 			p.end()
 			return
-		n, ch, cw = len(self.layers), self.row_h(), self.cell
+		rows, ch, cw = self.shown_rows(), self.row_h(), self.cell
+		n = len(rows)
+		at = {li: r for r, li in enumerate(rows)}
 		ox, oy = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
 		c0, c1 = max(0, ox // cw), min(len(self.frames), (ox + vw - GUT) // cw + 1)
 		r0, r1 = max(0, oy // ch), min(n, (oy + vh - HEAD) // ch + 1)
+		pin = self.pin
+		veil, ring = theme.qc("#000000", 150), theme.ACCENT2
+		small = theme.mono(6.5, True)
 		left = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
 		tint, scale = self.tint, self.scale
 		ok = theme.qc(theme.OK)
@@ -327,7 +438,7 @@ class LensGrid(QAbstractScrollArea):
 			x = GUT + c * cw - ox
 			nxt = self.frames[c + 1]["tid"] if c + 1 < len(self.frames) else None
 			for r in range(r0, r1):
-				li = n - 1 - r
+				li = rows[r]
 				y = HEAD + r * ch - oy
 				prob = fr["p"][li][0]
 				if tint is not None and c < len(tint):
@@ -343,15 +454,27 @@ class LensGrid(QAbstractScrollArea):
 					p.fillRect(x, y + ch - 3, cw - 1, 2, ok)
 				p.setPen(fg)
 				p.drawText(QRectF(x + 3, y, cw - 6, ch - 1), left, self.fit(fr["s"][li][0], cw - 7))
-		if self.hover is not None:
+				if pin is not None:
+					rank, pp = self.pin_hits(fr, li)
+					if rank is None:
+						p.fillRect(x, y, cw - 1, ch - 1, veil)
+					else:
+						p.setPen(QPen(theme.qc(ring, int(90 + 165 * min(1.0, pp / 0.5) ** 0.5)), 2))
+						p.drawRect(x + 1, y + 1, cw - 3, ch - 3)
+						p.setFont(small)
+						p.setPen(theme.qc(ring))
+						p.drawText(QRectF(x, y, cw - 4, ch - 1), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight, f"{rank + 1}" if rank else "")
+						p.setFont(self.font)
+		if self.hover is not None and self.hover[1] in at:
 			c, li = self.hover
 			p.setPen(QPen(theme.qc(theme.TEXT), 1))
-			p.drawRect(GUT + c * cw - ox, HEAD + (n - 1 - li) * ch - oy, cw - 2, ch - 2)
+			p.drawRect(GUT + c * cw - ox, HEAD + at[li] * ch - oy, cw - 2, ch - 2)
 		if self.band:
 			p.setPen(eva.pen(theme.ACCENT, 170, 1.0, Qt.PenStyle.DashLine) if eva.on() else QPen(theme.qc(theme.ACCENT, 110), 1, Qt.PenStyle.DashLine))
-			for edge in (sum(1 for l in self.layers if l > self.band[1]), sum(1 for l in self.layers if l >= self.band[0])):
-				y = HEAD + edge * ch - oy - 1
-				p.drawLine(GUT, y, vw, y)
+			for r in range(1, n):
+				if self.in_band(rows[r]) != self.in_band(rows[r - 1]):
+					y = HEAD + r * ch - oy - 1
+					p.drawLine(GUT, y, vw, y)
 		p.setClipping(False)
 		p.fillRect(0, 0, vw, HEAD, theme.qc(theme.PANEL))
 		p.fillRect(0, HEAD, GUT, vh - HEAD, theme.qc(theme.PANEL))
@@ -364,7 +487,7 @@ class LensGrid(QAbstractScrollArea):
 		p.setClipRect(0, HEAD, GUT, vh - HEAD)
 		lo, hi = self.band or (-1, -1)
 		for r in range(r0, r1):
-			li = n - 1 - r
+			li = rows[r]
 			layer = self.layers[li]
 			hot = self.hover is not None and self.hover[1] == li
 			p.setFont(self.bold if hot else self.font)
@@ -401,7 +524,7 @@ class LensGrid(QAbstractScrollArea):
 		rows = []
 		for k, (tid, s, prob, en) in enumerate(zip(fr["ids"][li], fr["s"][li], fr["p"][li], fr["en"][li])):
 			text = shown(s)
-			rows.append({"rank": k + 1, "s": text, "en": en if en and en.strip().lower() != text.lower() else "", "p": float(prob), "hit": nxt is not None and tid == nxt["tid"]})
+			rows.append({"tid": int(tid), "rank": k + 1, "s": text, "en": en if en and en.strip().lower() != text.lower() else "", "p": float(prob), "hit": nxt is not None and tid == nxt["tid"]})
 		notes = []
 		if nxt is not None:
 			rank = next((r["rank"] for r in rows if r["hit"]), None)
@@ -428,6 +551,8 @@ class LensGrid(QAbstractScrollArea):
 		return out
 
 	def mouseMoveEvent(self, e):
+		if self.card.frozen:
+			return
 		hit = self.cell_at(e.position().toPoint())
 		if hit != self.hover:
 			self.hover = hit
@@ -435,14 +560,31 @@ class LensGrid(QAbstractScrollArea):
 		if hit is None:
 			self.card.hide()
 			return
+		self.card.pinned = self.pin["tid"] if self.pin else None
 		self.card.show_at(self.card_data(*hit), e.globalPosition().toPoint())
+		if not self.poll.isActive():
+			self.poll.start()
+
+	def mousePressEvent(self, e):
+		if e.button() != Qt.MouseButton.LeftButton:
+			return super().mousePressEvent(e)
+		hit = self.cell_at(e.position().toPoint())
+		if hit is None:
+			return super().mousePressEvent(e)
+		c, li = hit
+		fr = self.frames[c]
+		self.pin_token({"tid": fr["ids"][li][0], "s": fr["s"][li][0]})
+		e.accept()
 
 	def leaveEvent(self, e):
+		if self.card.frozen:
+			return
 		self.hover = None
 		self.card.hide()
 		self.viewport().update()
 
 	def hideEvent(self, e):
+		self.card.freeze(False)
 		self.card.hide()
 		super().hideEvent(e)
 
@@ -453,7 +595,8 @@ class LensGrid(QAbstractScrollArea):
 			self.zoomed.emit(self.cell)
 			e.accept()
 			return
-		self.card.hide()
+		if not self.card.frozen:
+			self.card.hide()
 		if self.verticalScrollBar().maximum() > 0 and not e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
 			super().wheelEvent(e)
 			return
@@ -468,6 +611,9 @@ class LensGrid(QAbstractScrollArea):
 			return
 		if e.key() == Qt.Key.Key_Home:
 			bar.setValue(0)
+			return
+		if e.key() == Qt.Key.Key_Escape and self.pin is not None:
+			self.pin_token(None)
 			return
 		super().keyPressEvent(e)
 
@@ -486,10 +632,13 @@ class LensGridBox(QWidget):
 		self.b_keep = toggle("KEEP TINT", "keep the last lever you hovered lit in the grid, so you can read its cells at leisure\noff: the tint goes when the pointer leaves the lever")
 		self.b_keep.toggled.connect(self.on_keep)
 		row.addWidget(self.b_keep)
-		self.hint = QLabel("hover a lever: its cells light up · green line: the token written next · Ctrl+wheel: zoom · End: latest token")
+		self.b_band = toggle("WORKSPACE ONLY", "show only the layers of the workspace band (between the dashed lines)\noff: every layer")
+		self.b_band.toggled.connect(self.grid.set_only_band)
+		row.addWidget(self.b_band)
+		self.hint = QLabel("click a cell: pin its token · hold Shift on a cell: freeze its card, click a token in it to pin that one · Esc: unpin · Ctrl+wheel: zoom · End: latest token")
 		theme.tag_font(self.hint, 7.5)
 		self.hint.setMinimumWidth(20)
-		self.hint.setToolTip(self.hint.text() + "\neach cell: what that layer reads as the next token, at that point of the reply (top = last layer)\ntint: orange = the lever's + side, the other colour = its − side; a measured lever is read through the lens, the others by their direction in the layers")
+		self.hint.setToolTip(self.hint.text() + "\neach cell: what that layer reads as the next token, at that point of the reply (top = last layer) · green line: the token written next\nhover a lever: its cells light up; orange = the lever's + side, the other colour = its − side; a measured lever is read through the lens, the others by their direction in the layers\npinned token: framed where it is in the top 10 of the cell (brighter = likelier, small number = its rank), the other cells are dimmed; only the top 10 of each cell is kept, so a dimmed cell means 'not in the top 10', not 'zero'")
 		row.addWidget(self.hint, 1)
 		lay.addLayout(row)
 		self.wanted = None

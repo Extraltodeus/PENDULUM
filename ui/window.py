@@ -403,6 +403,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.grid_box = LensGridBox()
 		self.grid = self.grid_box.grid
 		self.grid.set_cell(int(self.ui.get("grid_cell") or 66))
+		self.grid_box.b_band.setChecked(bool(self.ui.get("grid_band", False)))
+		self.grid_box.b_band.toggled.connect(lambda on: (self.ui.__setitem__("grid_band", bool(on)), self.save_ui()))
 		self.grid_panel.body.addWidget(self.grid_box)
 		self.grid.changed.connect(lambda: self.grid_panel.set_info(self.grid.status()))
 		self.cloud_panel = Panel("CONCEPT CLOUD")
