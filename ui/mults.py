@@ -9,6 +9,8 @@ ALL = ("all", "ALL", "every lever")
 LOW = -3.0
 TOP = 3.0
 STEP = 5
+CLICK = 10
+MAGNET = 5
 
 
 def clean(values):
@@ -48,7 +50,10 @@ class ScaleSlider(StepSlider):
 	def v_of(self, x):
 		w = max(1, self.width() - 2 * self.PAD)
 		v = self.minimum() + (x - self.PAD) / w * (self.maximum() - self.minimum())
-		return int(round(max(self.minimum(), min(self.maximum(), v)) / STEP) * STEP)
+		whole = int(round(v / 100)) * 100
+		if abs(x - self.x_of(whole)) <= MAGNET:
+			return whole
+		return int(round(max(self.minimum(), min(self.maximum(), v)) / CLICK) * CLICK)
 
 	def mousePressEvent(self, e):
 		if e.button() != Qt.MouseButton.LeftButton:

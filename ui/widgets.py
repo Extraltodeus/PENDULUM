@@ -1105,6 +1105,8 @@ class LeverTable(QWidget):
 	order_changed = Signal(object)
 	RANGE = 1.5
 	STEP = 0.05
+	CLICK = 0.1
+	MAGNET = 5
 	NAME_W = 104
 	NAME_MAX = 180
 	TRANGE = 1.0
@@ -1175,8 +1177,9 @@ class LeverTable(QWidget):
 			self.range = v
 			self.update()
 
-	def snap(self, v):
-		return round(max(-self.range, min(self.range, round(v / self.STEP) * self.STEP)), 2)
+	def snap(self, v, step=None):
+		step = step or self.STEP
+		return round(max(-self.range, min(self.range, round(v / step) * step)), 2)
 
 	def shown(self, v):
 		return max(-self.range, min(self.range, v))
@@ -1189,8 +1192,9 @@ class LeverTable(QWidget):
 		p.setBrush(theme.qc(color))
 		p.drawPolygon(QPolygonF([QPointF(hx + s * 4, cy - 4), QPointF(hx + s * 4, cy + 4), QPointF(hx + s * 8.5, cy)]))
 
-	def tsnap(self, v):
-		return round(max(-self.TLIMIT, min(self.TLIMIT, round(v / self.STEP) * self.STEP)), 2)
+	def tsnap(self, v, step=None):
+		step = step or self.STEP
+		return round(max(-self.TLIMIT, min(self.TLIMIT, round(v / step) * step)), 2)
 
 	def targeting(self, t):
 		return self.mode == "target" and not t.get("goal") and not t.get("lever_only")
@@ -1806,7 +1810,11 @@ class LeverTable(QWidget):
 		x_s0 = x_name + 8
 		mid = (x_s0 + x_s1) / 2
 		v = (x - mid) / ((x_s1 - x_s0) / 2)
-		return self.tsnap(v * self.TRANGE) if target else self.snap(v * self.range)
+		span = self.TRANGE if target else self.range
+		whole = round(v * span)
+		if abs(x - (mid + whole / span * (x_s1 - x_s0) / 2)) <= self.MAGNET:
+			v = whole / span
+		return self.tsnap(v * self.TRANGE, self.CLICK) if target else self.snap(v * self.range, self.CLICK)
 
 	def in_slider(self, x):
 		x_name, x_s1 = self.geo()[0], self.geo()[1]
