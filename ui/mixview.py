@@ -78,7 +78,6 @@ class MixDialog(EvaDialog):
 		split = QSplitter(Qt.Orientation.Horizontal)
 		split.setChildrenCollapsible(False)
 		self.levers = Tree(["LEVER", "OWN", "DOSE"])
-		self.levers.setToolTip("OWN: how much of the lever is left once what it shares with the others is removed (100% = it shares nothing)\nDOSE: its slider now · pick a lever to see its pairs and its words")
 		self.levers.currentItemChanged.connect(lambda cur, _old: self.pick(cur.data(0, Qt.ItemDataRole.UserRole + 1) if cur is not None else None))
 		split.addWidget(self.levers)
 		right = QSplitter(Qt.Orientation.Vertical)
@@ -91,7 +90,6 @@ class MixDialog(EvaDialog):
 		theme.tag_font(self.pairs_title, 8, True)
 		col.addWidget(self.pairs_title)
 		self.pairs = Tree(["WITH", "OVERLAP", "AFTER", "PUSH", "WHAT IT MEANS"])
-		self.pairs.setToolTip("OVERLAP: cosine of the two directions (+1 = the same, −1 = opposite, 0 = unrelated)\nAFTER: what is left of it once DECOUPLED is on\nPUSH: how hard the pair pushes with DECOUPLED compared with SUM, at the current doses (above ×1 = harder)\n  an estimate for the two levers alone with equal gains: the real mix decouples all the levers together, with their own gains")
 		col.addWidget(self.pairs, 1)
 		right.addWidget(box)
 		wbox = QWidget()
@@ -112,6 +110,10 @@ class MixDialog(EvaDialog):
 		split.setStretchFactor(1, 7)
 		split.setSizes([260, 900])
 		lay.addWidget(split, 1)
+		self.legend = QLabel("OWN: what is left of a lever once what it shares is removed (100% = it shares nothing) · DOSE: its slider now · OVERLAP: cosine of the two directions (+1 the same, −1 opposite, 0 unrelated) · AFTER: what is left of it with DECOUPLED · PUSH: how hard the pair pushes with DECOUPLED compared with SUM at the current doses, above ×1 = harder (an estimate for the two levers alone with equal gains)")
+		self.legend.setWordWrap(True)
+		theme.tag_font(self.legend, 7.5)
+		lay.addWidget(self.legend)
 		row = QHBoxLayout()
 		self.note = QLabel("")
 		self.note.setWordWrap(True)
@@ -135,6 +137,7 @@ class MixDialog(EvaDialog):
 		self.view.setStyleSheet(f"QTextBrowser {{ background: {theme.PANEL}; border: 1px solid {theme.LINE}; }}")
 		self.head.setStyleSheet(f"color: {theme.TEXT};")
 		self.note.setStyleSheet(f"color: {theme.MUTED};")
+		self.legend.setStyleSheet(f"color: {theme.MUTED};")
 		for w in (self.pairs_title, self.words_title):
 			w.setStyleSheet(f"color: {theme.ACCENT2};")
 		if self.rep is not None:
@@ -213,7 +216,7 @@ class MixDialog(EvaDialog):
 			it.setData(2, Qt.ItemDataRole.UserRole, abs(left))
 			it.setData(3, Qt.ItemDataRole.UserRole, ratio or 0.0)
 			for k in range(5):
-				it.setToolTip(k, f"{r['name']} × {o['name']}\noverlap {c:+.2f} · after decoupling {left:+.2f}" + (f" · DECOUPLED pushes ×{ratio:.2f} as hard as SUM" if ratio is not None else "") + f"\n{text}")
+				it.setToolTip(k, "" if k in (1, 2, 3) else f"{r['name']} × {o['name']}\noverlap {c:+.2f} · after decoupling {left:+.2f}" + (f" · DECOUPLED pushes ×{ratio:.2f} as hard as SUM" if ratio is not None else "") + f"\n{text}")
 			tone = theme.qc(theme.ACCENT if c > 0 else theme.COOL) if abs(c) >= ALONE else theme.qc(theme.DIM)
 			it.setForeground(1, QBrush(tone))
 			it.setForeground(4, QBrush(theme.qc(color)))
