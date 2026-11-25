@@ -386,13 +386,9 @@ class MainWindow(Frameless, QMainWindow):
 		self.heat.cell = float(self.ui.get("lens_cell", 7.0))
 		self.heat.zoomed.connect(self.on_heat_zoom)
 		self.lens_panel.body.addWidget(self.heat, 1)
-		self.live = tab_focus(QCheckBox("live readout"))
-		theme.tag_font(self.live, 7.5)
-		self.live.setChecked(self.ui.get("live", True))
-		self.live.setToolTip("read every layer through the lens at each generated token, while the model writes\nit feeds this panel, the LENS GRID and the live iris · slower (≈ -40% tokens/s)")
 		lrow = QHBoxLayout()
 		lrow.setContentsMargins(0, 0, 0, 0)
-		lrow.addWidget(self.live, 1)
+		lrow.addStretch(1)
 		self.b_grid = button("GRID", "the detailed lens: one cell per layer and per token, with the token each layer reads written in it\nhover a cell for its 10 next tokens, hover a lever to see the cells it leans on\nit opens in its own window (PANELS or its DOCK button put it in the main window)")
 		self.b_grid.clicked.connect(self.open_grid)
 		lrow.addWidget(self.b_grid)
@@ -533,6 +529,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris.conceptHovered.connect(self.on_concept_hover)
 		self.iris.rotateToggled.connect(self.on_rotate)
 		self.iris.traitPinned.connect(lambda k: self.on_pin("iris", k >= 0))
+		self.iris.conceptPinned.connect(lambda ci: self.on_pin("concept", ci >= 0))
 		self.b_zero.clicked.connect(self.zero_levers)
 		self.b_presets.clicked.connect(self.open_presets)
 		self.b_active.clicked.connect(self.open_active)
@@ -768,7 +765,7 @@ class MainWindow(Frameless, QMainWindow):
 	def pinned_tid(self):
 		traits = self.snap.get("traits") or []
 		at = lambda i: traits[i]["id"] if 0 <= i < len(traits) else None
-		found = {"iris": at(self.iris.pinned), "cloud": at(self.cloud.pinned), "card": self.pinned_card}
+		found = {"iris": at(self.iris.pinned), "cloud": at(self.cloud.pinned), "card": self.pinned_card, "concept": self.concept_tid(self.iris.cpinned)}
 		return found.get(self.pin_src) or next((t for t in found.values() if t), None)
 
 	def hovered_tid(self):
@@ -778,7 +775,15 @@ class MainWindow(Frameless, QMainWindow):
 			return rows[i]["id"]
 		traits = self.snap.get("traits") or []
 		i = self.iris.hover if self.iris.hover >= 0 else self.cloud.hover
-		return traits[i]["id"] if 0 <= i < len(traits) else None
+		if 0 <= i < len(traits):
+			return traits[i]["id"]
+		return self.concept_tid(self.iris.chover)
+
+	def concept_tid(self, ci):
+		concepts = self.iris.state.get("concepts") or []
+		traits = self.iris.state.get("traits") or []
+		k = self.iris.axis_of(concepts[ci]) if 0 <= ci < len(concepts) else -1
+		return traits[k].get("id") if 0 <= k < len(traits) else None
 
 	def refocus(self):
 		tid = self.hovered_tid() or self.pinned_tid()
@@ -794,7 +799,7 @@ class MainWindow(Frameless, QMainWindow):
 		if not self.persist_ui:
 			return
 		g = self.normal_geom or self.geometry()
-		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked(), "live": self.live.isChecked()})
+		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked()})
 		self.ui.pop("geometry", None)
 		os.makedirs(config.DATA_DIR, exist_ok=True)
 		tmp = UI_PATH + ".tmp"
@@ -2316,15 +2321,17 @@ class MainWindow(Frameless, QMainWindow):
 		if text != self.system_intent():
 			self.set_system(text)
 
+	def live_wanted(self):
+		return self.dock.is_shown("lens") or self.dock.is_shown("grid")
+
 	def nothing_waits(self):
 		return not any(not i["info"] for i in self.todo_plan.pending())
 
 	def send_chat(self, text, now=None):
 		now = self.nothing_waits() if now is None else now
-		live = self.live.isChecked()
 		short = " ".join(text.split())
 		label = "reply: " + (short if len(short) <= 48 else short[:47] + "…")
-		it = self.plan_add("chat", label, lambda s, t=text, lv=live: s.chat(t, stop=self.worker.stop, live=lv), {"text": text}, at=self.todo_plan.chat_slot(), go=now, on_drop=lambda: self.chat.add_note("not sent: removed from TO DO"))
+		it = self.plan_add("chat", label, lambda s, t=text: s.chat(t, stop=self.worker.stop, live=self.live_wanted()), {"text": text}, at=self.todo_plan.chat_slot(), go=now, on_drop=lambda: self.chat.add_note("not sent: removed from TO DO"))
 		self.preempt_info(it)
 		if not now and not (self.todo_plan.auto or self.todo_plan.going):
 			self.chat.add_note("waits in TO DO after what is planned before it (APPLY runs it): " + label)
@@ -2335,9 +2342,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.chat.add_note("nothing to retry yet: send a message first")
 			return
 		now = self.nothing_waits() if now is None else now
-		live = self.live.isChecked()
 		label = "another try of the last reply"
-		it = self.plan_add("chat", label, lambda s, lv=live: s.retry(stop=self.worker.stop, live=lv), {"text": None}, at=self.todo_plan.chat_slot(), go=now)
+		it = self.plan_add("chat", label, lambda s: s.retry(stop=self.worker.stop, live=self.live_wanted()), {"text": None}, at=self.todo_plan.chat_slot(), go=now)
 		self.preempt_info(it)
 
 	def rewind_chat(self):
@@ -2568,6 +2574,7 @@ class MainWindow(Frameless, QMainWindow):
 		if i >= 0:
 			y = self.lever_table.top + i * self.lever_table.row_h
 			self.lever_scroll.ensureVisible(0, y + self.lever_table.row_h // 2, 0, self.lever_table.row_h)
+		self.refocus()
 
 	def highlight_layers(self, tid):
 		lv = self.levers.get(tid) if tid else None

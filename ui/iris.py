@@ -226,6 +226,7 @@ class IrisView(QWidget):
 	rotateToggled = Signal(bool)
 	conceptsModeChanged = Signal(str)
 	conceptHovered = Signal(int)
+	conceptPinned = Signal(int)
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -606,6 +607,7 @@ class IrisView(QWidget):
 			if self.pinned >= 0:
 				self.pin(-1)
 		self.ov_dirty = True
+		self.conceptPinned.emit(self.cpinned)
 
 	def pin_band(self, key):
 		self.bpinned = key if key in ("onset", "motor") else ""

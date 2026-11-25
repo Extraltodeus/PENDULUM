@@ -17,7 +17,7 @@ HISTORY = 4096
 SHADES = 32
 FLOORS = {"odds": 0.2, "proj": 0.03}
 LEAN = 0.15
-EMPTY = "lens grid: chat with the model (live readout on) to see what each layer reads at each token\nhover a cell: the 10 tokens it reads next · hover a lever: the cells it leans on light up"
+EMPTY = "lens grid: chat with the model to see what each layer reads at each token\nhover a cell: the 10 tokens it reads next · hover a lever: the cells it leans on light up"
 
 
 def shown(s):
