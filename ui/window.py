@@ -589,6 +589,24 @@ class MainWindow(Frameless, QMainWindow):
 		self.rows_seen = None
 		self.dock.restore_sizes()
 		self.on_dock_change()
+		self.fit_screen()
+		QTimer.singleShot(250, self.fit_screen)
+
+	def fit_screen(self):
+		g = self.geometry()
+		screen = QGuiApplication.screenAt((self.normal_geom or g).center()) or self.screen()
+		a = screen.availableGeometry()
+		if self.maxed():
+			if g != a:
+				self.setGeometry(a)
+			return
+		if a.contains(g):
+			return
+		r = QRect(g)
+		r.setSize(r.size().boundedTo(a.size()))
+		r.moveLeft(max(a.left(), min(r.left(), a.right() - r.width() + 1)))
+		r.moveTop(max(a.top(), min(r.top(), a.bottom() - r.height() + 1)))
+		self.setGeometry(r)
 
 	def iris_layout(self):
 		nerv = theme.STYLE_NAME == "nerv"
