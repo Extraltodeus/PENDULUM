@@ -14,6 +14,8 @@ MODES = (
 	("sum", "SUM", "the levers' vectors are simply added: what they share is pushed once per lever\nseveral levers pushing together can derail the model"),
 	("decoupled", "DECOUPLED", "each lever is corrected so that its dose moves its own direction and not the others': what they share is counted once\nseveral levers still add up: twelve at full push about as hard as twelve separate ones"),
 	("capped", "CAPPED", "decoupled, and at every layer the whole never pushes harder than its strongest lever does alone\nadding levers shares the push instead of piling it up: each one weighs less the more of them push together\n(the sliders then set proportions, the strongest one sets the overall strength)"),
+	("sum_clamped", "SUM · CLAMPED", "summed, then capped value by value: no single value of the whole (layer × dimension) gets bigger than the biggest value one lever has there alone\na value only one lever touches is left as it is: only where levers pile up on the same values is it cut back · each lever keeps its own direction"),
+	("dec_clamped", "DEC · CLAMPED", "decoupled, then capped value by value like SUM · CLAMPED: the shared parts are counted once, and the pairs that fight cannot be inflated past what one lever does alone"),
 )
 LABELS = {k: label for k, label, _t in MODES}
 ALONE = 0.1
@@ -158,12 +160,19 @@ class MixDialog(EvaDialog):
 		pile = " · ".join(f"{LABELS[m]} piles up ×{press[m]['pile']:.2f} the strongest lever alone (at L{press[m]['layer']})" for m in ("sum", "decoupled") if m in press and press[m].get("layer") is not None)
 		self.head.setText(f"{scope} · mixing now: {LABELS.get(rep.get('mode'), '?')} · pick a lever on the left" + (f"\n{pile}" if pile else ""))
 		cap = rep.get("cap") or {}
+		clamps = rep.get("clamp") or {}
+		parts = []
 		if cap:
-			self.note.setText(f"CAPPED would scale this mix down to ×{min(cap.values()):.2f} at its most crowded layer ({len(cap)} layers touched)")
+			parts.append(f"CAPPED would scale this mix down to ×{min(cap.values()):.2f} at its most crowded layer ({len(cap)} layers touched)")
 		elif rep.get("scope") == "active":
-			self.note.setText("CAPPED would change nothing here: no layer is pushed harder than by its strongest lever")
-		else:
-			self.note.setText("")
+			parts.append("CAPPED would change nothing here: no layer is pushed harder than by its strongest lever")
+		for key in ("sum_clamped", "dec_clamped"):
+			c = clamps.get(key) or {}
+			if c.get("values"):
+				parts.append(f"{LABELS[key]} would cut {c['values']} values back ({c['share']:.1%} of the values the levers touch), keeping ×{c['kept']:.2f} of the push at its most crowded layer (L{c['layer']})")
+			elif rep.get("scope") == "active":
+				parts.append(f"{LABELS[key]} would change nothing here: no value is bigger than one lever makes it alone")
+		self.note.setText("\n".join(parts))
 		keep = self.sel
 		self.levers.blockSignals(True)
 		self.levers.setSortingEnabled(False)

@@ -292,11 +292,19 @@ class Session:
 		cut = {}
 		if scope == "active":
 			cut = MX.caps(self.levers, tab, doses, LV.unit_vectors, lambda lever: LV.effective_gain(lever, self.use_gen()))
-		press = {}
+		press, clamp = {}, {}
 		if scope == "active":
 			g = lambda lever: LV.effective_gain(lever, self.use_gen())
+			touched = sum({l: int(np.asarray(v).size) for t in ids if doses.get(t) for l, v in tab[t].items()}.values())
+			for key, base in (("sum_clamped", MX.table(self.levers, ids, LV.unit_vectors, "sum")), ("dec_clamped", tab)):
+				fac = MX.clamps(self.levers, base, doses, LV.unit_vectors, g)
+				hit = sum(int((f < 0.999999).sum()) for f in fac.values())
+				kept = MX.clamp_kept(self.levers, base, doses, LV.unit_vectors, g, fac)
+				if hit and kept:
+					worst = min(kept, key=kept.get)
+					clamp[key] = {"values": hit, "share": hit / max(1, touched), "kept": kept[worst], "layer": int(worst)}
 			press = {m: MX.pressure(self.levers, doses, LV.unit_vectors, g, m) for m in ("sum", "decoupled")}
-		return _jsonable({"scope": scope, "mode": ms["mode"], "ids": ids, "rows": rows, "before": before, "after": after, "cap": {int(l): float(v) for l, v in cut.items()}, "pressure": press})
+		return _jsonable({"scope": scope, "mode": ms["mode"], "ids": ids, "rows": rows, "before": before, "after": after, "cap": {int(l): float(v) for l, v in cut.items()}, "clamp": clamp, "pressure": press})
 
 	def index_lenses(self, online=True, refresh=False):
 		return build_index(online=online, refresh=refresh, extra=self.settings.get("extra_lenses") or [], repos=self.settings.get("lens_repos") or None, dirs=self.settings.get("lens_dirs") or [])

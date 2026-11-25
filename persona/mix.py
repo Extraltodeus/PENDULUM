@@ -1,7 +1,8 @@
 import numpy as np
 
-MODES = ("sum", "decoupled", "capped")
-DUAL = ("decoupled", "capped")
+MODES = ("sum", "decoupled", "capped", "sum_clamped", "dec_clamped")
+DUAL = ("decoupled", "capped", "dec_clamped")
+CLAMPED = ("sum_clamped", "dec_clamped")
 RIDGE = 0.1
 CFG = {"mode": "sum", "mult": {}, "within": None, "doses": None}
 
@@ -77,9 +78,51 @@ def caps(levers, tab, doses, unit_vectors, gain):
 	return out
 
 
+def clamps(levers, tab, doses, unit_vectors, gain):
+	total, top = {}, {}
+	for tid, s in doses.items():
+		lever = levers.get(tid)
+		if not lever or not s or tid not in tab:
+			continue
+		g = gain(lever) * s * CFG["mult"].get(tid, 1.0)
+		for l, v in unit_vectors(lever).items():
+			if l not in tab[tid]:
+				continue
+			total[l] = total[l] + g * tab[tid][l] if l in total else g * tab[tid][l]
+			own = np.abs(g * np.asarray(v, dtype=np.float64))
+			top[l] = np.maximum(top[l], own) if l in top else own
+	out = {}
+	for l, v in total.items():
+		a = np.abs(v)
+		over = a > top[l] + 1e-12
+		if over.any():
+			out[l] = np.where(over, top[l] / np.maximum(a, 1e-12), 1.0)
+	return out
+
+
+def clamp_kept(levers, tab, doses, unit_vectors, gain, fac):
+	total = {}
+	for tid, s in doses.items():
+		lever = levers.get(tid)
+		if not lever or not s or tid not in tab:
+			continue
+		g = gain(lever) * s * CFG["mult"].get(tid, 1.0)
+		for l, v in tab[tid].items():
+			total[l] = total[l] + g * v if l in total else g * v
+	return {l: float(np.linalg.norm(total[l] * f)) / max(float(np.linalg.norm(total[l])), 1e-12) for l, f in fac.items() if l in total}
+
+
+def cuts(levers, tab, doses, unit_vectors, gain):
+	if CFG["mode"] == "capped":
+		return caps(levers, tab, doses, unit_vectors, gain)
+	if CFG["mode"] in CLAMPED:
+		return clamps(levers, tab, doses, unit_vectors, gain)
+	return {}
+
+
 def separate(levers, strengths, unit_vectors, gain, scale=1.0):
 	tab = table(levers, group(levers, strengths), unit_vectors)
-	cut = caps(levers, tab, CFG["doses"] or strengths, unit_vectors, gain) if CFG["mode"] == "capped" else {}
+	cut = cuts(levers, tab, CFG["doses"] or strengths, unit_vectors, gain)
 	out = {}
 	for tid, s in strengths.items():
 		lever = levers.get(tid)
@@ -103,8 +146,21 @@ def combine(levers, strengths, unit_vectors, gain, scale=1.0):
 
 def share(levers, strengths, unit_vectors, gain):
 	tab = table(levers, group(levers, strengths), unit_vectors)
-	cut = caps(levers, tab, CFG["doses"] or strengths, unit_vectors, gain) if CFG["mode"] == "capped" else {}
-	return min(cut.values()) if cut else 1.0
+	doses = CFG["doses"] or strengths
+	cut = cuts(levers, tab, doses, unit_vectors, gain)
+	if not cut:
+		return 1.0
+	if CFG["mode"] == "capped":
+		return min(cut.values())
+	total = {}
+	for tid, s in doses.items():
+		lever = levers.get(tid)
+		if not lever or not s or tid not in tab:
+			continue
+		g = gain(lever) * s * CFG["mult"].get(tid, 1.0)
+		for l, v in tab[tid].items():
+			total[l] = total[l] + g * v if l in total else g * v
+	return min(float(np.linalg.norm(total[l] * f)) / max(float(np.linalg.norm(total[l])), 1e-12) for l, f in cut.items() if l in total)
 
 
 def gram(levers, ids, unit_vectors, mode="sum"):

@@ -1717,7 +1717,7 @@ class MainWindow(Frameless, QMainWindow):
 			a = menu.addAction(label)
 			a.setCheckable(True)
 			a.setChecked(key == want)
-			a.setToolTip(tip + "\na lever alone is the same in the three modes")
+			a.setToolTip(tip + "\na lever alone is the same in every mode")
 			a.triggered.connect(lambda _c=False, k=key: self.set_mix(k))
 		menu.addSeparator()
 		a = menu.addAction("WHAT THE LEVERS SHARE…")
@@ -1770,7 +1770,7 @@ class MainWindow(Frameless, QMainWindow):
 		mult = mult_summary(config.load_settings().get("lever_mult"))
 		mix = (self.snap.get("guard") or {}).get("mix") or {}
 		share = float(mix.get("share") or 1.0)
-		text = (f"{n_active} steering" if n_active else "drag to steer") + (f" · capped ×{share:.2f}" if n_active > 1 and mix.get("mode") == "capped" and share < 0.995 else "") + (f" · {mult}" if mult else "")
+		text = (f"{n_active} steering" if n_active else "drag to steer") + (f" · {MIX_LABELS.get(mix.get('mode'), '').lower()} ×{share:.2f}" if n_active > 1 and mix.get("mode") in ("capped", "sum_clamped", "dec_clamped") and share < 0.995 else "") + (f" · {mult}" if mult else "")
 		self.levers_panel.set_info(text, theme.WARN if mult else (theme.ACCENT if n_active else theme.MUTED))
 
 	def add_lens_folder(self, d):

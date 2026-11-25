@@ -51,7 +51,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `traits.json`, `traits.py` | Default and custom traits, per-model lexicons, `TraitScorer` |
 | `profile.py` | Prompt battery, written or read profile, `summarize()` |
 | `levers.py` | Persona direction extraction, calibration, guards (uniform / individual / quick / read) |
-| `mix.py` | How several levers add up: SUM, DECOUPLED (dual directions) or CAPPED (decoupled + per-layer cap), type multipliers, overlap and before/after matrix |
+| `mix.py` | How several levers add up: SUM, DECOUPLED (dual directions), CAPPED (decoupled + per-layer cap), SUM · CLAMPED / DEC · CLAMPED (per-value cap, `clamps`), multipliers, overlap, before/after matrix, each lever's part of the push (`pressure`) |
 | `coherence.py` | `Coherence` (test generations, surprise, read drop) and `Judge` (second model) |
 | `target.py` | TARGET mode solver (doses from target values) |
 | `goals.py` | Identity goals: questions, checks, dose search by reading |
