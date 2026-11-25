@@ -91,7 +91,7 @@ class MixDialog(EvaDialog):
 		theme.tag_font(self.pairs_title, 8, True)
 		col.addWidget(self.pairs_title)
 		self.pairs = Tree(["WITH", "OVERLAP", "AFTER", "PUSH", "WHAT IT MEANS"])
-		self.pairs.setToolTip("OVERLAP: cosine of the two directions (+1 = the same, −1 = opposite, 0 = unrelated)\nAFTER: what is left of it once DECOUPLED is on\nPUSH: how hard the pair pushes with DECOUPLED compared with SUM, at the current doses (above ×1 = harder)")
+		self.pairs.setToolTip("OVERLAP: cosine of the two directions (+1 = the same, −1 = opposite, 0 = unrelated)\nAFTER: what is left of it once DECOUPLED is on\nPUSH: how hard the pair pushes with DECOUPLED compared with SUM, at the current doses (above ×1 = harder)\n  an estimate for the two levers alone with equal gains: the real mix decouples all the levers together, with their own gains")
 		col.addWidget(self.pairs, 1)
 		right.addWidget(box)
 		wbox = QWidget()
