@@ -292,7 +292,11 @@ class Session:
 		cut = {}
 		if scope == "active":
 			cut = MX.caps(self.levers, tab, doses, LV.unit_vectors, lambda lever: LV.effective_gain(lever, self.use_gen()))
-		return _jsonable({"scope": scope, "mode": ms["mode"], "ids": ids, "rows": rows, "before": before, "after": after, "cap": {int(l): float(v) for l, v in cut.items()}})
+		press = {}
+		if scope == "active":
+			g = lambda lever: LV.effective_gain(lever, self.use_gen())
+			press = {m: MX.pressure(self.levers, doses, LV.unit_vectors, g, m) for m in ("sum", "decoupled")}
+		return _jsonable({"scope": scope, "mode": ms["mode"], "ids": ids, "rows": rows, "before": before, "after": after, "cap": {int(l): float(v) for l, v in cut.items()}, "pressure": press})
 
 	def index_lenses(self, online=True, refresh=False):
 		return build_index(online=online, refresh=refresh, extra=self.settings.get("extra_lenses") or [], repos=self.settings.get("lens_repos") or None, dirs=self.settings.get("lens_dirs") or [])

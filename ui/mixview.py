@@ -77,7 +77,7 @@ class MixDialog(EvaDialog):
 		lay.addWidget(self.head)
 		split = QSplitter(Qt.Orientation.Horizontal)
 		split.setChildrenCollapsible(False)
-		self.levers = Tree(["LEVER", "OWN", "DOSE"])
+		self.levers = Tree(["LEVER", "OWN", "DOSE", "SUM", "DEC", "DEC ×"])
 		self.levers.currentItemChanged.connect(lambda cur, _old: self.pick(cur.data(0, Qt.ItemDataRole.UserRole + 1) if cur is not None else None))
 		split.addWidget(self.levers)
 		right = QSplitter(Qt.Orientation.Vertical)
@@ -108,9 +108,9 @@ class MixDialog(EvaDialog):
 		split.addWidget(right)
 		split.setStretchFactor(0, 2)
 		split.setStretchFactor(1, 7)
-		split.setSizes([260, 900])
+		split.setSizes([400, 760])
 		lay.addWidget(split, 1)
-		self.legend = QLabel("OWN: what is left of a lever once what it shares is removed (100% = it shares nothing) · DOSE: its slider now · OVERLAP: cosine of the two directions (+1 the same, −1 opposite, 0 unrelated) · AFTER: what is left of it with DECOUPLED · PUSH: how hard the pair pushes with DECOUPLED compared with SUM at the current doses, above ×1 = harder (an estimate for the two levers alone with equal gains)")
+		self.legend = QLabel("OWN: what is left of a lever once what it shares is removed (100% = it shares nothing) · DOSE: its slider now · SUM / DEC: its part of the whole push with SUM / DECOUPLED (the parts add up to 100%; orange = far above an even share) · DEC ×: how much DECOUPLED inflates it compared with its own push alone · OVERLAP: cosine of the two directions (+1 the same, −1 opposite, 0 unrelated) · AFTER: what is left of it with DECOUPLED · PUSH: how hard the pair pushes with DECOUPLED compared with SUM at the current doses, above ×1 = harder (an estimate for the two levers alone with equal gains)")
 		self.legend.setWordWrap(True)
 		theme.tag_font(self.legend, 7.5)
 		lay.addWidget(self.legend)
@@ -154,7 +154,9 @@ class MixDialog(EvaDialog):
 		rows = rep.get("rows") or []
 		n = len(rows)
 		scope = f"the {n} levers at work" if rep.get("scope") == "active" else f"the {n} levers built on this model (fewer than two are at work, so all of them are compared)"
-		self.head.setText(f"{scope} · mixing now: {LABELS.get(rep.get('mode'), '?')} · pick a lever on the left")
+		press = rep.get("pressure") or {}
+		pile = " · ".join(f"{LABELS[m]} piles up ×{press[m]['pile']:.2f} the strongest lever alone (at L{press[m]['layer']})" for m in ("sum", "decoupled") if m in press and press[m].get("layer") is not None)
+		self.head.setText(f"{scope} · mixing now: {LABELS.get(rep.get('mode'), '?')} · pick a lever on the left" + (f"\n{pile}" if pile else ""))
 		cap = rep.get("cap") or {}
 		if cap:
 			self.note.setText(f"CAPPED would scale this mix down to ×{min(cap.values()):.2f} at its most crowded layer ({len(cap)} layers touched)")
@@ -168,7 +170,16 @@ class MixDialog(EvaDialog):
 		self.levers.clear()
 		pick = None
 		for i, r in enumerate(rows):
-			it = Num([r["name"], f"{r['kept']:.0%}", f"{r['dose']:+.2f}" if r.get("dose") else "·"])
+			ps, pd = ((press.get(m) or {}).get("levers", {}).get(r.get("id")) for m in ("sum", "decoupled"))
+			it = Num([r["name"], f"{r['kept']:.0%}", f"{r['dose']:+.2f}" if r.get("dose") else "·", f"{ps['share']:.0%}" if ps else "·", f"{pd['share']:.0%}" if pd else "·", f"×{pd['inflate']:.2f}" if pd else "·"])
+			for c, v in ((3, ps and ps["share"]), (4, pd and pd["share"]), (5, pd and pd["inflate"])):
+				it.setData(c, Qt.ItemDataRole.UserRole, float(v or 0.0))
+			fair = 1.0 / max(1, sum(1 for x in rows if x.get("dose")))
+			for c, v in ((3, ps and ps["share"]), (4, pd and pd["share"])):
+				if v is not None and v > 1.6 * fair:
+					it.setForeground(c, QBrush(theme.qc(theme.WARN)))
+			if pd and pd["inflate"] > 1.25:
+				it.setForeground(5, QBrush(theme.qc(theme.WARN)))
 			it.setData(0, Qt.ItemDataRole.UserRole + 1, i)
 			it.setData(1, Qt.ItemDataRole.UserRole, float(r["kept"]))
 			it.setData(2, Qt.ItemDataRole.UserRole, abs(float(r.get("dose") or 0.0)))
@@ -178,8 +189,11 @@ class MixDialog(EvaDialog):
 			if keep is not None and r.get("id") == keep:
 				pick = it
 		self.levers.setSortingEnabled(True)
-		self.levers.sortItems(1, Qt.SortOrder.AscendingOrder)
-		for c in range(3):
+		if press:
+			self.levers.sortItems(4 if rep.get("mode") != "sum" else 3, Qt.SortOrder.DescendingOrder)
+		else:
+			self.levers.sortItems(1, Qt.SortOrder.AscendingOrder)
+		for c in range(6):
 			self.levers.resizeColumnToContents(c)
 		self.levers.blockSignals(False)
 		item = pick or self.levers.topLevelItem(0)

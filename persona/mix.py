@@ -148,3 +148,27 @@ def overlap(levers, ids, unit_vectors):
 				if abs(G[i, j]) > abs(best.get(k, 0.0)):
 					best[k] = float(G[i, j])
 	return {"overcount": worst, "pairs": sorted(((a, b, c) for (a, b), c in best.items()), key=lambda p: -abs(p[2]))}
+
+def pressure(levers, doses, unit_vectors, gain, mode):
+	ids = [t for t, s in doses.items() if s and levers.get(t) and not fixed(levers[t])]
+	tab = table(levers, ids, unit_vectors, mode)
+	pieces, alone, total, top = {}, {}, {}, {}
+	for t in ids:
+		g = gain(levers[t]) * doses[t] * CFG["mult"].get(t, 1.0)
+		own = unit_vectors(levers[t])
+		pieces[t], alone[t] = {}, {}
+		for l, v in tab[t].items():
+			pieces[t][l] = g * np.asarray(v, dtype=np.float64)
+			alone[t][l] = g * np.asarray(own[l], dtype=np.float64)
+			total[l] = total[l] + pieces[t][l] if l in total else pieces[t][l].copy()
+			top[l] = max(top.get(l, 0.0), float(np.linalg.norm(alone[t][l])))
+	energy = sum(float(v @ v) for v in total.values()) or 1e-12
+	pile = {l: float(np.linalg.norm(v)) / top[l] for l, v in total.items() if top.get(l, 0.0) > 1e-12}
+	worst = max(pile, key=pile.get) if pile else None
+	out = {}
+	for t in ids:
+		share = sum(float(pieces[t][l] @ total[l]) for l in pieces[t]) / energy
+		size = np.sqrt(sum(float(v @ v) for v in pieces[t].values()))
+		base = np.sqrt(sum(float(v @ v) for v in alone[t].values()))
+		out[t] = {"share": share, "inflate": size / base if base > 1e-12 else 1.0}
+	return {"pile": pile.get(worst, 1.0) if worst is not None else 1.0, "layer": worst, "levers": out}
