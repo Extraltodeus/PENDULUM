@@ -831,6 +831,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.worker.shutdown()
 		SFX.close()
 		super().closeEvent(e)
+		QApplication.exit(0)
 
 	def apply_sound(self):
 		SFX.configure(self.prefs)
