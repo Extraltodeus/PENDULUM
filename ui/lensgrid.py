@@ -52,6 +52,8 @@ class LensCard(QWidget):
 		self.frozen = on
 		self.over = -1
 		self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not on)
+		if self.windowHandle() is not None:
+			self.windowHandle().setFlag(Qt.WindowType.WindowTransparentForInput, not on)
 		self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
 		self.update()
 
@@ -178,6 +180,7 @@ class LensGrid(QAbstractScrollArea):
 		self.fits = {}
 		self.only_band = False
 		self.pin = None
+		self.counted = None
 		self.card = LensCard()
 		self.card.picked.connect(self.pin_token)
 		self.poll = QTimer(self)
@@ -314,6 +317,16 @@ class LensGrid(QAbstractScrollArea):
 		self.viewport().update()
 		self.changed.emit()
 
+	def pin_count(self):
+		rows, tid = self.shown_rows(), self.pin["tid"]
+		key = (tid, tuple(rows), id(self.frames[0]) if self.frames else None)
+		_k, seen, n = self.counted if self.counted is not None and self.counted[0] == key else (None, 0, 0)
+		if seen > len(self.frames):
+			seen, n = 0, 0
+		n += sum(1 for fr in self.frames[seen:] for li in rows if tid in fr["ids"][li])
+		self.counted = (key, len(self.frames), n)
+		return n
+
 	def pin_hits(self, fr, li):
 		ids = fr["ids"][li]
 		tid = self.pin["tid"]
@@ -396,7 +409,7 @@ class LensGrid(QAbstractScrollArea):
 		if not self.frames:
 			return ""
 		if self.pin is not None:
-			n = sum(1 for fr in self.frames for li in self.shown_rows() if self.pin["tid"] in fr["ids"][li])
+			n = self.pin_count()
 			return f"pinned {shown(self.pin['s'])!r}: in the top 10 of {n} cells · click it again or Esc to unpin"
 		if self.lever is not None:
 			name = (self.names.get(self.lever) or {}).get("name", self.lever)

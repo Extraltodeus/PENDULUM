@@ -31,10 +31,10 @@ def mark_icon(state):
 	pm.fill(Qt.GlobalColor.transparent)
 	p = QPainter(pm)
 	p.setRenderHint(QPainter.RenderHint.Antialiasing)
-	p.setPen(QPen(theme.qc(theme.LINE2 if state == "off" else (theme.ACCENT if state == "here" else theme.DIM)), 1))
+	p.setPen(QPen(theme.qc(theme.DIM if state == "off" else (theme.ACCENT if state == "here" else theme.MUTED)), 1))
 	p.drawRect(1, 1, 11, 11)
 	if state != "off":
-		p.setPen(QPen(theme.qc(theme.ACCENT if state == "here" else theme.DIM), 2))
+		p.setPen(QPen(theme.qc(theme.ACCENT if state == "here" else theme.MUTED), 2))
 		p.drawPolyline([QPoint(3, 7), QPoint(6, 10), QPoint(11, 3)])
 	p.end()
 	return QIcon(pm)
