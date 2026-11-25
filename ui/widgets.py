@@ -250,6 +250,41 @@ class StepSlider(QSlider):
 			self.setValue(self.value() + n * self.wheel_step)
 
 
+def swatches(p, name, left, cy):
+	a = theme.ACCENTS.get(name)
+	if not a:
+		return
+	colors = [a[0], a[1], theme.COOLS.get(name, theme.COOL_DEFAULT)[0]]
+	x = left
+	for c in colors:
+		p.fillRect(QRectF(x, cy - 5, 11, 10), QColor(c))
+		x += 13
+
+
+class AccentDelegate(QStyledItemDelegate):
+	def paint(self, p, opt, index):
+		super().paint(p, opt, index)
+		p.save()
+		swatches(p, index.data(), opt.rect.left() + opt.fontMetrics.horizontalAdvance(index.data() or "") + 18, opt.rect.center().y())
+		p.restore()
+
+	def sizeHint(self, opt, index):
+		s = super().sizeHint(opt, index)
+		return QSize(s.width() + 50, max(s.height(), 18))
+
+
+class AccentCombo(QComboBox):
+	def __init__(self, parent=None):
+		super().__init__(parent)
+		self.setItemDelegate(AccentDelegate(self))
+
+	def paintEvent(self, e):
+		super().paintEvent(e)
+		p = QPainter(self)
+		swatches(p, self.currentText(), self.fontMetrics().horizontalAdvance(self.currentText()) + 18, self.height() / 2)
+		p.end()
+
+
 class TipStyle(QProxyStyle):
 	def __init__(self, key):
 		super().__init__(key)
@@ -4065,8 +4100,9 @@ class SettingsDialog(EvaDialog):
 			look.addItem(label, key)
 		look.setCurrentIndex(max(0, look.findData(self.prefs["style"])))
 		row("style", "visual style", look, "NERV: neon military-terminal look (condensed captions, neon frames, MAGI-style panels)\nplain: the sober look\npreviewed as you pick it · CANCEL restores the previous one")
-		accent = QComboBox()
+		accent = AccentCombo()
 		accent.addItems(list(theme.ACCENTS))
+		accent.setMinimumWidth(accent.sizeHint().width() + 50)
 		accent.setCurrentText(self.prefs["accent"])
 		row("accent", "accent color", guard_wheel(accent), "previewed as you pick it · CANCEL restores the previous one")
 		reset = button("RESET THE LAYOUT")
