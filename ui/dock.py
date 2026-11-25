@@ -976,7 +976,7 @@ class Dock(QObject):
 		m.setFont(theme.ui(8))
 		menu_title(m, f"PANELS · WINDOW {self.windows[host].number}" if host in self.windows else "PANELS")
 		items = []
-		for k, label in self.labels.items():
+		for k, label in sorted(self.labels.items(), key=lambda kv: kv[1].lower()):
 			a = m.addAction(label)
 			a.setProperty("stay", True)
 			a.triggered.connect(lambda _c=False, k=k: (self.flip(k, host), self.mark_items(items, host)))
