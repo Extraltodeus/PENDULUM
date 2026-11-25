@@ -721,7 +721,11 @@ class MainWindow(Frameless, QMainWindow):
 		tmp = UI_PATH + ".tmp"
 		with open(tmp, "w", encoding="utf-8") as f:
 			json.dump(self.ui, f)
-		os.replace(tmp, UI_PATH)
+		try:
+			config.swap(tmp, UI_PATH)
+		except OSError as err:
+			if hasattr(self, "log"):
+				self.log.add(f"layout not saved: {err}", "warn")
 
 	def saved_rows(self):
 		self.keep_rows()

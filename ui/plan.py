@@ -2,6 +2,8 @@ import json
 import os
 import time
 
+import config
+
 SETTINGS = {"levers", "align", "system", "active", "load", "unload", "exempt", "apply_settings", "judge", "mix"}
 INFO = {"measure", "read_scale"}
 CHAT = {"chat"}
@@ -49,7 +51,7 @@ class Eta:
 			tmp = self.path + ".tmp"
 			with open(tmp, "w", encoding="utf-8") as f:
 				json.dump(self.data, f, indent=1, sort_keys=True)
-			os.replace(tmp, self.path)
+			config.swap(tmp, self.path)
 			self.dirty = False
 		except OSError:
 			pass

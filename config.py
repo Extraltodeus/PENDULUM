@@ -1,12 +1,15 @@
 import json
 import os
 import shutil
+import threading
+import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATA_DIR = os.path.join(ROOT, "data")
 WORKDIR_PATH = os.path.join(ROOT, "workdir.json")
 DATA_ENV = os.environ.get("PENDULUM_DATA_DIR") or ""
 CARRY_FILES = ("settings.json", "ui.json", "goals.json", "custom_traits.json", "trait_overrides.json")
+WRITE_LOCK = threading.RLock()
 
 
 def norm_dir(path):
@@ -136,24 +139,37 @@ DEFAULTS = {
 
 def load_settings():
 	data = {}
-	if os.path.exists(SETTINGS_PATH):
-		try:
-			with open(SETTINGS_PATH, encoding="utf-8") as f:
-				data = json.load(f)
-		except Exception:
-			data = {}
+	with WRITE_LOCK:
+		if os.path.exists(SETTINGS_PATH):
+			try:
+				with open(SETTINGS_PATH, encoding="utf-8") as f:
+					data = json.load(f)
+			except Exception:
+				data = {}
 	merged = {**DEFAULTS, **data}
 	merged["sampling"] = {**DEFAULTS["sampling"], **(data.get("sampling") or {})}
 	merged["coherence"] = {**DEFAULTS["coherence"], **(data.get("coherence") or {})}
 	return merged
 
 
+def swap(tmp, path, tries=40):
+	for n in range(tries):
+		try:
+			os.replace(tmp, path)
+			return
+		except PermissionError:
+			if n == tries - 1:
+				raise
+			time.sleep(0.025 * (1 + n // 8))
+
+
 def save_settings(settings):
 	os.makedirs(DATA_DIR, exist_ok=True)
-	tmp = SETTINGS_PATH + ".tmp"
-	with open(tmp, "w", encoding="utf-8") as f:
-		json.dump(settings, f, ensure_ascii=False, indent=1)
-	os.replace(tmp, SETTINGS_PATH)
+	with WRITE_LOCK:
+		tmp = f"{SETTINGS_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
+		with open(tmp, "w", encoding="utf-8") as f:
+			json.dump(settings, f, ensure_ascii=False, indent=1)
+		swap(tmp, SETTINGS_PATH)
 
 
 def setup_env():
