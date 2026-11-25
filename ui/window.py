@@ -545,7 +545,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
-		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset, cols=[(name, self.col_splits[name], self.col_boxes[name]) for name in ("left", "right")], col_area=self.csplit, blank=self.centralWidget())
+		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, more=self.layout_menu, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset, cols=[(name, self.col_splits[name], self.col_boxes[name]) for name in ("left", "right")], col_area=self.csplit, blank=self.centralWidget())
 		self.dock.add_grip(self.iris, "iris", self.iris_grip)
 		saved = self.legacy_dock()
 		self.dock.load(saved)
@@ -657,8 +657,73 @@ class MainWindow(Frameless, QMainWindow):
 		QTimer.singleShot(0, self.settle_layout)
 
 	def reset_layout(self):
+		if not self.dock.ask_reset():
+			return
 		self.dock.reset()
 		self.log.add("layout reset: every panel is back at its place, shown, with its original size")
+
+	def layouts(self):
+		d = self.ui.get("layouts")
+		return d if isinstance(d, dict) else {}
+
+	def layout_menu(self, m):
+		sub = m.addMenu("LAYOUTS")
+		sub.setFont(theme.ui(8))
+		sub.setToolTipsVisible(True)
+		a = sub.addAction("SAVE THIS LAYOUT…")
+		a.setToolTip("keep the current arrangement under a name: panels, rows, columns, extra windows, sizes\nloading it later puts everything back like this")
+		a.triggered.connect(lambda _c=False: (m.close(), QTimer.singleShot(0, self.save_layout)))
+		saved = self.layouts()
+		if not saved:
+			return
+		sub.addSeparator()
+		for name in sorted(saved, key=str.lower):
+			a = sub.addAction(name)
+			a.setToolTip(f"put the panels back as they were saved under '{name}'")
+			a.triggered.connect(lambda _c=False, n=name: (m.close(), self.load_layout(n)))
+		drop = sub.addMenu("DELETE")
+		drop.setFont(theme.ui(8))
+		for name in sorted(saved, key=str.lower):
+			a = drop.addAction(name)
+			a.triggered.connect(lambda _c=False, n=name: (m.close(), QTimer.singleShot(0, lambda: self.delete_layout(n))))
+
+	def save_layout(self):
+		saved = self.layouts()
+		name, ok = QInputDialog.getText(self, "Save this layout", "name:", text=f"layout {len(saved) + 1}")
+		name = (name or "").strip()
+		if not ok or not name:
+			return
+		if name in saved and QMessageBox.question(self, "Save this layout", f"Replace the layout '{name}'?") != QMessageBox.StandardButton.Yes:
+			return
+		saved[name] = copy.deepcopy({"dock": self.dock.dump(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols()})
+		self.ui["layouts"] = saved
+		self.save_ui()
+		self.log.add(f"layout saved: {name} (PANELS → LAYOUTS loads it)")
+
+	def load_layout(self, name):
+		d = self.layouts().get(name)
+		if not isinstance(d, dict) or not isinstance(d.get("dock"), dict):
+			return
+		self.dock.load(copy.deepcopy(d["dock"]))
+		rh = d.get("rows_h") if isinstance(d.get("rows_h"), dict) else {}
+		self.row_h = {k: max(60, int(rh.get(k) or v)) for k, v in ROW_H.items()}
+		self.rows_seen = None
+		self.apply_rows()
+		cw = d.get("cols_w")
+		if isinstance(cw, list) and len(cw) == 3 and sum(cw) > 0:
+			self.csplit.setSizes([int(v) for v in cw])
+		QTimer.singleShot(0, self.settle_layout)
+		self.save_ui()
+		self.log.add(f"layout loaded: {name}")
+
+	def delete_layout(self, name):
+		saved = self.layouts()
+		if name not in saved or QMessageBox.question(self, "Delete a layout", f"Delete the saved layout '{name}'?") != QMessageBox.StandardButton.Yes:
+			return
+		saved.pop(name)
+		self.ui["layouts"] = saved
+		self.save_ui()
+		self.log.add(f"layout deleted: {name}")
 
 	def iris_grip(self, pos):
 		r = evahud.plate_rect(self.iris)

@@ -1,6 +1,6 @@
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtGui import QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QMessageBox, QSplitter, QVBoxLayout, QWidget
 
 from ui import theme
 from ui.frame import EDGE, EdgeFilter, Frameless
@@ -20,10 +20,24 @@ COL_SHARE = 0.45
 class StayMenu(QMenu):
 	def mouseReleaseEvent(self, e):
 		a = self.actionAt(e.position().toPoint())
-		if a is not None and a.isCheckable() and a.isEnabled():
+		if a is not None and a.isEnabled() and (a.isCheckable() or a.property("stay")):
 			a.trigger()
 			return
 		super().mouseReleaseEvent(e)
+
+
+def mark_icon(state):
+	pm = QPixmap(14, 14)
+	pm.fill(Qt.GlobalColor.transparent)
+	p = QPainter(pm)
+	p.setRenderHint(QPainter.RenderHint.Antialiasing)
+	p.setPen(QPen(theme.qc(theme.LINE2 if state == "off" else (theme.ACCENT if state == "here" else theme.DIM)), 1))
+	p.drawRect(1, 1, 11, 11)
+	if state != "off":
+		p.setPen(QPen(theme.qc(theme.ACCENT if state == "here" else theme.DIM), 2))
+		p.drawPolyline([QPoint(3, 7), QPoint(6, 10), QPoint(11, 3)])
+	p.end()
+	return QIcon(pm)
 
 
 class Marker(QWidget):
@@ -149,7 +163,7 @@ class WindowBar(QWidget):
 		theme.tag_font(self.name, 8, True)
 		self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 		row.addWidget(self.name, 1)
-		for kind, fn, hint in (("max", win.toggle_max, "full screen or back (double-click the bar does the same)"), ("close", win.close, "close this window: its panels go back to the main window")):
+		for kind, fn, hint in (("max", win.toggle_max, "full screen or back (double-click the bar does the same)"), ("close", win.close, "close this window: its panels are hidden (PANELS shows them again, here or elsewhere)")):
 			b = WindowButton(kind)
 			b.setFixedSize(26, 20)
 			b.setToolTip(hint)
@@ -192,7 +206,7 @@ class PanelWindow(Frameless, QWidget):
 		inner = QVBoxLayout(self.body)
 		inner.setContentsMargins(0, 0, 0, 0)
 		inner.setSpacing(0)
-		self.empty = QLabel("drag panel titles here\n\nor right-click: BRING INTO THIS WINDOW")
+		self.empty = QLabel("drag panel titles here\n\nor right-click: tick the panels to show in this window")
 		self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
 		theme.tag_font(self.empty, 8.5)
 		inner.addWidget(self.empty, 1)
@@ -355,6 +369,7 @@ class Dock(QObject):
 		for name, _sp, _box in w.rows:
 			for slot in self.slots[name]:
 				for k in slot:
+					self.panels[k].hide()
 					self.slots[self.defs[k]["row"]].append([k])
 			self.slots[name] = []
 		self.layout_all(before)
@@ -923,11 +938,33 @@ class Dock(QObject):
 		self.move_to(key, row)
 		self.set_shown(key, True)
 
-	def show_from(self, key, on, host):
-		if on and not self.is_shown(key) and key not in self.floats and self.lives_in(key) != host:
+	def state_in(self, key, host):
+		if not self.is_shown(key):
+			return "off"
+		return "here" if key not in self.floats and self.lives_in(key) == host else "away"
+
+	def flip(self, key, host):
+		state = self.state_in(key, host)
+		if state == "here":
+			self.set_shown(key, False)
+		elif key not in self.floats and self.lives_in(key) == host:
+			self.set_shown(key, True)
+		else:
 			self.bring(key, host)
-			return
-		self.set_shown(key, on)
+
+	def mark_items(self, items, host):
+		here = "this window" if host in self.windows else "the main window"
+		for a, k in items:
+			state = self.state_in(k, host)
+			where = "its own window" if k in self.floats else self.host_label(self.lives_in(k)).lower()
+			a.setIcon(mark_icon(state))
+			a.setToolTip({"here": f"shown in {here}: click hides it", "away": f"shown in {where}: click brings it into {here}", "off": f"hidden: click shows it in {here}"}[state])
+
+	def ask_reset(self, parent=None):
+		box = QMessageBox(QMessageBox.Icon.Question, "Reset the layout", "Put every panel back at its original place, shown, with its original size?\n\nExtra windows are closed and the current arrangement is lost (LAYOUTS → SAVE THIS LAYOUT keeps it).", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, parent or QApplication.activeWindow() or self.win)
+		box.setStyleSheet(theme.STYLE)
+		box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+		return box.exec() == QMessageBox.StandardButton.Yes
 
 	def over_panel(self, gpos, host):
 		return any(k not in self.floats and p.isVisible() and self.lives_in(k) == host and p.rect().contains(p.mapFromGlobal(gpos)) for k, p in self.panels.items())
@@ -935,30 +972,16 @@ class Dock(QObject):
 	def menu(self, gpos, key=None, host=None):
 		if host is None:
 			host = (self.lives_in(key) if key is not None else self.host_at(gpos)) or "main"
-		here = "THIS WINDOW" if host in self.windows else "THE MAIN WINDOW"
 		m = StayMenu(self.host_win(host))
 		m.setFont(theme.ui(8))
 		menu_title(m, f"PANELS · WINDOW {self.windows[host].number}" if host in self.windows else "PANELS")
-		away = []
+		items = []
 		for k, label in self.labels.items():
-			at = self.lives_in(k)
-			far = k in self.floats or at != host
-			if far:
-				away.append(k)
-			where = "ITS OWN WINDOW" if k in self.floats else self.host_label(at)
-			a = m.addAction(label + (f" · IN {where}" if far else ""))
-			a.setCheckable(True)
-			a.setChecked(self.is_shown(k))
-			a.setToolTip("shown or hidden" + ("" if not far else (f"\nit is shown in {where.lower()}: BRING INTO {here} below moves it here" if self.is_shown(k) else ("\nit lives in its own window" if k in self.floats else f"\nhidden for now: ticking it shows it here, in {here.lower()}"))))
-			a.toggled.connect(lambda on, k=k: self.show_from(k, on, host))
-		if away:
-			sub = m.addMenu(f"BRING INTO {here}")
-			sub.setFont(theme.ui(8))
-			sub.setToolTipsVisible(True)
-			for k in away:
-				a = sub.addAction(self.labels[k])
-				a.setToolTip("move it here and show it" + ("" if host in self.windows else " (in the row it has by default)"))
-				a.triggered.connect(lambda _c=False, k=k: (m.close(), self.bring(k, host)))
+			a = m.addAction(label)
+			a.setProperty("stay", True)
+			a.triggered.connect(lambda _c=False, k=k: (self.flip(k, host), self.mark_items(items, host)))
+			items.append((a, k))
+		self.mark_items(items, host)
 		if self.more is not None:
 			m.addSeparator()
 			self.more(m)
@@ -1004,15 +1027,15 @@ class Dock(QObject):
 				u.triggered.connect(lambda _c=False, k=key: (m.close(), self.unstack(k)))
 		m.addSeparator()
 		n = m.addAction("NEW WINDOW")
-		n.setToolTip("an empty extra window with its own rows, to lay panels out on another screen: drag their titles into it, or right-click in it\nclosing it sends its panels back to the main window")
+		n.setToolTip("an empty extra window with its own rows, to lay panels out on another screen: drag their titles into it, or right-click in it\nclosing it hides its panels")
 		n.triggered.connect(lambda _c=False: (m.close(), self.add_window()))
 		if host in self.windows:
 			c = m.addAction(f"CLOSE WINDOW {self.windows[host].number}")
-			c.setToolTip("its panels go back to the main window")
+			c.setToolTip("its panels are hidden: PANELS shows them again")
 			c.triggered.connect(lambda _c=False, h=host: (m.close(), self.close_window(h)))
 		r = m.addAction("RESET THE LAYOUT")
 		r.setToolTip("every panel back to its original place in the main window, shown, with its original size (extra windows are closed)")
-		r.triggered.connect(lambda _c=False: (m.close(), self.reset()))
+		r.triggered.connect(lambda _c=False: (m.close(), self.ask_reset() and self.reset()))
 		m.setToolTipsVisible(True)
 		m.exec(gpos)
 		m.deleteLater()
