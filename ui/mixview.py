@@ -1,10 +1,13 @@
 import html
+import math
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSplitter, QTextBrowser, QToolTip, QVBoxLayout, QWidget
+import numpy as np
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush
+from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QSplitter, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from ui import eva, theme
+from persona.mix import duals
+from ui import theme
 from ui.widgets import EvaDialog, button
 
 MODES = (
@@ -13,116 +16,48 @@ MODES = (
 	("capped", "CAPPED", "decoupled, and at every layer the whole never pushes harder than its strongest lever does alone\nadding levers shares the push instead of piling it up: each one weighs less the more of them push together\n(the sliders then set proportions, the strongest one sets the overall strength)"),
 )
 LABELS = {k: label for k, label, _t in MODES}
-SIDE = 96
-TOP = 86
+ALONE = 0.1
 
 
-class MixMatrix(QWidget):
-	picked = Signal(int)
+def push_ratio(c, a, b):
+	s = math.sqrt(max(0.0, 1.0 - c * c))
+	U = np.array([[1.0, 0.0], [c, s]])
+	D = duals(U)
+	dec = np.linalg.norm(a * D[0] + b * D[1])
+	plain = np.linalg.norm(a * U[0] + b * U[1])
+	return dec / plain if plain > 1e-9 else 1.0
 
-	def __init__(self, parent=None):
+
+def verdict(c, a, b):
+	if abs(c) < ALONE:
+		return "independent: they barely touch", theme.DIM, None
+	if not a or not b:
+		return ("share a direction" if c > 0 else "point opposite ways") + " (one of them is at 0)", theme.MUTED, None
+	if c * a * b > 0:
+		return "push the same way: SUM counts the shared part twice, DECOUPLED once", theme.ACCENT2, push_ratio(c, a, b)
+	return "fight each other: DECOUPLED pushes harder to hold both doses, CAPPED keeps it bounded", theme.WARN, push_ratio(c, a, b)
+
+
+class Tree(QTreeWidget):
+	def __init__(self, heads, parent=None):
 		super().__init__(parent)
-		self.setMouseTracking(True)
-		self.setMinimumSize(260, 240)
-		self.names = []
-		self.before = []
-		self.after = []
-		self.kept = []
-		self.hover = None
+		self.setHeaderLabels(heads)
+		self.setRootIsDecorated(False)
+		self.setUniformRowHeights(True)
+		self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+		self.setFont(theme.mono(8.5))
+		self.setSortingEnabled(True)
+		self.header().setStretchLastSection(True)
+		self.header().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
 
-	def set_data(self, rep):
-		rows = rep.get("rows") or []
-		self.names = [r["name"] for r in rows]
-		self.kept = [r["kept"] for r in rows]
-		self.before = rep.get("before") or []
-		self.after = rep.get("after") or []
-		self.hover = None
-		self.update()
 
-	def cell(self):
-		n = max(1, len(self.names))
-		return max(8.0, min(84.0, (self.width() - SIDE - 4) / n, (self.height() - TOP - 4) / n))
-
-	def at(self, pos):
-		c = self.cell()
-		i, j = int((pos.y() - TOP) // c), int((pos.x() - SIDE) // c)
-		n = len(self.names)
-		return (i, j) if pos.x() >= SIDE and pos.y() >= TOP and 0 <= i < n and 0 <= j < n else None
-
-	def value(self, i, j):
-		if i == j:
-			return self.kept[i]
-		return self.before[i][j] if j > i else self.after[i][j]
-
-	def paintEvent(self, e):
-		p = QPainter(self)
-		p.setRenderHint(QPainter.RenderHint.Antialiasing)
-		n = len(self.names)
-		if not n:
-			p.setFont(theme.mono(8))
-			p.setPen(theme.qc(theme.DIM))
-			p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, "no lever built on this model yet")
-			p.end()
-			return
-		c = self.cell()
-		font = theme.mono(7.5)
-		small = theme.mono(max(5.5, min(7.5, c / 4.2)))
-		p.setFont(font)
-		for i, name in enumerate(self.names):
-			hot = self.hover is not None and i in self.hover
-			p.setPen(theme.qc(theme.TEXT if hot else theme.MUTED))
-			p.drawText(QRectF(0, TOP + i * c, SIDE - 6, c), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, eva.elide(font, name, SIDE - 8))
-			p.save()
-			p.translate(SIDE + i * c + c / 2 + 4, TOP - 5)
-			p.rotate(-55)
-			p.drawText(QRectF(0, -8, TOP * 1.15, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, eva.elide(font, name, TOP * 1.1))
-			p.restore()
-		for i in range(n):
-			for j in range(n):
-				v = self.value(i, j)
-				r = QRectF(SIDE + j * c, TOP + i * c, c - 1, c - 1)
-				if i == j:
-					p.fillRect(r, theme.mix(theme.PANEL2, theme.TEXT, 0.08 + 0.5 * max(0.0, min(1.0, v))))
-				else:
-					p.fillRect(r, theme.mix(theme.PANEL2, theme.ACCENT if v >= 0 else theme.COOL, min(1.0, abs(v) * 1.6)))
-				if c >= 26:
-					p.setFont(small)
-					p.setPen(theme.qc("#000000" if (i == j and v > 0.75) or (i != j and abs(v) > 0.45 and theme.luma(theme.ACCENT if v >= 0 else theme.COOL) > 0.4) else theme.TEXT, 235 if abs(v) >= 0.05 or i == j else 90))
-					p.drawText(r, Qt.AlignmentFlag.AlignCenter, f"{v * 100:.0f}" if i == j else f"{v:+.2f}"[:5])
-		if self.hover is not None:
-			i, j = self.hover
-			p.setPen(QPen(theme.qc(theme.TEXT), 1))
-			p.drawRect(QRectF(SIDE + j * c, TOP + i * c, c - 1, c - 1))
-		p.setFont(font)
-		p.setPen(theme.qc(theme.DIM))
-		p.drawText(QRectF(0, 2, SIDE - 4, TOP - 8), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, "above the diagonal:\nas they are\nbelow: after\ndecoupling")
-		p.end()
-
-	def mouseMoveEvent(self, e):
-		hit = self.at(e.position())
-		if hit != self.hover:
-			self.hover = hit
-			self.update()
-		if hit is None:
-			QToolTip.hideText()
-			return
-		i, j = hit
-		a, b = self.names[i], self.names[j]
-		if i == j:
-			text = f"{a}: {self.kept[i]:.0%} of its direction is left once what it shares with the others is removed\n(100% = it shares nothing with them)"
-		else:
-			lo, hi = min(i, j), max(i, j)
-			text = f"{a} × {b}\nas they are: overlap {self.before[lo][hi]:+.2f} (cosine of their directions, +1 = the same direction)\nafter decoupling: {self.after[hi][lo]:+.2f} of {self.names[hi]}'s push still lands on {self.names[lo]} · {self.after[lo][hi]:+.2f} the other way"
-		QToolTip.showText(e.globalPosition().toPoint(), text, self)
-
-	def mousePressEvent(self, e):
-		hit = self.at(e.position())
-		if hit is not None:
-			self.picked.emit(hit[0])
-
-	def leaveEvent(self, e):
-		self.hover = None
-		self.update()
+class Num(QTreeWidgetItem):
+	def __lt__(self, other):
+		col = self.treeWidget().sortColumn()
+		a, b = self.data(col, Qt.ItemDataRole.UserRole), other.data(col, Qt.ItemDataRole.UserRole)
+		if a is not None and b is not None:
+			return a < b
+		return self.text(col).lower() < other.text(col).lower()
 
 
 class MixDialog(EvaDialog):
@@ -131,8 +66,8 @@ class MixDialog(EvaDialog):
 	def __init__(self, parent=None):
 		super().__init__(parent)
 		self.setWindowTitle("What the levers share")
-		self.resize(1080, 720)
-		self.setMinimumSize(620, 420)
+		self.resize(1180, 720)
+		self.setMinimumSize(720, 440)
 		lay = QVBoxLayout(self)
 		lay.setSpacing(6)
 		lay.addWidget(self.frameless("WHAT THE LEVERS SHARE", "", "how much the levers overlap, and what is left of each one once the shared part is removed (DECOUPLED and CAPPED mixing)"))
@@ -142,15 +77,40 @@ class MixDialog(EvaDialog):
 		lay.addWidget(self.head)
 		split = QSplitter(Qt.Orientation.Horizontal)
 		split.setChildrenCollapsible(False)
-		self.matrix = MixMatrix()
-		split.addWidget(self.matrix)
+		self.levers = Tree(["LEVER", "OWN", "DOSE"])
+		self.levers.setToolTip("OWN: how much of the lever is left once what it shares with the others is removed (100% = it shares nothing)\nDOSE: its slider now · pick a lever to see its pairs and its words")
+		self.levers.currentItemChanged.connect(lambda cur, _old: self.pick(cur.data(0, Qt.ItemDataRole.UserRole + 1) if cur is not None else None))
+		split.addWidget(self.levers)
+		right = QSplitter(Qt.Orientation.Vertical)
+		right.setChildrenCollapsible(False)
+		box = QWidget()
+		col = QVBoxLayout(box)
+		col.setContentsMargins(0, 0, 0, 0)
+		col.setSpacing(2)
+		self.pairs_title = QLabel("")
+		theme.tag_font(self.pairs_title, 8, True)
+		col.addWidget(self.pairs_title)
+		self.pairs = Tree(["WITH", "OVERLAP", "AFTER", "PUSH", "WHAT IT MEANS"])
+		self.pairs.setToolTip("OVERLAP: cosine of the two directions (+1 = the same, −1 = opposite, 0 = unrelated)\nAFTER: what is left of it once DECOUPLED is on\nPUSH: how hard the pair pushes with DECOUPLED compared with SUM, at the current doses (above ×1 = harder)")
+		col.addWidget(self.pairs, 1)
+		right.addWidget(box)
+		wbox = QWidget()
+		wcol = QVBoxLayout(wbox)
+		wcol.setContentsMargins(0, 0, 0, 0)
+		wcol.setSpacing(2)
+		self.words_title = QLabel("")
+		theme.tag_font(self.words_title, 8, True)
+		wcol.addWidget(self.words_title)
 		self.view = QTextBrowser()
 		self.view.setFont(theme.mono(8.5))
 		self.view.setOpenLinks(False)
-		split.addWidget(self.view)
-		split.setStretchFactor(0, 5)
-		split.setStretchFactor(1, 6)
-		split.setSizes([470, 580])
+		wcol.addWidget(self.view, 1)
+		right.addWidget(wbox)
+		right.setSizes([330, 300])
+		split.addWidget(right)
+		split.setStretchFactor(0, 2)
+		split.setStretchFactor(1, 7)
+		split.setSizes([260, 900])
 		lay.addWidget(split, 1)
 		row = QHBoxLayout()
 		self.note = QLabel("")
@@ -164,8 +124,8 @@ class MixDialog(EvaDialog):
 		close.clicked.connect(self.close)
 		row.addWidget(close)
 		lay.addLayout(row)
-		self.matrix.picked.connect(lambda i: self.view.scrollToAnchor(f"lever{i}"))
 		self.rep = None
+		self.sel = None
 		self.restyle()
 
 	def restyle(self):
@@ -175,6 +135,8 @@ class MixDialog(EvaDialog):
 		self.view.setStyleSheet(f"QTextBrowser {{ background: {theme.PANEL}; border: 1px solid {theme.LINE}; }}")
 		self.head.setStyleSheet(f"color: {theme.TEXT};")
 		self.note.setStyleSheet(f"color: {theme.MUTED};")
+		for w in (self.pairs_title, self.words_title):
+			w.setStyleSheet(f"color: {theme.ACCENT2};")
 		if self.rep is not None:
 			self.set_report(self.rep)
 
@@ -182,34 +144,91 @@ class MixDialog(EvaDialog):
 		had = set(alone)
 		kept = [f'<span style="color:{theme.TEXT}">{html.escape(w)}</span>' if w in had else f'<span style="color:{theme.ACCENT2}"><b>{html.escape(w)}</b></span>' for w in mixed]
 		gone = [f'<span style="color:{theme.DIM}"><s>{html.escape(w)}</s></span>' for w in alone if w not in set(mixed)]
-		return " ".join(kept) + ("&nbsp;&nbsp; " + " ".join(gone) if gone else "")
+		return " · ".join(kept) + ("<br>" + f'<span style="color:{theme.MUTED}">gone: </span>' + " · ".join(gone) if gone else "")
 
 	def set_report(self, rep):
 		self.rep = rep
 		rows = rep.get("rows") or []
-		self.matrix.set_data(rep)
 		n = len(rows)
 		scope = f"the {n} levers at work" if rep.get("scope") == "active" else f"the {n} levers built on this model (fewer than two are at work, so all of them are compared)"
-		self.head.setText(f"{scope} · mixing now: {LABELS.get(rep.get('mode'), '?')}")
+		self.head.setText(f"{scope} · mixing now: {LABELS.get(rep.get('mode'), '?')} · pick a lever on the left")
 		cap = rep.get("cap") or {}
-		parts = ["matrix: above the diagonal the overlap as the levers are, below it what is left after decoupling, on it how much of each lever is its own (%) · click a row to see its words"]
 		if cap:
-			lo = min(cap.values())
-			parts.append(f"CAPPED would scale this mix down to ×{lo:.2f} at its most crowded layer ({len(cap)} layers touched)")
+			self.note.setText(f"CAPPED would scale this mix down to ×{min(cap.values()):.2f} at its most crowded layer ({len(cap)} layers touched)")
 		elif rep.get("scope") == "active":
-			parts.append("CAPPED would change nothing here: no layer is pushed harder than by its strongest lever")
-		self.note.setText("\n".join(parts))
-		out = [f'<p style="color:{theme.MUTED}">for each lever: the tokens its direction reads as through the lens, <b>alone</b> then <b>once decoupled from the others</b> · <span style="color:{theme.ACCENT2}"><b>new</b></span> tokens appear, <span style="color:{theme.DIM}"><s>struck</s></span> ones were carried by what it shared</p>']
-		pairs = []
-		before, after = rep.get("before") or [], rep.get("after") or []
-		for i in range(n):
-			for j in range(i + 1, n):
-				pairs.append((abs(before[i][j]), i, j))
-		pairs.sort(reverse=True)
-		if pairs:
-			out.append(f'<p><span style="color:{theme.ACCENT2}"><b>CLOSEST PAIRS</b></span><br>' + "<br>".join(f'{html.escape(rows[i]["name"])} × {html.escape(rows[j]["name"])} <span style="color:{theme.MUTED}">overlap</span> {before[i][j]:+.2f} <span style="color:{theme.MUTED}">→ after decoupling</span> {after[j][i]:+.2f} / {after[i][j]:+.2f}' for _v, i, j in pairs[:8]) + "</p>")
+			self.note.setText("CAPPED would change nothing here: no layer is pushed harder than by its strongest lever")
+		else:
+			self.note.setText("")
+		keep = self.sel
+		self.levers.blockSignals(True)
+		self.levers.setSortingEnabled(False)
+		self.levers.clear()
+		pick = None
 		for i, r in enumerate(rows):
-			out.append(f'<p><a name="lever{i}"></a><span style="color:{theme.ACCENT2}"><b>{html.escape(r["name"].upper())}</b></span> <span style="color:{theme.MUTED}">· {r["kept"]:.0%} its own · read at L{r["layer"]}' + (f' · dose {r["dose"]:+.2f}' if r.get("dose") else "") + f'</span><br><span style="color:{theme.ACCENT}">+ {html.escape(r["plus"])}</span> <span style="color:{theme.MUTED}">alone:</span> {" ".join(html.escape(w) for w in r["alone"])}<br><span style="color:{theme.ACCENT}">+ {html.escape(r["plus"])}</span> <span style="color:{theme.MUTED}">decoupled:</span> {self.words(r["alone"], r["mixed"])}<br><span style="color:{theme.COOL}">− {html.escape(r["minus"])}</span> <span style="color:{theme.MUTED}">alone:</span> {" ".join(html.escape(w) for w in r["alone_minus"])}<br><span style="color:{theme.COOL}">− {html.escape(r["minus"])}</span> <span style="color:{theme.MUTED}">decoupled:</span> {self.words(r["alone_minus"], r["mixed_minus"])}</p>')
+			it = Num([r["name"], f"{r['kept']:.0%}", f"{r['dose']:+.2f}" if r.get("dose") else "·"])
+			it.setData(0, Qt.ItemDataRole.UserRole + 1, i)
+			it.setData(1, Qt.ItemDataRole.UserRole, float(r["kept"]))
+			it.setData(2, Qt.ItemDataRole.UserRole, abs(float(r.get("dose") or 0.0)))
+			it.setToolTip(0, r["name"])
+			it.setForeground(1, QBrush(theme.qc(theme.TEXT if r["kept"] > 0.85 else (theme.ACCENT2 if r["kept"] > 0.6 else theme.WARN))))
+			self.levers.addTopLevelItem(it)
+			if keep is not None and r.get("id") == keep:
+				pick = it
+		self.levers.setSortingEnabled(True)
+		self.levers.sortItems(1, Qt.SortOrder.AscendingOrder)
+		for c in range(3):
+			self.levers.resizeColumnToContents(c)
+		self.levers.blockSignals(False)
+		item = pick or self.levers.topLevelItem(0)
+		if item is not None:
+			self.levers.setCurrentItem(item)
+			self.pick(item.data(0, Qt.ItemDataRole.UserRole + 1))
+		else:
+			self.pick(None)
+
+	def pick(self, i):
+		rep = self.rep or {}
+		rows = rep.get("rows") or []
+		self.pairs.setSortingEnabled(False)
+		self.pairs.clear()
+		if i is None or not 0 <= i < len(rows):
+			self.sel = None
+			self.pairs_title.setText("")
+			self.words_title.setText("")
+			self.view.setHtml(f'<p style="color:{theme.DIM}">no lever built on this model yet</p>')
+			return
+		r = rows[i]
+		self.sel = r.get("id")
+		before, after = rep.get("before") or [], rep.get("after") or []
+		self.pairs_title.setText(f"{r['name'].upper()} AND THE OTHERS")
+		for j, o in enumerate(rows):
+			if j == i:
+				continue
+			lo, hi = min(i, j), max(i, j)
+			c = float(before[lo][hi])
+			left = float(after[hi][lo] if i == lo else after[lo][hi])
+			text, color, ratio = verdict(c, float(r.get("dose") or 0.0), float(o.get("dose") or 0.0))
+			it = Num([o["name"], f"{c:+.2f}", f"{left:+.2f}", f"×{ratio:.2f}" if ratio is not None else "·", text])
+			it.setData(1, Qt.ItemDataRole.UserRole, abs(c))
+			it.setData(2, Qt.ItemDataRole.UserRole, abs(left))
+			it.setData(3, Qt.ItemDataRole.UserRole, ratio or 0.0)
+			for k in range(5):
+				it.setToolTip(k, f"{r['name']} × {o['name']}\noverlap {c:+.2f} · after decoupling {left:+.2f}" + (f" · DECOUPLED pushes ×{ratio:.2f} as hard as SUM" if ratio is not None else "") + f"\n{text}")
+			tone = theme.qc(theme.ACCENT if c > 0 else theme.COOL) if abs(c) >= ALONE else theme.qc(theme.DIM)
+			it.setForeground(1, QBrush(tone))
+			it.setForeground(4, QBrush(theme.qc(color)))
+			if ratio is not None and ratio > 1.05:
+				it.setForeground(3, QBrush(theme.qc(theme.WARN)))
+			self.pairs.addTopLevelItem(it)
+		self.pairs.setSortingEnabled(True)
+		self.pairs.sortItems(1, Qt.SortOrder.DescendingOrder)
+		for c in range(4):
+			self.pairs.resizeColumnToContents(c)
+		self.words_title.setText(f"WHAT {r['name'].upper()} READS AS · {r['kept']:.0%} ITS OWN · AT L{r['layer']}")
+		m = theme.MUTED
+		out = [f'<p style="color:{m}">the tokens its direction reads as through the lens, alone and once what it shares is removed · <span style="color:{theme.ACCENT2}"><b>new</b></span> ones appear, the <s>gone</s> ones were carried by what it shared<br>a decoupled reading shows the lever without its neighbours: it is never applied on its own, so odd words here do not mean they get pushed</p>']
+		for sign, color, alone, mixed in (("+ " + r["plus"], theme.ACCENT, r["alone"], r["mixed"]), ("− " + r["minus"], theme.COOL, r["alone_minus"], r["mixed_minus"])):
+			out.append(f'<p><span style="color:{color}"><b>{html.escape(sign)}</b></span><br><span style="color:{m}">alone </span>{" · ".join(html.escape(w) for w in alone)}<br><span style="color:{m}">decoupled </span>{self.words(alone, mixed)}</p>')
 		self.view.setHtml("".join(out))
 
 	def set_busy(self, text):
