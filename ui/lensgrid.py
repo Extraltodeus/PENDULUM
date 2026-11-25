@@ -1,7 +1,7 @@
 import numpy as np
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QToolTip, QVBoxLayout, QWidget
 
 from ui import eva, theme
 from ui.widgets import toggle
@@ -178,7 +178,7 @@ class LensGrid(QAbstractScrollArea):
 		self.hover = None
 		self.dirty = False
 		self.fits = {}
-		self.only_band = False
+		self.pick = None
 		self.pin = None
 		self.counted = None
 		self.card = LensCard()
@@ -298,12 +298,12 @@ class LensGrid(QAbstractScrollArea):
 
 	def shown_rows(self):
 		every = list(range(len(self.layers) - 1, -1, -1))
-		if not self.only_band or not self.band:
+		if self.pick is None:
 			return every
-		return [li for li in every if self.in_band(li)] or every
+		return [li for li in every if self.layers[li] in self.pick]
 
-	def set_only_band(self, on):
-		self.only_band = bool(on)
+	def set_pick(self, pick):
+		self.pick = None if pick is None else set(pick)
 		self.hover = None
 		self.sync_bars()
 		self.viewport().update()
@@ -416,7 +416,8 @@ class LensGrid(QAbstractScrollArea):
 			if self.tint is None:
 				return f"{name}: no reading here (not measured and no direction on this model)"
 			return f"{name} · " + ("read through the lens" if self.kind == "odds" else "its direction in the layers") + f" · full colour at ±{self.scale:.2f}"
-		return f"{len(self.frames)} tok · {len(self.layers)} layers"
+		n = len(self.shown_rows())
+		return f"{len(self.frames)} tok · {n} layers" + ("" if n == len(self.layers) else f" shown of {len(self.layers)} read")
 
 	def paintEvent(self, e):
 		p = QPainter(self.viewport())
@@ -631,7 +632,164 @@ class LensGrid(QAbstractScrollArea):
 		super().keyPressEvent(e)
 
 
+def default_pick(n):
+	return sorted(set(range(0, n, 1 if n <= 40 else 2)) | {n - 1}) if n else []
+
+
+class LayerStrip(QWidget):
+	CW = 26
+	CH = 17
+	GAP = 2
+
+	picked = Signal(object)
+	done = Signal()
+
+	def __init__(self, parent=None):
+		super().__init__(parent)
+		self.setMouseTracking(True)
+		self.n = 0
+		self.band = None
+		self.on = set()
+		self.read = None
+		self.paint_to = None
+		self.over = -1
+		sp = self.sizePolicy()
+		sp.setHeightForWidth(True)
+		self.setSizePolicy(sp)
+
+	def set_model(self, n, pick):
+		self.n = int(n or 0)
+		self.on = {l for l in (default_pick(self.n) if pick is None else pick) if 0 <= l < self.n}
+		self.updateGeometry()
+		self.update()
+
+	def set_band(self, band):
+		self.band = list(band) if band else None
+		self.update()
+
+	def set_read(self, layers):
+		self.read = set(layers) if layers else None
+		self.update()
+
+	def in_band(self, l):
+		return bool(self.band) and self.band[0] <= l <= self.band[1]
+
+	def set_many(self, on):
+		on = {l for l in on if 0 <= l < self.n}
+		if on == self.on:
+			return
+		self.on = on
+		self.update()
+		self.picked.emit(sorted(self.on))
+
+	def cols(self, w=None):
+		return max(1, ((self.width() if w is None else w) + self.GAP) // (self.CW + self.GAP))
+
+	def hasHeightForWidth(self):
+		return True
+
+	def heightForWidth(self, w):
+		if not self.n:
+			return 0
+		rows = -(-self.n // self.cols(w))
+		return rows * self.CH + (rows - 1) * self.GAP
+
+	def sizeHint(self):
+		return QSize(self.n * (self.CW + self.GAP), self.heightForWidth(max(1, self.width())))
+
+	def minimumSizeHint(self):
+		return QSize(self.CW, self.heightForWidth(max(1, self.width())) if self.n else 0)
+
+	def resizeEvent(self, e):
+		super().resizeEvent(e)
+		self.updateGeometry()
+
+	def rect_of(self, l):
+		c = self.cols()
+		return QRectF((l % c) * (self.CW + self.GAP), (l // c) * (self.CH + self.GAP), self.CW, self.CH)
+
+	def at(self, pos):
+		c = self.cols()
+		x, y = int(pos.x()), int(pos.y())
+		if x < 0 or y < 0:
+			return -1
+		col, row = x // (self.CW + self.GAP), y // (self.CH + self.GAP)
+		if col >= c or x % (self.CW + self.GAP) >= self.CW or y % (self.CH + self.GAP) >= self.CH:
+			return -1
+		l = row * c + col
+		return l if l < self.n else -1
+
+	def tip(self, l):
+		on = l in self.on
+		where = "in the workspace band" if self.in_band(l) else ("outside the workspace band" if self.band else "no workspace band measured")
+		lines = [f"L{l} · {where} · {'shown' if on else 'hidden'} in the grid"]
+		if on and self.read is not None and l not in self.read:
+			lines.append("not read in the current reply: it fills from the next one")
+		lines.append("click: show / hide · hold the click and slide over other layers to give them the same state")
+		return "\n".join(lines)
+
+	def paintEvent(self, e):
+		if not self.n:
+			return
+		p = QPainter(self)
+		font, bold = theme.mono(7.5), theme.mono(7.5, True)
+		for l in range(self.n):
+			r = self.rect_of(l)
+			on, band, hot = l in self.on, self.in_band(l), l == self.over
+			pending = on and self.read is not None and l not in self.read
+			p.fillRect(r, theme.qc(theme.ACCENT if band else theme.ACCENT2, 70 if pending else 150) if on else theme.qc(theme.PANEL2))
+			p.setPen(QPen(theme.qc(theme.TEXT if hot else (theme.ACCENT if band else theme.LINE2)), 1, Qt.PenStyle.DashLine if pending else Qt.PenStyle.SolidLine))
+			p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+			p.setFont(bold if on else font)
+			p.setPen(theme.qc(theme.TEXT if on else (theme.MUTED if band else theme.DIM)))
+			p.drawText(r, Qt.AlignmentFlag.AlignCenter, str(l))
+		p.end()
+
+	def mousePressEvent(self, e):
+		if e.button() != Qt.MouseButton.LeftButton:
+			return super().mousePressEvent(e)
+		l = self.at(e.position())
+		if l < 0:
+			return
+		self.paint_to = l not in self.on
+		self.apply(l)
+		e.accept()
+
+	def apply(self, l):
+		on = set(self.on)
+		if self.paint_to:
+			on.add(l)
+		else:
+			on.discard(l)
+		self.set_many(on)
+
+	def mouseMoveEvent(self, e):
+		l = self.at(e.position())
+		if l != self.over:
+			self.over = l
+			self.update()
+			if l >= 0:
+				QToolTip.showText(e.globalPosition().toPoint(), self.tip(l), self)
+			else:
+				QToolTip.hideText()
+		if self.paint_to is not None and l >= 0:
+			self.apply(l)
+
+	def mouseReleaseEvent(self, e):
+		if e.button() != Qt.MouseButton.LeftButton or self.paint_to is None:
+			return super().mouseReleaseEvent(e)
+		self.paint_to = None
+		self.done.emit()
+
+	def leaveEvent(self, e):
+		self.over = -1
+		QToolTip.hideText()
+		self.update()
+
+
 class LensGridBox(QWidget):
+	picked = Signal()
+
 	def __init__(self, parent=None):
 		super().__init__(parent)
 		lay = QVBoxLayout(self)
@@ -639,14 +797,20 @@ class LensGridBox(QWidget):
 		lay.setSpacing(3)
 		self.grid = LensGrid()
 		lay.addWidget(self.grid, 1)
+		self.strip = LayerStrip()
+		self.strip.picked.connect(self.on_pick)
+		self.strip.done.connect(self.on_done)
+		self.fresh = False
+		lay.addWidget(self.strip)
+		self.grid.changed.connect(lambda: self.strip.set_read(self.grid.layers if self.grid.frames else None))
 		row = QHBoxLayout()
 		row.setContentsMargins(0, 0, 0, 0)
 		row.setSpacing(6)
 		self.b_keep = toggle("KEEP TINT", "keep the last lever you hovered lit in the grid, so you can read its cells at leisure\noff: the tint goes when the pointer leaves the lever")
 		self.b_keep.toggled.connect(self.on_keep)
 		row.addWidget(self.b_keep)
-		self.b_band = toggle("WORKSPACE ONLY", "show only the layers of the workspace band (between the dashed lines)\noff: every layer")
-		self.b_band.toggled.connect(self.grid.set_only_band)
+		self.b_band = toggle("WORKSPACE ONLY", "on: every layer of the workspace band (between the dashed lines) shown, every other one hidden\noff: the layers outside the band shown again\nthe numbered buttons below the grid pick the layers one by one")
+		self.b_band.clicked.connect(self.on_band)
 		row.addWidget(self.b_band)
 		self.hint = QLabel("click a cell: pin its token · hold Shift on a cell: freeze its card, click a token in it to pin that one · Esc: unpin · Ctrl+wheel: zoom · End: latest token")
 		theme.tag_font(self.hint, 7.5)
@@ -660,6 +824,57 @@ class LensGridBox(QWidget):
 	def restyle(self):
 		self.hint.setStyleSheet(f"color: {theme.MUTED};")
 		self.grid.restyle()
+		self.strip.update()
+
+	def set_model(self, n, band, pick):
+		self.strip.set_band(band)
+		self.strip.set_model(n, pick)
+		self.fresh = pick is None
+		if self.fresh and self.b_band.isChecked() and band:
+			self.strip.on = set(range(band[0], min(n - 1, band[1]) + 1))
+			self.fresh = False
+		self.on_pick(sorted(self.strip.on))
+
+	def set_band(self, band):
+		was = self.strip.band
+		self.strip.set_band(band)
+		if band and list(band) != list(was or []) and self.b_band.isChecked() and (was or self.fresh):
+			self.on_band(True)
+			return
+		self.sync_band()
+
+	def on_pick(self, pick):
+		self.grid.set_pick(pick if self.strip.n else None)
+		self.sync_band()
+
+	def on_band(self, on):
+		band, n = self.strip.band, self.strip.n
+		if not band or not n:
+			self.sync_band()
+			return
+		inside = set(range(band[0], min(n - 1, band[1]) + 1))
+		self.fresh = False
+		self.strip.set_many(inside if on else self.strip.on | set(range(n)) - inside)
+		self.sync_band()
+		self.picked.emit()
+
+	def sync_band(self):
+		band, on = self.strip.band, self.strip.on
+		if not band or not self.strip.n:
+			return
+		checked = bool(band) and bool(on) and all(band[0] <= l <= band[1] for l in on)
+		if checked != self.b_band.isChecked():
+			self.b_band.blockSignals(True)
+			self.b_band.setChecked(checked)
+			self.b_band.blockSignals(False)
+			self.picked.emit()
+
+	def on_done(self):
+		self.fresh = False
+		self.picked.emit()
+
+	def pick(self):
+		return sorted(self.strip.on) if self.strip.n else None
 
 	def on_keep(self, on):
 		if not on:

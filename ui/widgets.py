@@ -265,7 +265,9 @@ class AccentDelegate(QStyledItemDelegate):
 	def paint(self, p, opt, index):
 		super().paint(p, opt, index)
 		p.save()
-		swatches(p, index.data(), opt.rect.left() + opt.fontMetrics.horizontalAdvance(index.data() or "") + 18, opt.rect.center().y())
+		m = index.model()
+		widest = max((opt.fontMetrics.horizontalAdvance(m.index(r, 0).data() or "") for r in range(m.rowCount())), default=0)
+		swatches(p, index.data(), opt.rect.left() + widest + 18, opt.rect.center().y())
 		p.restore()
 
 	def sizeHint(self, opt, index):

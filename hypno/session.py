@@ -2610,15 +2610,15 @@ class Session:
 			lever["lora"] = {"file": fname, "rank": lora["rank"], "targets": sorted({t for _l, t in lora["weights"]}), "layers": sorted({int(l) for l, _t in lora["weights"]})}
 		return lever
 
-	def live_layers(self):
+	def live_layers(self, pick=None):
 		L = self.engine.n_layer
-		return sorted(set(range(0, L, 1 if L <= 40 else 2)) | {L - 1})
+		return sorted(set(range(0, L, 1 if L <= 40 else 2)) | {L - 1} | {int(l) for l in pick or () if 0 <= int(l) < L})
 
 	def warm_up(self):
 		layers = self.live_layers()
 		self.readout.frame(np.zeros((len(layers), self.info["n_embd"]), dtype=np.float32), layers, self.scorer)
 
-	def chat(self, text, stop=None, live=True, retry=False):
+	def chat(self, text, stop=None, live=True, retry=False, pick=None):
 		if not retry and self.history and self.history[-1]["role"] == "user":
 			self.history.pop()
 		turn = sum(1 for m in self.history if m["role"] == "user")
@@ -2633,7 +2633,7 @@ class Session:
 		if len(past) < len(self.history):
 			self.log(f"the dialogue is longer than the context ({self.engine.n_ctx} tokens): its {len(self.history) - len(past)} oldest messages are left out of this reply (CLEAR starts a new dialogue)", "warn")
 		L = self.engine.n_layer
-		layers = self.live_layers()
+		layers = self.live_layers(pick)
 		expand = np.array([min(range(len(layers)), key=lambda j: abs(layers[j] - l)) for l in range(L)])
 		ids = self.scorer.ids
 		best_t, best_v = self.axis_best
@@ -2679,7 +2679,7 @@ class Session:
 		active = {t: float(v) for t, v in self.strengths.items() if v}
 		return _jsonable({"strengths": active, "targets": dict(self.targets), "guard": self.guard_info(), "system": self.system_prompt, "sampling": dict(self.sampling), "model": os.path.basename((self.info or {}).get("path", "")) or (self.info or {}).get("name", ""), "seed": seed, "kinds": {t: {"kind": (self.levers.get(t) or {}).get("kind", "persona"), "carrier": (self.levers.get(t) or {}).get("carrier")} for t in active}})
 
-	def retry(self, stop=None, live=True):
+	def retry(self, stop=None, live=True, pick=None):
 		before = list(self.history)
 		while self.history and self.history[-1]["role"] == "assistant":
 			self.history.pop()
@@ -2687,7 +2687,7 @@ class Session:
 			self.history = before
 			raise RuntimeError("nothing to retry: send a message first")
 		try:
-			return self.chat(self.history.pop()["content"], stop, live, retry=True)
+			return self.chat(self.history.pop()["content"], stop, live, retry=True, pick=pick)
 		except Exception:
 			self.history = before
 			raise

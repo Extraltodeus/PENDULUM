@@ -399,7 +399,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.grid = self.grid_box.grid
 		self.grid.set_cell(int(self.ui.get("grid_cell") or 66))
 		self.grid_box.b_band.setChecked(bool(self.ui.get("grid_band", False)))
-		self.grid_box.b_band.toggled.connect(lambda on: (self.ui.__setitem__("grid_band", bool(on)), self.save_ui()))
+		self.grid_box.picked.connect(self.save_grid_pick)
+		self.grid_model = None
 		self.grid_panel.body.addWidget(self.grid_box)
 		self.grid.changed.connect(lambda: self.grid_panel.set_info(self.grid.status()))
 		self.cloud_panel = Panel("CONCEPT CLOUD")
@@ -791,6 +792,24 @@ class MainWindow(Frameless, QMainWindow):
 		self.lever_table.update()
 		self.highlight_layers(tid)
 		self.grid_box.set_lever(tid)
+
+	def sync_grid_model(self):
+		info = (self.snap.get("info") or {}) if self.snap.get("loaded") else {}
+		band = self.snap.get("band") if self.snap.get("loaded") else None
+		key = (os.path.basename(info.get("path", "")), int(info.get("n_layer") or 0))
+		if key == self.grid_model:
+			self.grid_box.set_band(band)
+			return
+		self.grid_model = key
+		saved = (self.ui.get("grid_pick") or {}).get(key[0]) if key[0] else None
+		self.grid_box.set_model(key[1], band, saved)
+
+	def save_grid_pick(self):
+		self.ui["grid_band"] = self.grid_box.b_band.isChecked()
+		name, pick = (self.grid_model or ("", 0))[0], self.grid_box.pick()
+		if name and pick is not None:
+			self.ui["grid_pick"] = dict(self.ui.get("grid_pick") or {}, **{name: pick})
+		self.save_ui()
 
 	def open_grid(self):
 		self.dock.set_shown("grid", True)
@@ -2332,7 +2351,7 @@ class MainWindow(Frameless, QMainWindow):
 		now = self.nothing_waits() if now is None else now
 		short = " ".join(text.split())
 		label = "reply: " + (short if len(short) <= 48 else short[:47] + "…")
-		it = self.plan_add("chat", label, lambda s, t=text: s.chat(t, stop=self.worker.stop, live=self.live_wanted()), {"text": text}, at=self.todo_plan.chat_slot(), go=now, on_drop=lambda: self.chat.add_note("not sent: removed from TO DO"))
+		it = self.plan_add("chat", label, lambda s, t=text: s.chat(t, stop=self.worker.stop, live=self.live_wanted(), pick=self.grid_box.pick()), {"text": text}, at=self.todo_plan.chat_slot(), go=now, on_drop=lambda: self.chat.add_note("not sent: removed from TO DO"))
 		self.preempt_info(it)
 		if not now and not (self.todo_plan.auto or self.todo_plan.going):
 			self.chat.add_note("waits in TO DO after what is planned before it (APPLY runs it): " + label)
@@ -2344,7 +2363,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		now = self.nothing_waits() if now is None else now
 		label = "another try of the last reply"
-		it = self.plan_add("chat", label, lambda s: s.retry(stop=self.worker.stop, live=self.live_wanted()), {"text": None}, at=self.todo_plan.chat_slot(), go=now)
+		it = self.plan_add("chat", label, lambda s: s.retry(stop=self.worker.stop, live=self.live_wanted(), pick=self.grid_box.pick()), {"text": None}, at=self.todo_plan.chat_slot(), go=now)
 		self.preempt_info(it)
 
 	def rewind_chat(self):
@@ -2591,6 +2610,7 @@ class MainWindow(Frameless, QMainWindow):
 	def refresh_iris(self):
 		self.grid.set_ref(self.ref_odds if self.snap.get("loaded") else None)
 		self.grid.set_band(self.snap.get("band") if self.snap.get("loaded") else None)
+		self.sync_grid_model()
 		if not self.snap.get("loaded"):
 			self.iris.set_state(demo_state())
 			self.cloud.set_state(None)
