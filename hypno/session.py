@@ -228,7 +228,8 @@ class Session:
 
 	def mix_settings(self):
 		mult = self.settings.get("lever_mult") or {}
-		return {"mode": self.settings.get("lever_mix") if self.settings.get("lever_mix") in MX.MODES else "decoupled", "mult": {k: max(0.0, min(3.0, float(mult.get(k, 1.0)))) for k in LEVER_TYPES}}
+		every = max(0.0, min(3.0, float(mult.get("all", 1.0))))
+		return {"mode": self.settings.get("lever_mix") if self.settings.get("lever_mix") in MX.MODES else "decoupled", "mult": {k: every * max(0.0, min(3.0, float(mult.get(k, 1.0)))) for k in LEVER_TYPES}}
 
 	def lever_type(self, tid):
 		if GO.is_goal(tid):

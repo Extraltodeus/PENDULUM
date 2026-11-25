@@ -344,7 +344,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.b_align = button("ALIGN", "run the alignment again on the current targets (another round or two can get closer)")
 		mrow.addWidget(self.b_align)
 		self.levers_panel.body.addLayout(mrow)
-		self.mult_bar = MultBar(config.load_settings().get("lever_mult"))
+		self.mult_bar = MultBar(config.load_settings().get("lever_mult"), bool(self.ui.get("mult_kinds", False)))
+		self.mult_bar.opened.connect(self.keep_mult_kinds)
 		self.mult_bar.setVisible(bool(self.ui.get("mult_bar", True)))
 		self.mult_bar.changed.connect(self.set_lever_mult)
 		self.levers_panel.body.addWidget(self.mult_bar)
@@ -359,7 +360,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.auto_measure.setToolTip("add a quick measure (6 prompts) after each lever change in TO DO\nit is only informative: a chat sent meanwhile goes first")
 		row.addWidget(self.auto_measure)
 		row.spacer()
-		self.b_mult = toggle("× KINDS", "show or hide the STRENGTH × row: one multiplier for the word levers, one for the image levers, one for the goal levers\nwhen one is not 1 it stays written in the LEVERS title, row hidden or not", bool(self.ui.get("mult_bar", True)))
+		self.b_mult = toggle("STRENGTH ×", "show or hide the STRENGTH × row: one multiplier for every lever (and, under BY KIND, one per kind of lever)\nwhen one is not 1 it stays written in the LEVERS title, row hidden or not", bool(self.ui.get("mult_bar", True)))
 		self.b_mult.toggled.connect(self.show_mult_bar)
 		row.addWidget(self.b_mult)
 		self.b_active = button("ACTIVE LEVERS", "choose the levers taken into account: the unchecked ones are hidden here and left out of every operation (dose 0, no alignment)\nfor every model · saved with presets")
@@ -1756,6 +1757,10 @@ class MainWindow(Frameless, QMainWindow):
 		self.mix_dlg.show()
 		self.mix_dlg.raise_()
 		self.worker.light("mix_report", lambda s: s.mix_report(), "what the levers share")
+
+	def keep_mult_kinds(self, on):
+		self.ui["mult_kinds"] = bool(on)
+		self.save_ui()
 
 	def show_mult_bar(self, on):
 		self.mult_bar.setVisible(bool(on))
