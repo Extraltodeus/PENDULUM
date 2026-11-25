@@ -40,6 +40,7 @@ class CloudView(QWidget):
 		self.word_at = None
 		self.pins = []
 		self.query = ""
+		self.extra = []
 		self.t0 = time.time()
 		self.stale = True
 		self.timer = QTimer(self)
@@ -80,8 +81,16 @@ class CloudView(QWidget):
 		text = (text or "").strip().lower()
 		if text != self.query:
 			self.query = text
+			self.extra = [c for c in self.extra if text and text in clean(c["str"]).lower()]
 			self.stale = True
 			self.update()
+
+	def set_extra(self, res):
+		if (res.get("query") or "").strip().lower() != self.query:
+			return
+		self.extra = list(res.get("items") or [])
+		self.stale = True
+		self.update()
 
 	def matches(self, it):
 		q = self.query
@@ -126,6 +135,18 @@ class CloudView(QWidget):
 			if not text:
 				continue
 			item = {"text": text, "en": c.get("en") or "", "w": max(0.0, c.get("lift", 0.0)) / top, "tv": tv, "lift": c.get("lift", 0.0), "p": c.get("p", 0.0), "own": True}
+			if 0 <= k < len(traits) and abs(tv) >= NO_AXIS:
+				out[k].append(item)
+			else:
+				rest.append(item)
+		known = {w["text"].lower() for ws in out for w in ws} | {w["text"].lower() for w in rest}
+		for c in self.extra:
+			k, tv = c.get("trait", -1), float(c.get("tv") or 0.0)
+			text = clean(c["str"])
+			if not text or text.lower() in known:
+				continue
+			known.add(text.lower())
+			item = {"text": text, "en": c.get("en") or "", "w": 0.1, "tv": tv, "lift": None, "p": None, "own": False, "vocab": True}
 			if 0 <= k < len(traits) and abs(tv) >= NO_AXIS:
 				out[k].append(item)
 			else:
@@ -303,7 +324,7 @@ class CloudView(QWidget):
 		lines = [wd["text"] + (f"  →  {wd['en']}" if wd["en"] else "")]
 		if tr is not None:
 			lines.append(f"{tr['name']}: {'+ ' + str(tr.get('plus') or '') if wd['tv'] > 0 else '− ' + str(tr.get('minus') or '')}" + (f" ({wd['tv']:+.2f})" if wd["own"] else ""))
-		lines.append(f"brought up by the model itself: lift {wd['lift']:.2f} · p {wd['p']:.4f}" if wd["own"] else "one of the words this lever is measured with (not a concept of the profile)")
+		lines.append(f"brought up by the model itself: lift {wd['lift']:.2f} · p {wd['p']:.4f}" if wd["own"] else (f"found in the model's vocabulary: this is the lever it leans on most ({wd['tv']:+.3f})" if wd.get("vocab") else "one of the words this lever is measured with (not a concept of the profile)"))
 		lines.append("click: unpin it" if wd["text"].lower() in self.pins else "click: pin it (it stays lit and is always kept in its cloud)")
 		QToolTip.showText(e.globalPosition().toPoint(), "\n".join(lines), self)
 
@@ -329,6 +350,8 @@ class CloudView(QWidget):
 
 
 class CloudBox(QWidget):
+	asked = Signal(str)
+
 	def __init__(self, parent=None):
 		super().__init__(parent)
 		lay = QVBoxLayout(self)
@@ -344,9 +367,13 @@ class CloudBox(QWidget):
 		self.find.setPlaceholderText("find a word…")
 		self.find.setClearButtonEnabled(True)
 		self.find.setMaximumWidth(220)
-		self.find.setToolTip("type a part of a word (or of its English reading): the matching words light up and are brought into their cloud, the others dim\nit looks in the concepts of the profile and in the words each lever is measured with")
+		self.find.setToolTip("type a part of a word (or of its English reading): the matching words light up and are brought into their cloud, the others dim\nit looks in the concepts of the profile, in the words each lever is measured with and, once a model is loaded, in its whole vocabulary: a word found there joins the cloud of the lever it leans on most\na word the model splits into several tokens cannot be found")
 		hscroll(self.find)
 		self.find.textChanged.connect(self.view.set_query)
+		self.ask = QTimer(self)
+		self.ask.setSingleShot(True)
+		self.ask.timeout.connect(lambda: self.asked.emit(self.view.query))
+		self.find.textChanged.connect(lambda _t: self.ask.start(350))
 		row.addWidget(self.find, 1)
 		self.info = QLabel("")
 		theme.tag_font(self.info, 7.5)

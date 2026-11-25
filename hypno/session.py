@@ -851,6 +851,29 @@ class Session:
 		return gain
 
 	@torch.no_grad()
+	def vocab_find(self, query, n=24):
+		q = (query or "").strip().lower()
+		if len(q) < 2 or self.strings is None or self.axis_best is None:
+			return {"query": query, "items": []}
+		best_t, best_v = self.axis_best
+		hits = []
+		for i, s in enumerate(self.strings):
+			t = s.strip().lower()
+			if q in t:
+				hits.append((t != q, not t.startswith(q), -abs(float(best_v[i])), i))
+		hits.sort()
+		seen, out = set(), []
+		for _a, _b, _c, i in hits:
+			key = self.strings[i].strip().lower()
+			if key in seen:
+				continue
+			seen.add(key)
+			out.append({"id": int(i), "str": self.strings[i], "trait": int(best_t[i]), "tv": float(best_v[i])})
+			if len(out) >= n:
+				break
+		self.translate(out)
+		return _jsonable({"query": query, "items": out})
+
 	def translate(self, concepts):
 		todo = [c for c in concepts if not c["str"].strip().isascii()]
 		if not todo:

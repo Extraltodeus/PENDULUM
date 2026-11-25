@@ -409,6 +409,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.cloud_panel = Panel("CONCEPT CLOUD")
 		self.cloud_box = CloudBox()
 		self.cloud = self.cloud_box.view
+		self.cloud_box.asked.connect(self.find_in_vocab)
 		self.cloud.set_pins(self.ui.get("cloud_pins") or [])
 		self.cloud.pinsChanged.connect(self.keep_cloud_pins)
 		self.cloud_panel.body.addWidget(self.cloud_box)
@@ -2436,6 +2437,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.lever_table.set_range(config.load_settings().get("dose_max") or 1.5)
 			if res.get("stale"):
 				self.plan_add("apply_settings", "unload the previous judge", lambda s: s.apply_settings())
+		elif name == "vocab_find" and isinstance(res, dict):
+			self.cloud.set_extra(res)
 		elif name == "mix_report" and isinstance(res, dict):
 			if self.mix_dlg is not None:
 				self.mix_dlg.set_report(res)
@@ -2550,6 +2553,11 @@ class MainWindow(Frameless, QMainWindow):
 
 	def on_iris_hover(self, i):
 		self.refocus()
+
+	def find_in_vocab(self, query):
+		if len(query) < 2 or not self.snap.get("loaded"):
+			return
+		self.worker.light("vocab_find", lambda s, q=query: s.vocab_find(q), "searching the vocabulary")
 
 	def keep_cloud_pins(self, pins):
 		self.ui["cloud_pins"] = list(pins)
