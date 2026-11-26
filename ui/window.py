@@ -128,6 +128,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.prefs = {**PREF_DEFAULTS, **(self.ui.get("prefs") or {})}
 		if "sync_strip" not in (self.ui.get("prefs") or {}):
 			self.prefs["sync_strip"] = self.prefs.get("sync_place") == "levers"
+		if "auto_measure" not in (self.ui.get("prefs") or {}):
+			self.prefs["auto_measure"] = bool(self.ui.get("auto_measure", True))
 		set_tooltip_delay(self.prefs.get("tooltip_ms", 700))
 		theme.apply_accent(self.prefs.get("accent", "ember"))
 		self.setStyleSheet(theme.STYLE)
@@ -354,11 +356,6 @@ class MainWindow(Frameless, QMainWindow):
 		self.align_info = {}
 		self.lever_mode = "dose"
 		row = FlowLayout(4)
-		self.auto_measure = tab_focus(QCheckBox("auto-measure"))
-		theme.tag_font(self.auto_measure, 7.5)
-		self.auto_measure.setChecked(self.ui.get("auto_measure", True))
-		self.auto_measure.setToolTip("add a quick measure (6 prompts) after each lever change in TO DO\nit is only informative: a chat sent meanwhile goes first")
-		row.addWidget(self.auto_measure)
 		row.spacer()
 		self.b_active = button("ACTIVE LEVERS", "choose the levers taken into account: the unchecked ones are hidden here and left out of every operation (dose 0, no alignment)\nfor every model · saved with presets")
 		self.b_presets = button("PRESETS", "save the lever settings, their goals and the system prompt, or load them back (applied at once or planned in TO DO)")
@@ -816,7 +813,7 @@ class MainWindow(Frameless, QMainWindow):
 		if not self.persist_ui:
 			return
 		g = self.normal_geom or self.geometry()
-		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump(), "auto_measure": self.auto_measure.isChecked()})
+		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump()})
 		self.ui.pop("geometry", None)
 		os.makedirs(config.DATA_DIR, exist_ok=True)
 		tmp = UI_PATH + ".tmp"
@@ -2061,7 +2058,7 @@ class MainWindow(Frameless, QMainWindow):
 		it["hold_until"] = time.monotonic() + delay if delay > 0 else 0.0
 		if go and not (self.todo_plan.auto or self.todo_plan.going):
 			self.todo_plan.until = it["id"]
-		if self.auto_measure.isChecked() and any(snap.values()) and self.todo_plan.after(it, "measure") is None:
+		if self.prefs.get("auto_measure", True) and any(snap.values()) and self.todo_plan.after(it, "measure") is None:
 			self.measure(at=self.todo_plan.index(it) + 1)
 		self.supersede_for(it, ("levers", "measure"))
 		self.plan_changed()
