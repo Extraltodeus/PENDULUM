@@ -347,7 +347,6 @@ class MainWindow(Frameless, QMainWindow):
 		mrow.addWidget(self.b_align)
 		self.levers_panel.body.addLayout(mrow)
 		self.mult_bar = MultBar(config.load_settings().get("lever_mult"))
-		self.mult_bar.setVisible(bool(self.ui.get("mult_bar", True)))
 		self.mult_bar.changed.connect(self.set_lever_mult)
 		self.levers_panel.body.addWidget(self.mult_bar)
 		self.levers_panel.body.addWidget(self.lever_scroll, 1)
@@ -361,9 +360,6 @@ class MainWindow(Frameless, QMainWindow):
 		self.auto_measure.setToolTip("add a quick measure (6 prompts) after each lever change in TO DO\nit is only informative: a chat sent meanwhile goes first")
 		row.addWidget(self.auto_measure)
 		row.spacer()
-		self.b_mult = toggle("STRENGTH ×", "show or hide the STRENGTH × row: one multiplier for every lever, below 0 they all push the other way\nwhen one is not 1 it stays written in the LEVERS title, row hidden or not", bool(self.ui.get("mult_bar", True)))
-		self.b_mult.toggled.connect(self.show_mult_bar)
-		row.addWidget(self.b_mult)
 		self.b_active = button("ACTIVE LEVERS", "choose the levers taken into account: the unchecked ones are hidden here and left out of every operation (dose 0, no alignment)\nfor every model · saved with presets")
 		self.b_presets = button("PRESETS", "save the lever settings, their goals and the system prompt, or load them back (applied at once or planned in TO DO)")
 		self.b_add = button("+ LEVER", "create a custom lever from your own words")
@@ -1788,11 +1784,6 @@ class MainWindow(Frameless, QMainWindow):
 		self.mix_dlg.show()
 		self.mix_dlg.raise_()
 		self.worker.light("mix_report", lambda s: s.mix_report(), "what the levers share")
-
-	def show_mult_bar(self, on):
-		self.mult_bar.setVisible(bool(on))
-		self.ui["mult_bar"] = bool(on)
-		self.save_ui()
 
 	def use_mix_state(self, mix, mult):
 		notes = []
