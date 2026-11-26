@@ -4646,7 +4646,7 @@ class TraitDialog(EvaDialog):
 		if mode == "edit":
 			lay.addWidget(_note("saving rebuilds the lever: it goes back to 0 and is extracted again right after (with a model loaded)"))
 		elif mode == "new":
-			lay.addWidget(_note("with a model loaded the lever is built right after CREATE: its slider is ready as soon as TO DO is through"))
+			lay.addWidget(_note("its slider shows up at once and can be set right away: with a model loaded the lever is built right after CREATE and the value is applied once it is built"))
 		elif mode == "duplicate":
 			lay.addWidget(_note("the copy is a custom lever: edit it freely, the original stays as it is"))
 		self.hint = _note("", theme.WARN)

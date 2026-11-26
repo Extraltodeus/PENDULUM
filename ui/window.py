@@ -146,6 +146,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.applied = {}
 		self.apply_pending = set()
 		self.calib_pending = set()
+		self.fresh = {}
+		self.fresh_shown = set()
 		self.reply_n = 0
 		self.type_n = 0
 		self.superseded = set()
@@ -764,8 +766,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.refocus()
 
 	def pinned_tid(self):
-		traits = self.snap.get("traits") or []
-		at = lambda i: traits[i]["id"] if 0 <= i < len(traits) else None
+		traits = self.iris_traits()
+		at = lambda i: traits[i].get("id") if 0 <= i < len(traits) else None
 		found = {"iris": at(self.iris.pinned), "cloud": at(self.cloud.pinned), "card": self.pinned_card, "concept": self.concept_tid(self.iris.cpinned)}
 		return found.get(self.pin_src) or next((t for t in found.values() if t), None)
 
@@ -774,10 +776,10 @@ class MainWindow(Frameless, QMainWindow):
 		i = self.lever_table.hover_row
 		if 0 <= i < len(rows):
 			return rows[i]["id"]
-		traits = self.snap.get("traits") or []
+		traits = self.iris_traits()
 		i = self.iris.hover if self.iris.hover >= 0 else self.cloud.hover
 		if 0 <= i < len(traits):
-			return traits[i]["id"]
+			return traits[i].get("id")
 		return self.concept_tid(self.iris.chover)
 
 	def concept_tid(self, ci):
@@ -1178,8 +1180,11 @@ class MainWindow(Frameless, QMainWindow):
 		self.update_mix()
 		self.update_models_breath()
 		places = self.planned_places()
-		if places != self.lever_table.planned:
+		fresh = self.fresh_ids()
+		if places != self.lever_table.planned or fresh != self.fresh_shown:
 			self.lever_table.planned = places
+			self.fresh_shown = fresh
+			self.fresh = {k: r for k, r in self.fresh.items() if k in fresh}
 			self.refresh_iris()
 		self.todo.refresh()
 		self.header.queued = len(self.todo_plan.pending())
@@ -1255,6 +1260,12 @@ class MainWindow(Frameless, QMainWindow):
 
 	def planned(self, kind):
 		return any(i["kind"] == kind and i["state"] in ("pending", "running") for i in self.todo_plan.items)
+
+	def fresh_ids(self):
+		return {i["params"].get("tid") for i in self.todo_plan.items if i["kind"] == "add_trait" and i["state"] in ("pending", "running") and i["params"].get("tid") in self.fresh}
+
+	def build_planned(self, tid):
+		return any(i["kind"] == "build" and i["state"] in ("pending", "running") and tid in (i["params"].get("ids") or []) for i in self.todo_plan.items)
 
 	def update_skip(self):
 		it = self.todo_plan.running()
@@ -2227,7 +2238,13 @@ class MainWindow(Frameless, QMainWindow):
 		dlg = self.trait_dialog()
 		if dlg:
 			v = dlg.data()
-			self.plan_add("add_trait", f"create the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt"), v.get("image_link", False)), {"build": True})
+			from persona.traits import builtin_definitions, make_trait
+			row = make_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], taken={d["id"] for d in builtin_definitions()})
+			tid = row["id"]
+			self.fresh[tid] = dict(row, custom=True, lever_only=True, fresh=True, lexicon={}, images_plus=v.get("images_plus") or [], images_minus=v.get("images_minus") or [])
+			it = self.plan_add("add_trait", f"create the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt"), v.get("image_link", False)), {"build": True, "tid": tid})
+			if self.snap.get("loaded") and tid not in self.inactive:
+				self.plan_add("build", f"build the lever {v['name']}", lambda s, i=tid: (s.calibrate_all([i], self.worker.stop), 1)[1], {"ids": [tid]}, at=self.todo_plan.index(it) + 1)
 
 	def trait_row(self, tid):
 		return next((t for t in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if t["id"] == tid), None)
@@ -2564,6 +2581,8 @@ class MainWindow(Frameless, QMainWindow):
 	def lever_rows(self, everything=False):
 		keep = (lambda r: True) if everything else (lambda r: r["id"] not in self.inactive)
 		rows = [r for r in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if keep(r)]
+		have = {r["id"] for r in rows}
+		rows += [r for k, r in self.fresh.items() if k not in have and k in self.fresh_shown and keep(r)]
 		goals = [g for g in self.snap.get("goals") or [] if keep(g)]
 		plain = {r["name"].strip().lower() for r in rows}
 		twins = {g["name"].strip().lower() for g in goals} & plain
@@ -2589,7 +2608,7 @@ class MainWindow(Frameless, QMainWindow):
 	def on_lever_hover(self, i):
 		rows = self.lever_table.traits
 		tid = rows[i]["id"] if 0 <= i < len(rows) else None
-		self.iris.hover = next((k for k, t in enumerate(self.snap.get("traits") or []) if t["id"] == tid), -1)
+		self.iris.hover = next((k for k, t in enumerate(self.iris_traits()) if t.get("id") == tid), -1)
 		self.iris.lines_dirty = self.iris.ov_dirty = True
 		self.cloud.set_hover(self.iris.hover)
 		self.refocus()
@@ -2640,7 +2659,9 @@ class MainWindow(Frameless, QMainWindow):
 			self.cloud.set_state(None)
 			self.fill_levers(None, None)
 			return
-		traits = self.snap.get("traits") or []
+		every = self.snap.get("traits") or []
+		keep = self.iris_keep(every)
+		traits = [every[k] for k in keep]
 		info = self.snap["info"]
 		base = self.summaries.get("baseline")
 		cur = self.summaries.get("current") if any(self.applied.values()) else None
@@ -2650,10 +2671,12 @@ class MainWindow(Frameless, QMainWindow):
 		basev = {t["id"]: t["value"] for t in ref["traits"]} if ref and cur else {}
 		base_all = {t["id"]: t["value"] for t in ref["traits"]} if ref else {}
 		cur_all = {t["id"]: t["value"] for t in cur["traits"]} if cur else {}
-		act = np.asarray(main["delta"], dtype=np.float32) if main and main.get("delta") else None
+		act = self.iris_rows(main["delta"], keep, len(every)) if main and main.get("delta") else None
+		order_act = self.iris_rows(base["delta"], keep, len(every)) if base and base.get("delta") else None
 		scale = float((self.snap.get("guard") or {}).get("scale", 1.0)) if any(self.applied.values()) else 1.0
 		slot = {t["id"]: k for k, t in enumerate(traits)}
-		concepts = [dict(c, trait=slot.get(c["tid"], -1)) if "tid" in c else c for c in (main or {}).get("concepts", [])]
+		moved = {old: new for new, old in enumerate(keep)}
+		concepts = [dict(c, trait=slot.get(c["tid"], -1)) if "tid" in c else dict(c, trait=moved.get(int(c.get("trait", -1)), -1)) if "trait" in c else c for c in (main or {}).get("concepts", [])]
 		n_concepts = int(self.prefs.get("concept_count", 120))
 		cards = []
 		for k, t in enumerate(traits):
@@ -2666,8 +2689,8 @@ class MainWindow(Frameless, QMainWindow):
 			"L": info["n_layer"],
 			"band": self.snap.get("band") or [int(info["n_layer"] * 0.33), int(info["n_layer"] * 0.88)],
 			"traits": cards,
-			"act": main["delta"] if main else None,
-			"order_act": base["delta"] if base and base.get("delta") else None,
+			"act": act.tolist() if act is not None else None,
+			"order_act": order_act.tolist() if order_act is not None else None,
 			"concepts": [dict(c) for c in concepts[:n_concepts]],
 			"ws": {"autocorr": (self.snap.get("workspace") or {}).get("autocorr"), "agree_top5": (self.snap.get("workspace") or {}).get("agree_top5")},
 		}
@@ -2678,6 +2701,34 @@ class MainWindow(Frameless, QMainWindow):
 		self.heat.band = self.snap.get("band")
 		self.ws_chart.set_data(self.snap.get("workspace"), self.snap.get("band"))
 		self.update_header()
+
+	def use_preview(self, p):
+		if self.snap.get("loaded") or not isinstance(p, dict):
+			return
+		saved = dict(p.get("strengths") or {})
+		self.strengths, self.applied = dict(saved), dict(saved)
+		self.apply_pending = set()
+		if p.get("targets"):
+			self.targets = dict(p["targets"])
+		self.sync_pending()
+		self.refresh_iris()
+		if saved:
+			self.log.add(f"while {os.path.basename(p.get('path', ''))} loads: its saved lever settings are shown ({len(saved)}), they come back with it · a slider moved now is applied right after the load", "ok")
+
+	def iris_keep(self, every):
+		keep = [k for k, t in enumerate(every) if t["id"] not in self.inactive]
+		if keep:
+			return keep
+		return [k for k, t in enumerate(every) if not t.get("custom")] or list(range(len(every)))
+
+	def iris_rows(self, delta, keep, n):
+		a = np.asarray(delta, dtype=np.float32)
+		if a.ndim != 2 or a.shape[0] != n:
+			return a
+		return a[keep]
+
+	def iris_traits(self):
+		return self.iris.state.get("traits") or []
 
 	def goal_twins(self):
 		return {r["from_goal"]: r["name"] for r in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if r.get("from_goal")}
@@ -2706,6 +2757,9 @@ class MainWindow(Frameless, QMainWindow):
 			self.show_pinned_card()
 
 	def on_event(self, kind, p):
+		if kind == "state_preview":
+			self.use_preview(p)
+			return
 		if kind == "judge_live":
 			self.judge_box.view.live(p)
 			self.update_skip()
@@ -2965,7 +3019,7 @@ class MainWindow(Frameless, QMainWindow):
 				self.lmstudio_note(res)
 				SFX.play("done")
 			elif name in ("add_trait", "trait_edit") and self.snap.get("loaded"):
-				if isinstance(res, dict) and res.get("id") and (p.get("params") or {}).get("build") and res["id"] not in self.inactive:
+				if isinstance(res, dict) and res.get("id") and (p.get("params") or {}).get("build") and res["id"] not in self.inactive and not self.build_planned(res["id"]):
 					self.log.add(f"'{res.get('name', res['id'])}': built right away, its slider is ready as soon as this is done")
 					self.calibrate_all([res["id"]], now=True)
 				if "baseline" not in self.summaries and not self.planned("profile"):

@@ -122,6 +122,10 @@ This file says where things live. It does not explain the logic: read the code f
 - **Strength ×**: `lever_mult.all` is the only multiplier read (`Session.mix_settings`), −3 to +3; the old per-kind keys are ignored.
 - **Mixing**: every lever sum goes through `levers.combine` → `mix.py`; `mix.within` (set during `_apply_levers` only) names the levers decoupled together and gives the doses the CAPPED factors are computed from.
 - **Mix mode**: changed through the TO DO list (`mix` operation), so exports planned after it use it.
+- **Mix state**: `Session.mix_state()` (mode + STRENGTH ×) goes into `pendulum.json`, presets and the reply history; `MainWindow.use_mix_state` sets them back; `export.with_mix` adds `_sum_x2` to export names when `export_mix_tag` is on.
+- **Image levers**: an `images_*` entry is a file name in the lever's folder or an absolute path (images kept in place, `store_images(link=True)`).
+- **Iris**: shows the active levers only (`MainWindow.iris_keep`), the default ones when none is active; its indices are those of `iris.state["traits"]`, not `snap["traits"]`.
+- **Waiting jobs**: a load emits `state_preview` (the saved sliders of that model, read from disk) right after the unload; a new lever gets a provisional row (`MainWindow.fresh`) until `add_trait` has run, and its `build` is planned with it.
 - **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.
 - **Row widths**: `Dock.fit_mins` scales the minimum widths of a row to the screen (handles included) after every visibility change, else Qt widens the window past the screen.
 - **Row heights**: `MainWindow.row_h` + `apply_rows`; the middle row keeps its height, the two others share the rest.

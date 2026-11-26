@@ -404,6 +404,8 @@ class Session:
 
 	def load(self, path, lens_entry="auto", n_ctx=None, on_progress=None, cancel=None, keep=True):
 		self.unload()
+		if keep and not stconvert.is_source(path):
+			self.emit("state_preview", self.peek_state(path))
 		if stconvert.is_source(path):
 			path = self.convert_source(path, cancel)
 		self.log(f"planning {os.path.basename(path)}")
@@ -526,6 +528,19 @@ class Session:
 			os.replace(os.path.join(d, "levers.tmp.npz"), os.path.join(d, "levers.npz"))
 		if self.reference is not None and isinstance(self.reference.get("pmean"), torch.Tensor):
 			torch.save(self.reference["pmean"].half().cpu(), os.path.join(d, "ref_pmean.pt"))
+
+	def peek_state(self, path):
+		empty = {"path": path, "strengths": {}, "targets": {}}
+		try:
+			with open(os.path.join(config.PROFILES_DIR, _key(path), "state.json"), encoding="utf-8") as f:
+				state = json.load(f)
+		except (OSError, ValueError):
+			return empty
+		if state.get("version") != LV.VERSION:
+			return empty
+		known = {d["id"] for d in self.defs} | {GO.lever_id(g) for g in self.goals}
+		ok = {tid for tid, lv in (state.get("levers") or {}).items() if tid in known and lv.get("sig", signature(self.trait_by_id(tid) or {})) == signature(self.trait_by_id(tid) or {})}
+		return {"path": path, "strengths": {k: float(v) for k, v in (state.get("strengths") or {}).items() if GO.base_id(k) in ok and v}, "targets": {k: float(v) for k, v in (state.get("targets") or {}).items() if k in known}}
 
 	def restore(self, keep=True):
 		path = os.path.join(self.state_dir(), "state.json")
