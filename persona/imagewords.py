@@ -55,7 +55,7 @@ def stop_words(prompt):
 	return STOP | set(re.findall(r"[a-z]+", (prompt or "").lower()))
 
 
-def store_images(tid, pole, sources):
+def store_images(tid, pole, sources, link=False):
 	folder = image_dir(tid, pole)
 	pairs = []
 	for src in sources or []:
@@ -64,6 +64,9 @@ def store_images(tid, pole, sources):
 			continue
 		if os.path.normcase(os.path.dirname(src)) == os.path.normcase(os.path.abspath(folder)):
 			pairs.append((src, os.path.basename(src)))
+			continue
+		if link:
+			pairs.append((src, src.replace("\\", "/")))
 			continue
 		os.makedirs(folder, exist_ok=True)
 		base, ext = os.path.splitext(os.path.basename(src))

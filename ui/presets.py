@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLabel, QL
 import config
 from hypno import presets as PS
 from ui import theme
+from ui.mixview import LABELS as MIX_LABELS
 from ui.widgets import EvaDialog, button
 
 
@@ -104,6 +105,8 @@ class PresetsDialog(EvaDialog):
 			rows.append(f'<p><span style="color:{theme.NEON}">DOSE MODE</span> <span style="color:{theme.MUTED}">· loading it switches to DOSE: the levers are set as saved</span></p>')
 		if tg and mode != "dose":
 			rows.append(f'<p><span style="color:{theme.NEON}">TARGETS</span> <span style="color:{theme.MUTED}">· measured values wanted' + ("" if mode else ", used if you are in TARGET mode when you load it") + "</span><br>" + "<br>".join(f'<span style="color:{theme.TEXT}">{html.escape(self.lever_name(t))}</span> <span style="color:{theme.CYAN}">◆ {v:+.2f}</span>' for t, v in sorted(tg.items(), key=lambda kv: self.lever_name(kv[0]))) + "</p>")
+		if d.get("mix") or d.get("mult") is not None:
+			rows.append(f'<p><span style="color:{theme.NEON}">MIXING</span> <span style="color:{theme.TEXT}">{html.escape(MIX_LABELS.get(d.get("mix"), "as it is now"))}</span> <span style="color:{theme.MUTED}">·</span> <span style="color:{theme.NEON}">STRENGTH</span> <span style="color:{theme.TEXT}">' + (f"×{float(d['mult']):.2f}" if d.get("mult") is not None else "as it is now") + f'</span> <span style="color:{theme.MUTED}">· set again when it is loaded</span></p>')
 		lev = d.get("strengths") or {}
 		goal_ids = {f"goal_{g.get('id')}" for g in d.get("goals") or []}
 		if lev:

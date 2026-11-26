@@ -26,7 +26,7 @@ from ui.cloud import CloudBox
 from ui.shutdown import DELAYS, Shutdown
 from ui.snap import Snapper
 from ui.models import ModelsWindow
-from ui.mults import MultBar, summary as mult_summary
+from ui.mults import MultBar, clean as mult_clean, summary as mult_summary
 from ui.mixview import LABELS as MIX_LABELS, MODES as MIX_MODES, MixDialog
 from ui.plan import CHAT, INFO, INSTANT, Eta, Plan
 from ui.presets import PresetsDialog
@@ -1783,6 +1783,21 @@ class MainWindow(Frameless, QMainWindow):
 		self.ui["mult_bar"] = bool(on)
 		self.save_ui()
 
+	def use_mix_state(self, mix, mult):
+		notes = []
+		if mix in MIX_LABELS and mix != self.mix_wanted():
+			self.set_mix(mix)
+			notes.append(f"mixing {MIX_LABELS[mix]}")
+		if mult is None:
+			return notes
+		v = mult_clean({"all": mult})
+		if abs(v["all"] - self.mult_bar.values()["all"]) < 1e-6:
+			return notes
+		self.mult_bar.set_values(v)
+		self.set_lever_mult(self.mult_bar.values())
+		notes.append(f"strength ×{v['all']:.2f}")
+		return notes
+
 	def set_lever_mult(self, values):
 		st = config.load_settings()
 		st["lever_mult"] = dict(values)
@@ -2104,6 +2119,7 @@ class MainWindow(Frameless, QMainWindow):
 		if res.get("system", "") != self.chat.system.text() or res.get("system", "") != self.applied_system:
 			self.chat.system.setText(res.get("system", ""))
 			self.set_system(res.get("system", ""), go=go)
+		notes += self.use_mix_state(res.get("mix"), res.get("mult"))
 		changed = self.submit_levers(want, go=go)
 		if self.lever_mode == "target" and (moved or (self.targets and (changed or self.lever_mode != before[0]))):
 			self.run_align(go=go)
@@ -2195,10 +2211,15 @@ class MainWindow(Frameless, QMainWindow):
 		mm = pick_mmproj(self.model_path(), config.load_settings().get("mmproj")) if loaded else ""
 		why = "" if mm else ("load a model first: its mmproj*.gguf (next to it) lets it see images" if not loaded else "this model has no mmproj*.gguf next to it: it cannot see images")
 		from persona.imagewords import PROMPT
-		dlg = TraitDialog(self, t, mode, {"mmproj": os.path.basename(mm) if mm else "", "why": why, "prompt": PROMPT})
+		dlg = TraitDialog(self, t, mode, {"mmproj": os.path.basename(mm) if mm else "", "why": why, "prompt": PROMPT, "link": bool(self.ui.get("image_link", False))})
 		self.trait_dlg = dlg
 		try:
-			return dlg if dlg.exec() else None
+			if not dlg.exec():
+				return None
+			if dlg.kind() == "images" and bool(self.ui.get("image_link", False)) != dlg.img_link.isChecked():
+				self.ui["image_link"] = dlg.img_link.isChecked()
+				self.save_ui()
+			return dlg
 		finally:
 			self.trait_dlg = None
 
@@ -2206,7 +2227,7 @@ class MainWindow(Frameless, QMainWindow):
 		dlg = self.trait_dialog()
 		if dlg:
 			v = dlg.data()
-			self.plan_add("add_trait", f"create the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt")), {"build": True})
+			self.plan_add("add_trait", f"create the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt"), v.get("image_link", False)), {"build": True})
 
 	def trait_row(self, tid):
 		return next((t for t in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if t["id"] == tid), None)
@@ -2284,6 +2305,8 @@ class MainWindow(Frameless, QMainWindow):
 			extra = " (trained " + ({"lora": "LoRA", "both": "vector + LoRA"}.get(kind.get("carrier"), "vector")) + ")" if kind.get("kind") == "optimized" else ""
 			levers.append(f"  {self.lever_name(t)} {v:+.2f}" + (f" → applied {eff:+.2f}" if abs(eff - v) > 1e-3 else "") + extra + (" · outside the guard" if t in free else ""))
 		rows += ["levers:"] + levers if levers else ["levers: none (bare model)"]
+		if cfg.get("mix") or cfg.get("mult") is not None:
+			rows.append(f"mixing: {MIX_LABELS.get(cfg.get('mix'), '?')} · strength ×{float(cfg.get('mult', 1.0)):.2f}")
 		if levers:
 			coh = g.get("coherence")
 			rows.append("coherence guard: " + (f"×{scale:.2f}" if scale < 0.999 else "no scaling") + (f" · coherence {coh:.0%} ({g.get('by', '?')})" if coh is not None else f" · KL {g.get('kl', 0):.2f}"))
@@ -2315,8 +2338,9 @@ class MainWindow(Frameless, QMainWindow):
 		if sysp != self.system_intent():
 			self.chat.system.setText(sysp)
 			self.set_system(sysp)
+		notes = self.use_mix_state(cfg.get("mix"), cfg.get("mult"))
 		changed = self.submit_levers(want)
-		self.log.add(f"configuration of reply {cfg.get('n', '?')} " + ("restored" if self.todo_plan.auto or self.todo_plan.going else "planned in TO DO (APPLY to use it)") + ("" if changed else " (the levers already matched)") + (f" · these levers no longer exist: {', '.join(missing)}" if missing else ""), "warn" if missing else "ok")
+		self.log.add(f"configuration of reply {cfg.get('n', '?')} " + ("restored" if self.todo_plan.auto or self.todo_plan.going else "planned in TO DO (APPLY to use it)") + ("" if changed else " (the levers already matched)") + "".join(f" · {n}" for n in notes) + (f" · these levers no longer exist: {', '.join(missing)}" if missing else ""), "warn" if missing else "ok")
 		self.chat.add_note(f"configuration of reply {cfg.get('n', '?')} restored")
 
 	def system_intent(self):

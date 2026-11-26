@@ -231,6 +231,10 @@ class Session:
 		every = max(-3.0, min(3.0, float(mult.get("all", 1.0))))
 		return {"mode": self.settings.get("lever_mix") if self.settings.get("lever_mix") in MX.MODES else "decoupled", "mult": {k: every for k in LEVER_TYPES}}
 
+	def mix_state(self):
+		ms = self.mix_settings()
+		return {"mix": ms["mode"], "mult": round(float(ms["mult"]["words"]), 2)}
+
 	def lever_type(self, tid):
 		if GO.is_goal(tid):
 			return "goals"
@@ -1847,12 +1851,12 @@ class Session:
 		self.log(f"recalibrating {len(ids)} lever(s) with the current judge…")
 		self.calibrate_all(ids, stop)
 
-	def add_trait(self, name, seeds_plus, seeds_minus, plus="", minus="", desc_plus="", desc_minus="", images_plus=None, images_minus=None, poles_plus=None, poles_minus=None, image_prompt=None):
+	def add_trait(self, name, seeds_plus, seeds_minus, plus="", minus="", desc_plus="", desc_minus="", images_plus=None, images_minus=None, poles_plus=None, poles_minus=None, image_prompt=None, image_link=False):
 		t = make_trait(name, seeds_plus, seeds_minus, plus, minus, taken={d["id"] for d in builtin_definitions()})
 		for k, v in (("desc_plus", desc_plus), ("desc_minus", desc_minus)):
 			if (v or "").strip():
 				t[k] = v.strip()
-		self.set_images(t, {"images_plus": images_plus, "images_minus": images_minus, "poles_plus": poles_plus, "poles_minus": poles_minus, "image_prompt": image_prompt})
+		self.set_images(t, {"images_plus": images_plus, "images_minus": images_minus, "poles_plus": poles_plus, "poles_minus": poles_minus, "image_prompt": image_prompt, "image_link": image_link})
 		self.levers.pop(t["id"], None)
 		self.strengths.pop(t["id"], None)
 		custom = [c for c in load_custom() if c["id"] != t["id"]] + [t]
@@ -1960,7 +1964,7 @@ class Session:
 		for k in ("system_plus", "system_minus", "prompts"):
 			if src.get(k):
 				t[k] = list(src[k]) if isinstance(src[k], list) else src[k]
-		self.set_images(t, values if values and ("images_plus" in values or "images_minus" in values) else {**{f"images_{p}": IW.image_paths(src, p) for p in ("plus", "minus")}, **{f"poles_{p}": IW.pole_paths(src, p) for p in ("plus", "minus")}, "image_prompt": src.get("image_prompt")})
+		self.set_images(t, values if values and ("images_plus" in values or "images_minus" in values) else {**{f"images_{p}": IW.image_paths(src, p) for p in ("plus", "minus")}, **{f"poles_{p}": IW.pole_paths(src, p) for p in ("plus", "minus")}, "image_prompt": src.get("image_prompt"), "image_link": True})
 		save_custom([c for c in load_custom() if c["id"] != t["id"]] + [t])
 		self.reload_traits()
 		self.log(f"lever '{src['name']}' duplicated as '{t['name']}'")
@@ -1973,7 +1977,7 @@ class Session:
 			if values.get(k) is None:
 				continue
 			touched = True
-			pairs = IW.store_images(t["id"], pole, values[k])
+			pairs = IW.store_images(t["id"], pole, values[k], bool(values.get("image_link")))
 			marked = {os.path.normcase(os.path.abspath(p)) for p in values.get(f"poles_{pole}") or []}
 			names = [n for _s, n in pairs]
 			poles = [n for s, n in pairs if os.path.normcase(s) in marked]
@@ -2046,7 +2050,7 @@ class Session:
 		targets = {t: float(v) for t, v in (self.targets if targets is None else targets).items()}
 		custom = {c["id"]: c for c in load_custom()}
 		goals = [g for g in self.goals if GO.lever_id(g) in ids]
-		data = {"version": 1, "name": name, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "model": os.path.basename((self.info or {}).get("path", "")), "mode": mode if mode in ("dose", "target") else "dose", "strengths": {t: float(v) for t, v in strengths.items() if abs(float(v)) > 1e-9}, "targets": targets, "system": system or "", "traits": [custom[t] for t in sorted(ids | set(targets)) if t in custom], "goals": goals, "exempt": [t for t in (self.settings.get("guard_exempt") or []) if t in ids], "inactive": sorted(self.inactive())}
+		data = {"version": 1, "name": name, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "model": os.path.basename((self.info or {}).get("path", "")), "mode": mode if mode in ("dose", "target") else "dose", "strengths": {t: float(v) for t, v in strengths.items() if abs(float(v)) > 1e-9}, "targets": targets, "system": system or "", "traits": [custom[t] for t in sorted(ids | set(targets)) if t in custom], "goals": goals, "exempt": [t for t in (self.settings.get("guard_exempt") or []) if t in ids], "inactive": sorted(self.inactive()), **self.mix_state()}
 		path = PS.save(data)
 		self.log(f"preset '{name}' saved ({data['mode'].upper()} mode): {len(data['strengths'])} lever(s)" + (f", {len(targets)} target(s)" if targets else "") + f", {len(goals)} goal(s)" + (", system prompt" if system else "") + f" → {path}", "ok")
 		return {"path": path, "name": name}
@@ -2078,7 +2082,7 @@ class Session:
 		missing = sorted(t for t in wanted if GO.base_id(t) not in known)
 		ids = {d["id"] for d in self.trait_defs()}
 		targets = {t: float(v) for t, v in (data.get("targets") or {}).items() if t in ids} if "targets" in data else None
-		return {"name": data.get("name", "?"), "mode": data.get("mode") if data.get("mode") in ("dose", "target") else None, "strengths": {t: v for t, v in wanted.items() if GO.base_id(t) in known}, "targets": targets, "system": data.get("system") or "", "added": [t["name"] for t in added], "goals_added": g_added, "goals_kept": g_kept, "missing": missing, "exempt": sorted(set(data.get("exempt") or []) - ex), "inactive": list(data.get("inactive") or []) if "inactive" in data else None}
+		return {"name": data.get("name", "?"), "mode": data.get("mode") if data.get("mode") in ("dose", "target") else None, "strengths": {t: v for t, v in wanted.items() if GO.base_id(t) in known}, "targets": targets, "system": data.get("system") or "", "added": [t["name"] for t in added], "goals_added": g_added, "goals_kept": g_kept, "missing": missing, "exempt": sorted(set(data.get("exempt") or []) - ex), "inactive": list(data.get("inactive") or []) if "inactive" in data else None, "mix": data.get("mix") if data.get("mix") in MX.MODES else None, "mult": float(data["mult"]) if isinstance(data.get("mult"), (int, float)) else None}
 
 	def trait_by_id(self, tid):
 		d = next((d for d in self.defs if d["id"] == tid), None)
@@ -2677,7 +2681,7 @@ class Session:
 
 	def chat_config(self, seed):
 		active = {t: float(v) for t, v in self.strengths.items() if v}
-		return _jsonable({"strengths": active, "targets": dict(self.targets), "guard": self.guard_info(), "system": self.system_prompt, "sampling": dict(self.sampling), "model": os.path.basename((self.info or {}).get("path", "")) or (self.info or {}).get("name", ""), "seed": seed, "kinds": {t: {"kind": (self.levers.get(t) or {}).get("kind", "persona"), "carrier": (self.levers.get(t) or {}).get("carrier")} for t in active}})
+		return _jsonable({"strengths": active, "targets": dict(self.targets), "guard": self.guard_info(), "system": self.system_prompt, "sampling": dict(self.sampling), "model": os.path.basename((self.info or {}).get("path", "")) or (self.info or {}).get("name", ""), "seed": seed, **self.mix_state(), "kinds": {t: {"kind": (self.levers.get(t) or {}).get("kind", "persona"), "carrier": (self.levers.get(t) or {}).get("carrier")} for t in active}})
 
 	def retry(self, stop=None, live=True, pick=None):
 		before = list(self.history)

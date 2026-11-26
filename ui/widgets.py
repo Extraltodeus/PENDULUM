@@ -4058,6 +4058,7 @@ class SettingsDialog(EvaDialog):
 		mx.setCurrentIndex(max(0, mx.findData(settings.get("lever_mix") or "decoupled")))
 		row("lever_mix", "several levers at once", mx, "SUM: the levers' vectors are added; what they have in common is pushed once per lever, which can derail the model when several push together\nDECOUPLED: each lever is corrected so that its dose moves its own direction and not the others': the common part is counted once\nCAPPED: decoupled, and the whole never pushes harder than its strongest lever alone: more levers share the push instead of piling it up\nSUM · CLAMPED / DEC · CLAMPED: summed or decoupled, then capped value by value (layer × dimension): only the values where levers pile up are cut back\na lever alone is the same either way · exports with ONE FILE PER LEVER follow this choice\nthe MIX button of the LEVERS panel changes it too, through TO DO")
 		note("strength per kind of lever (words, images, goals): the STRENGTH × row of the LEVERS panel (× KINDS shows it)")
+		self.c_mixtag = check("export names end with the mixing mode and STRENGTH ×", settings.get("export_mix_tag", False), "added after the name you give when the export runs: SuperWriter with SUM and STRENGTH ×2 → SuperWriter_sum_x2\n×1 adds the mode only (SuperWriter_sum) · ×-1 → _xm1 · ×0.5 → _x05 · ×1.5 → _x15\nmodes: sum, dec (DECOUPLED), cap (CAPPED), sumclamp, decclamp")
 		tol = percent(coh["tolerance"])
 		self.tol_label = QLabel("")
 		self.tol_label.setFont(theme.mono(7.5))
@@ -4443,7 +4444,7 @@ class SettingsDialog(EvaDialog):
 			"convert_outtype": w["convert_outtype"].currentData() or "auto",
 			"vram_reserve_mb": int(w["vram_reserve_mb"].value()),
 			"dose_max": round(float(w["dose_max"].value()), 2),
-			"lever_mix": w["lever_mix"].currentData() or "decoupled",			"apply_delay": round(float(w["apply_delay"].value()), 1),
+			"lever_mix": w["lever_mix"].currentData() or "decoupled", "export_mix_tag": self.c_mixtag.isChecked(),			"apply_delay": round(float(w["apply_delay"].value()), 1),
 			"profile_mode": w["profile_mode"].currentData() or "read_write",
 			"load": {k: (int(w["load_" + k].currentData() or 0) if k == "main_gpu" else w["load_" + k].currentData()) for k in ("split_mode", "main_gpu", "flash_attn", "kv_type")},
 			"lens_repos": [r.strip() for r in w["lens_repos"].text().split(",") if r.strip()],
@@ -4708,7 +4709,12 @@ class TraitDialog(EvaDialog):
 			v.addWidget(lst, 1)
 			lst.add(self._trait.get(f"images_{pole}") or [], self._trait.get(f"poles_{pole}") or [])
 			self.img_lists[pole] = lst
-		v.addWidget(_note("click an image to make it a POLE: the lever leans on it most (every image counts, poles included)\nthe model only looks at them, no text is written · one side only: compared with no image\nthe images are copied into the working folder so the lever can be rebuilt on any model that sees"))
+		v.addWidget(_note("click an image to make it a POLE: the lever leans on it most (every image counts, poles included)\nthe model only looks at them, no text is written · one side only: compared with no image"))
+		self.img_link = tab_focus(QCheckBox("keep the images where they are (no copy)"))
+		self.img_link.setFont(theme.mono(8))
+		self.img_link.setChecked(bool(vision.get("link")))
+		self.img_link.setToolTip("checked: the lever keeps the path of each image, nothing is copied (handy to try several levers on the same images)\nmove or rename an image and the lever cannot be rebuilt from it any more\nunchecked: the images are copied into the working folder so the lever can be rebuilt on any model that sees\nimages already in the lever's folder stay there either way · remembered for the next lever")
+		v.addWidget(self.img_link)
 		self.img_total = _note("")
 		v.addWidget(self.img_total)
 		self._count_images()
@@ -4755,6 +4761,7 @@ class TraitDialog(EvaDialog):
 				v[f"images_{pole}"] = self.img_lists[pole].paths()
 				v[f"poles_{pole}"] = self.img_lists[pole].poles()
 			v["image_prompt"] = self.img_prompt.text().strip()
+			v["image_link"] = self.img_link.isChecked()
 			return v
 		v = {k: e.text().strip() for k, e in self.fields.items()}
 		for k in ("seeds_plus", "seeds_minus"):
@@ -4790,7 +4797,7 @@ class ExportDialog(EvaDialog):
 		self.name = QLineEdit(name)
 		self.name.setFont(theme.mono(9))
 		self.name.setPlaceholderText("persona name (folder under exports)")
-		self.name.setToolTip("the architecture and size of the model are always put before it, " + (f"{self.arch}_<name>" if self.arch else "<model>_<name>") + " (unless the name already starts with them)\nthey are read when the export runs: an export planned after a model load gets the name of that model")
+		self.name.setToolTip("the architecture and size of the model are always put before it, " + (f"{self.arch}_<name>" if self.arch else "<model>_<name>") + " (unless the name already starts with them)\nthey are read when the export runs: an export planned after a model load gets the name of that model\nwith the SETTINGS option on, the mixing mode and STRENGTH × go after it, also read when it runs (_sum_x2)")
 		lay.addWidget(self.name)
 		dose_row = QHBoxLayout()
 		dose_row.addWidget(_caption("GLOBAL DOSE"))

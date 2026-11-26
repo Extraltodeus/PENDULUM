@@ -39,7 +39,7 @@ def read(path):
 
 
 def from_export(data, path):
-	return {"name": data.get("name") or os.path.basename(os.path.dirname(path)), "created": data.get("created", ""), "model": os.path.basename(data.get("model") or "") or data.get("model_name", ""), "mode": "dose", "strengths": {k: float(v) for k, v in (data.get("strengths") or {}).items()}, "system": data.get("system_prompt") or "", "traits": [], "goals": [], "exempt": [], "path": path, "export": True}
+	return {"name": data.get("name") or os.path.basename(os.path.dirname(path)), "created": data.get("created", ""), "model": os.path.basename(data.get("model") or "") or data.get("model_name", ""), "mode": "dose", "strengths": {k: float(v) for k, v in (data.get("strengths") or {}).items()}, "system": data.get("system_prompt") or "", "traits": [], "goals": [], "exempt": [], "path": path, "export": True, **{k: data[k] for k in ("mix", "mult") if k in data}}
 
 
 def load_all():

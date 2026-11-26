@@ -186,9 +186,31 @@ def tagged(name, tag):
 	return f"{tag}_{name}" if name else tag
 
 
+MIX_TAGS = {"sum": "sum", "decoupled": "dec", "capped": "cap", "sum_clamped": "sumclamp", "dec_clamped": "decclamp"}
+
+
+def mix_suffix(mix, mult):
+	tag = MIX_TAGS.get(mix, mix or "")
+	v = round(float(mult), 2)
+	if abs(v - 1.0) < 1e-6:
+		return tag
+	num = f"{abs(v):g}".replace(".", "")
+	return f"{tag}_x{'m' if v < 0 else ''}{num}"
+
+
+def with_mix(name, state):
+	suf = mix_suffix(state["mix"], state["mult"])
+	name = (name or "").strip()
+	if not suf or name.lower().endswith("_" + suf.lower()) or name.lower() == suf.lower():
+		return name
+	return f"{name}_{suf}" if name else suf
+
+
 def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyui", prefix=None, split=False, tag=False):
 	baked = kind == "baked"
 	split = bool(split) and not baked
+	if tag and session.settings.get("export_mix_tag"):
+		name = with_mix(name, session.mix_state())
 	if tag:
 		name = tagged(name, model_tag(session.engine.info))
 	name = safe_name(name)
@@ -220,6 +242,7 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 		"lens": session.lens.name if session.lens else None,
 		"band": session.band,
 		"strengths": {k: v for k, v in session.strengths.items() if v},
+		**session.mix_state(),
 		"guard_scale": session.guard_scale,
 		"blame": dict(getattr(session, "blame", {}) or {}),
 		"dose": dose,
