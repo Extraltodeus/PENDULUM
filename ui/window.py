@@ -415,12 +415,9 @@ class MainWindow(Frameless, QMainWindow):
 		self.log = LogView()
 		self.log.trace_requested.connect(self.open_trace_at)
 		self.log_panel.body.addWidget(self.log)
-		row = QHBoxLayout()
-		row.addStretch(1)
 		self.b_trace = button("TRACE", "every test of the judge in detail: the test prompts, the steered replies, the judge's answers and scores, what the guard and the calibrations decided (Ctrl+T)")
 		self.b_trace.clicked.connect(self.open_trace)
-		row.addWidget(self.b_trace)
-		self.log_panel.body.addLayout(row)
+		self.log.set_corner(self.b_trace)
 		self.traces = []
 		self.trace_dlg = None
 		bh.addWidget(self.log_panel)

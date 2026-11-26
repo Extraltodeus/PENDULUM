@@ -2602,11 +2602,37 @@ class LogView(QTextBrowser):
 		self.restyle()
 		self.document().setMaximumBlockCount(400)
 		self.count = 0
+		self.corner = None
 		self.anchorClicked.connect(self._clicked)
 		self.highlighted.connect(self._hover)
 
 	def restyle(self):
 		self.setStyleSheet(f"QTextBrowser {{ background: {theme.PANEL}; border: none; color: {theme.MUTED}; }}")
+
+	def set_corner(self, w):
+		self.corner = w
+		w.setParent(self)
+		w.setStyleSheet(f"QPushButton:!hover {{ background: {theme.PANEL}; }}")
+		w.show()
+		self.place_corner()
+
+	def place_corner(self):
+		w = self.corner
+		if w is None:
+			return
+		w.adjustSize()
+		vp = self.viewport().geometry()
+		w.move(vp.right() - w.width() - 2, vp.bottom() - w.height() - 2)
+		w.raise_()
+		root = self.document().rootFrame()
+		fmt = root.frameFormat()
+		if abs(fmt.bottomMargin() - (w.height() + 4)) > 0.5:
+			fmt.setBottomMargin(w.height() + 4)
+			root.setFrameFormat(fmt)
+
+	def resizeEvent(self, e):
+		super().resizeEvent(e)
+		self.place_corner()
 
 	def add(self, text, level="info", t=None, link=""):
 		self.count += 1
