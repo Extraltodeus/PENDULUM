@@ -58,26 +58,20 @@ class StatusBox(QWidget):
 		line.setContentsMargins(0, 4, 0, 0)
 		line.setSpacing(8)
 		self.title = Elided()
-		self.clock = QLabel()
-		line.addWidget(self.title, 1)
+		self.side_title = QLabel()
+		self.side_detail = Elided()
+		self.clock = Elided()
+		self.clock.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+		self.title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+		line.addWidget(self.title)
+		line.addWidget(self.side_title)
+		line.addWidget(self.side_detail, 1)
 		line.addWidget(self.clock)
 		root.addLayout(line)
 		self.detail = Elided()
 		root.addWidget(self.detail)
 		self.bar = self.make_bar()
 		root.addWidget(self.bar)
-		side = QHBoxLayout()
-		side.setContentsMargins(0, 4, 0, 0)
-		side.setSpacing(8)
-		self.side_title = QLabel()
-		self.side_detail = Elided()
-		side.addWidget(self.side_title)
-		side.addWidget(self.side_detail, 1)
-		root.addLayout(side)
-		self.side_bar = self.make_bar()
-		root.addWidget(self.side_bar)
-		self.keep(self.side_title)
-		self.keep(self.side_detail)
 		root.addStretch(1)
 		self.ticker = QTimer(self)
 		self.ticker.setInterval(1000)
@@ -137,7 +131,6 @@ class StatusBox(QWidget):
 		for w in self.names + self.subs + [self.title, self.side_title, self.detail, self.clock, self.side_detail]:
 			w.setFixedHeight(QFontMetrics(w.font()).height() + 1)
 		self.bar.setStyleSheet(f"QProgressBar {{ background: {theme.LINE2}; border: none; }} QProgressBar::chunk {{ background: {theme.ACCENT}; }}")
-		self.side_bar.setStyleSheet(f"QProgressBar {{ background: {theme.LINE2}; border: none; }} QProgressBar::chunk {{ background: {theme.COOL}; }}")
 		self.key = None
 		self.set_state(self.hud)
 
@@ -176,14 +169,14 @@ class StatusBox(QWidget):
 			if not self.bar.maximum():
 				self.bar.setRange(0, 1000)
 			self.bar.setValue(int(1000 * max(0.0, min(1.0, prog))))
-		for w in (self.side_title, self.side_detail, self.side_bar):
+		for w in (self.side_title, self.side_detail):
 			w.setVisible(bool(side))
 		if side:
-			self.side_title.setText(side.get("title") or "")
+			self.side_title.setText(f"{side.get('title') or ''} {int(100 * max(0.0, min(1.0, side.get('progress') or 0.0)))}%")
 			self.side_detail.setText(side.get("detail") or "")
+			self.side_title.setToolTip(side.get("detail") or "")
 			self.color(self.side_title, theme.COOL2)
 			self.color(self.side_detail, theme.TEXT, 180)
-			self.side_bar.setValue(int(1000 * max(0.0, min(1.0, side.get("progress") or 0.0))))
 		self.tick()
 
 	def tick(self):
