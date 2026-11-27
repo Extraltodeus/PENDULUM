@@ -82,6 +82,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `plan.py` | TO DO list model (`Plan`, `Eta`), no Qt |
 | `todo.py` | TO DO panel |
 | `iris.py`, `evahud.py` | Persona iris (off-screen moderngl) and its NERV 2D overlay |
+| `status.py` | STATUS panel: the iris stage chain, title, clock and progress bars as plain Qt widgets (`StatusBox`, fed by `MainWindow.update_hud`, hidden by default) |
 | `sync.py` | INTENT / APPLIED / MEASURED sync views; `SyncBand(part=…)` draws one of the three sync panels, `SyncGroup` feeds them together |
 | `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
 | `mults.py` | STRENGTH × row: one signed multiplier for every lever (`ScaleSlider`, clickable scale) |

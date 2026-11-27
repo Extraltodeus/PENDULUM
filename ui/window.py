@@ -27,6 +27,7 @@ from ui.lensgrid import LensGridBox
 from ui.cloud import CloudBox
 from ui.shutdown import DELAYS, Shutdown
 from ui.snap import Snapper
+from ui.status import StatusBox
 from ui.models import ModelsWindow
 from ui.mults import MultBar, clean as mult_clean, summary as mult_summary
 from ui.mixview import LABELS as MIX_LABELS, MODES as MIX_MODES, MixDialog
@@ -433,6 +434,9 @@ class MainWindow(Frameless, QMainWindow):
 		self.cloud_panel.body.addWidget(self.cloud_box)
 		self.cloud.traitHovered.connect(self.on_cloud_hover)
 		self.cloud.traitPinned.connect(lambda k: self.on_pin("cloud", k >= 0))
+		self.status_panel = Panel("STATUS")
+		self.status_box = StatusBox()
+		self.status_panel.body.addWidget(self.status_box)
 		self.concept_panel = Panel("CONCEPTS")
 		self.concepts = ConceptList()
 		self.concept_panel.body.addWidget(self.concepts)
@@ -561,6 +565,7 @@ class MainWindow(Frameless, QMainWindow):
 		spots = [("todo", "TO DO", self.todo_panel, "top", 0, 210, "title"), ("iris", "PERSONA IRIS", self.iris_panel, "top", 1, 360, "title"), ("chat", "DIALOGUE", self.chat_panel, "top", 0, 300, "title"), ("levers", "LEVERS", self.levers_panel, "bottom", 5, 548, "title"), ("workspace", "WORKSPACE", self.ws_panel, "bottom", 3, 160, ""), ("lens", "LIVE LENS", self.lens_panel, "bottom", 3, 180, ""), ("concepts", "CONCEPTS", self.concept_panel, "bottom", 2, 140, ""), ("log", "RUN LOG", self.log_panel, "bottom", 3, 160, ""), ("judge", "JUDGE", self.judge_panel, "bottom", 3, 280, "")]
 		panels = [{"key": k, "label": label, "panel": p, "row": row, "stretch": s, "minw": mw, "menu": menu} for k, label, p, row, s, mw, menu in spots]
 		panels.insert(2, {"key": "cloud", "label": "CONCEPT CLOUD", "panel": self.cloud_panel, "row": "top", "stretch": 1, "minw": 300, "menu": "", "hidden": True})
+		panels.append({"key": "status", "label": "STATUS", "panel": self.status_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
@@ -3124,6 +3129,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def update_hud(self):
 		self.iris.hud = self.hud_state()
+		self.status_box.set_state(self.iris.hud)
 
 	def add_trace(self, e):
 		if e.get("kind") == "guard" and e.get("first") is None and not e.get("kept") and (e.get("coherence") or 0) >= (e.get("threshold") or 0) and self.busy != "align":
