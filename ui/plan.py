@@ -106,24 +106,40 @@ class Plan:
 		first = next((i for i in self.pending() if not i["instant"]), None)
 		return self.index(first) if first is not None else len(self.items)
 
-	def mergeable(self, kind):
+	def mergeable(self, kind, past=()):
 		pend = self.pending()
 		for k in range(len(pend) - 1, -1, -1):
 			it = pend[k]
 			if it["kind"] == kind:
 				return it
-			if not it["info"]:
+			if not it["info"] and it["kind"] not in past:
 				return None
 		return None
 
-	def after(self, item, kind):
+	def before_chats(self):
+		pend = self.pending()
+		first = None
+		for it in reversed(pend):
+			if it["kind"] == "chat":
+				first = it
+			elif not it["info"]:
+				break
+		return self.index(first) if first is not None else None
+
+	def past_chats(self, item):
+		k = self.index(item) + 1
+		while k < len(self.items) and (self.items[k]["state"] != "pending" or self.items[k]["kind"] == "chat"):
+			k += 1
+		return k
+
+	def after(self, item, kind, past=()):
 		k = self.index(item)
 		for it in self.items[k + 1:]:
 			if it["state"] != "pending":
 				continue
 			if it["kind"] == kind:
 				return it
-			if not it["info"]:
+			if not it["info"] and it["kind"] not in past:
 				return None
 		return None
 

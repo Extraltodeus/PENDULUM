@@ -350,6 +350,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.levers_panel.body.addLayout(mrow)
 		self.mult_bar = MultBar(config.load_settings().get("lever_mult"))
 		self.mult_bar.changed.connect(self.set_lever_mult)
+		self.mult_bar.changed.connect(lambda v: SFX.play("lever", round(float(v.get("all", 1.0)) * 10) / 20))
 		self.levers_panel.body.addWidget(self.mult_bar)
 		self.levers_panel.body.addWidget(self.lever_scroll, 1)
 		self.targets = {}
@@ -2045,18 +2046,18 @@ class MainWindow(Frameless, QMainWindow):
 		todo = sorted(self.apply_pending, key=lambda t: self.lever_name(t))
 		label = "apply levers: " + ", ".join(f"{self.lever_name(t)} {snap.get(t, 0.0):+.2f}" for t in todo[:4]) + ("…" if len(todo) > 4 else "") if todo else "apply the lever settings"
 		run = lambda s, st=dict(snap): s.set_strengths(st, self.worker.stop)
-		it = self.todo_plan.mergeable("levers") if at is None else None
+		it = self.todo_plan.mergeable("levers", ("chat",)) if at is None else None
 		if it is not None:
 			it.update(label=label, run=run, params={"strengths": snap})
 			it.pop("held", None)
 		else:
-			it = self.todo_plan.add("levers", label, run, {"strengths": snap}, model=self.model_path(), at=at)
+			it = self.todo_plan.add("levers", label, run, {"strengths": snap}, model=self.model_path(), at=self.todo_plan.before_chats() if at is None else at)
 		delay = 0.0 if go else self.apply_delay()
 		it["hold_until"] = time.monotonic() + delay if delay > 0 else 0.0
 		if go and not (self.todo_plan.auto or self.todo_plan.going):
 			self.todo_plan.until = it["id"]
-		if self.prefs.get("auto_measure", True) and any(snap.values()) and self.todo_plan.after(it, "measure") is None:
-			self.measure(at=self.todo_plan.index(it) + 1)
+		if self.prefs.get("auto_measure", True) and any(snap.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
+			self.measure(at=self.todo_plan.past_chats(it))
 		self.supersede_for(it, ("levers", "measure"))
 		self.plan_changed()
 		return it

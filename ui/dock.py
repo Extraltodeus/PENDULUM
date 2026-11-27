@@ -26,16 +26,20 @@ class StayMenu(QMenu):
 		super().mouseReleaseEvent(e)
 
 
+MARK_W = 22
+
+
 def mark_icon(state):
-	pm = QPixmap(14, 14)
+	pm = QPixmap(MARK_W, 14)
 	pm.fill(Qt.GlobalColor.transparent)
 	p = QPainter(pm)
 	p.setRenderHint(QPainter.RenderHint.Antialiasing)
 	p.setPen(QPen(theme.qc(theme.DIM if state == "off" else (theme.ACCENT if state == "here" else theme.MUTED)), 1))
-	p.drawRect(1, 1, 11, 11)
+	x = MARK_W - 14
+	p.drawRect(x + 1, 1, 11, 11)
 	if state != "off":
 		p.setPen(QPen(theme.qc(theme.ACCENT if state == "here" else theme.MUTED), 2))
-		p.drawPolyline([QPoint(3, 7), QPoint(6, 10), QPoint(11, 3)])
+		p.drawPolyline([QPoint(x + 3, 7), QPoint(x + 6, 10), QPoint(x + 11, 3)])
 	p.end()
 	return QIcon(pm)
 
@@ -974,6 +978,7 @@ class Dock(QObject):
 			host = (self.lives_in(key) if key is not None else self.host_at(gpos)) or "main"
 		m = StayMenu(self.host_win(host))
 		m.setFont(theme.ui(8))
+		m.setStyleSheet(f"QMenu {{ icon-size: {MARK_W}px; }}")
 		menu_title(m, f"PANELS · WINDOW {self.windows[host].number}" if host in self.windows else "PANELS")
 		items = []
 		for k, label in sorted(self.labels.items(), key=lambda kv: kv[1].lower()):

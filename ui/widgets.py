@@ -2410,7 +2410,7 @@ class LensHeat(QWidget):
 			self.n = self.HISTORY - 1
 			del self.frames[0]
 		for l in range(L):
-			self.img.setPixelColor(self.n, L - 1 - l, self._color(frame, l))
+			self.img.setPixelColor(self.n, l, self._color(frame, l))
 		self.n += 1
 		self.frames.append(frame)
 		if repaint:
@@ -2449,8 +2449,8 @@ class LensHeat(QWidget):
 		lo, hi = self.band or [-1, -1]
 		p.setPen(eva.pen(theme.ACCENT, 170, 1.0, Qt.PenStyle.DashLine) if eva.on() else QPen(theme.qc(theme.ACCENT, 90), 1))
 		if lo >= 0:
-			p.drawLine(QPointF(0, h - lo * ch), QPointF(w, h - lo * ch))
-			p.drawLine(QPointF(0, h - (hi + 1) * ch), QPointF(w, h - (hi + 1) * ch))
+			p.drawLine(QPointF(0, lo * ch), QPointF(w, lo * ch))
+			p.drawLine(QPointF(0, (hi + 1) * ch), QPointF(w, (hi + 1) * ch))
 		p.end()
 
 	def wheelEvent(self, e):
@@ -2467,7 +2467,7 @@ class LensHeat(QWidget):
 		L = len(self.frames[-1]["top"])
 		vis, start, count, cw = self._span()
 		c = start + int(e.position().x() / cw)
-		l = L - 1 - int(e.position().y() / (self.height() / L))
+		l = int(e.position().y() / (self.height() / L))
 		if start <= c < self.n and 0 <= l < L:
 			fr = self.frames[c]
 			tops = "  ".join(f"{s.strip() or repr(s)} {pp:.2f}" for s, pp in zip(fr["top"][l], fr["p"][l]))
@@ -4737,7 +4737,7 @@ class TraitDialog(EvaDialog):
 			lst.add(self._trait.get(f"images_{pole}") or [], self._trait.get(f"poles_{pole}") or [])
 			self.img_lists[pole] = lst
 		v.addWidget(_note("click an image to make it a POLE: the lever leans on it most (every image counts, poles included)\nthe model only looks at them, no text is written · one side only: compared with no image"))
-		self.img_link = tab_focus(QCheckBox("keep the images where they are (no copy)"))
+		self.img_link = tab_focus(QCheckBox("use paths (no copy)"))
 		self.img_link.setFont(theme.mono(8))
 		self.img_link.setChecked(bool(vision.get("link")))
 		self.img_link.setToolTip("checked: the lever keeps the path of each image, nothing is copied (handy to try several levers on the same images)\nmove or rename an image and the lever cannot be rebuilt from it any more\nunchecked: the images are copied into the working folder so the lever can be rebuilt on any model that sees\nimages already in the lever's folder stay there either way · remembered for the next lever")

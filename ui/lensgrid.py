@@ -297,7 +297,7 @@ class LensGrid(QAbstractScrollArea):
 		return bool(self.band) and self.band[0] <= self.layers[li] <= self.band[1]
 
 	def shown_rows(self):
-		every = list(range(len(self.layers) - 1, -1, -1))
+		every = list(range(len(self.layers)))
 		if self.pick is None:
 			return every
 		return [li for li in every if self.layers[li] in self.pick]
