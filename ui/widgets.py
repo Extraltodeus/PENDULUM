@@ -876,13 +876,17 @@ class ModeSwitch(QWidget):
 		if emit:
 			self.timer.start(16)
 		else:
-			self.pos = 1.0 if mode == ks[1] else 0.0
+			self.pos = float(ks.index(mode))
 		self.update()
 		if emit:
 			self.changed.emit(mode)
 
+	def seg_at(self, x):
+		n = len(self.MODES)
+		return max(0, min(n - 1, int(x / max(self.width() / n, 1))))
+
 	def _step(self):
-		goal = 1.0 if self.mode == self.keys()[1] else 0.0
+		goal = float(self.keys().index(self.mode))
 		self.pos += (goal - self.pos) * 0.32
 		if abs(goal - self.pos) < 0.01:
 			self.pos = goal
@@ -891,16 +895,17 @@ class ModeSwitch(QWidget):
 
 	def mousePressEvent(self, e):
 		if e.button() == Qt.MouseButton.LeftButton:
-			self.set_mode(self.keys()[1] if e.position().x() >= self.width() / 2 else self.keys()[0], True)
+			self.set_mode(self.keys()[self.seg_at(e.position().x())], True)
 
 	def keyPressEvent(self, e):
 		if e.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Left, Qt.Key.Key_Right):
-			self.set_mode(self.keys()[0] if self.mode == self.keys()[1] else self.keys()[1], True)
+			ks = self.keys()
+			self.set_mode(ks[(ks.index(self.mode) + (-1 if e.key() == Qt.Key.Key_Left else 1)) % len(ks)], True)
 			return
 		super().keyPressEvent(e)
 
 	def mouseMoveEvent(self, e):
-		h = 1 if e.position().x() >= self.width() / 2 else 0
+		h = self.seg_at(e.position().x())
 		if h != self.hover:
 			self.hover = h
 			self.update()
@@ -913,9 +918,10 @@ class ModeSwitch(QWidget):
 		p = QPainter(self)
 		p.setRenderHint(QPainter.RenderHint.Antialiasing)
 		r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-		half = r.width() / 2
+		n = len(self.MODES)
+		half = r.width() / n
 		nerv = eva.on()
-		c = theme.mix(theme.ACCENT, theme.CYAN, self.pos)
+		c = theme.mix(theme.ACCENT, theme.CYAN, self.pos / max(n - 1, 1))
 		knob = QRectF(r.left() + 2 + self.pos * (half - 1), r.top() + 2, half - 3, r.height() - 4)
 		if nerv:
 			p.fillRect(r, QColor(0, 0, 0))
@@ -934,7 +940,7 @@ class ModeSwitch(QWidget):
 		fm = QFontMetricsF(f)
 		for k, (key, label, _tip) in enumerate(self.MODES):
 			seg = QRectF(r.left() + k * half, r.top(), half, r.height())
-			on = (k == 1) == (self.pos >= 0.5)
+			on = int(round(self.pos)) == k
 			ink = theme.qc("#000000") if on else theme.qc(theme.TEXT if self.hover == k else theme.MUTED)
 			tw = fm.horizontalAdvance(label)
 			cy = seg.center().y()

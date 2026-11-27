@@ -12,8 +12,8 @@ from persona import layout as LO
 from ui import theme
 from ui.widgets import EvaDialog, button, tab_focus
 
-KINDS = {"measure": "JUDGE TESTS", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "JUDGE SELF-TEST", "goal": "GOAL CHECKS", "align": "ALIGNMENT", "matrix": "LEVER EFFECTS", "read_gain": "READ SCALE", "goal_scan": "GOAL READING", "layers": "LAYERS", "layout": "LEVER LAYOUT"}
-SHORT = {"measure": "TEST", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "SELF-TEST", "goal": "GOAL", "align": "ALIGN", "matrix": "EFFECTS", "read_gain": "READ SCALE", "goal_scan": "READ GOAL", "layers": "LAYERS", "layout": "LAYOUT"}
+KINDS = {"measure": "JUDGE TESTS", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "JUDGE SELF-TEST", "goal": "GOAL CHECKS", "align": "ALIGNMENT", "matrix": "LEVER EFFECTS", "read_gain": "READ SCALE", "goal_scan": "GOAL READING", "layers": "LAYERS", "layout": "LEVER LAYOUT", "aim": "AIM SEARCH"}
+SHORT = {"measure": "TEST", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "SELF-TEST", "goal": "GOAL", "align": "ALIGN", "matrix": "EFFECTS", "read_gain": "READ SCALE", "goal_scan": "READ GOAL", "layers": "LAYERS", "layout": "LAYOUT", "aim": "AIM"}
 LEVELS = {"1": "sensible", "2": "absurd but grammatical", "3": "broken", "4": "word salad"}
 
 
@@ -64,6 +64,9 @@ def headline(e):
 		return f"mix {e.get('lever')}: reading ×{e.get('total', e.get('gain', 1.0)):.2f}" + (f" · r = {e['corr']:.2f}" if e.get("corr") is not None else "")
 	if k == "layout":
 		return LO.text(e)
+	if k == "aim":
+		c = e.get("chosen") or {}
+		return f"'{e.get('lever')}' → L{c.get('layers', [0])[0]}–L{c.get('layers', [0])[-1]} ({len(c.get('layers') or [])} layers) · moved {c.get('moved', 0):+.2f}, others {c.get('others', 0):.2f}"
 	if k == "layers":
 		return f"levers cut on {layer_text(e.get('off'))}" if e.get("off") else "levers on every layer"
 	if k == "read_gain":
@@ -224,6 +227,12 @@ class TraceDialog(EvaDialog):
 			out.append(f"<p><span style='color:{theme.ERR}'>LAYERS CUT</span> {mute('the levers did not act on ' + esc(layer_text(e['layers_off'])) + ' (WORKSPACE)')}</p>")
 		if e.get("layout") and k != "layout":
 			out.append(f"<p><span style='color:{theme.NEON}'>LAYOUT</span> {mute(esc(LO.text(e['layout'])))}</p>")
+		if k == "aim":
+			c = e.get("chosen") or {}
+			rows = "".join(f"<tr><td>L{t['layers'][0]}–L{t['layers'][-1]}</td><td>{len(t['layers'])}</td><td>{t['moved']:+.3f}</td><td>{t['others']:.3f}</td><td>{'<b>' if t['layers'] == c.get('layers') else ''}{t['score']:+.3f}{'</b>' if t['layers'] == c.get('layers') else ''}</td></tr>" for t in sorted(e.get("tried") or [], key=lambda t: (t["layers"][0], len(t["layers"]))))
+			out.append(f"<table cellspacing='0' cellpadding='3'><tr>{''.join(f'<th align=left>{mute(h)}</th>' for h in ('window', 'layers', 'trait moved', 'others moved', 'score'))}</tr>{rows}</table>")
+			out.append(f"<p>{mute('every window pushed at the same KL ' + format(e.get('kl', 0), '.2f') + ' and read on the quick profile · score = trait moved − ' + format(e.get('penalty', 0.5), 'g') + ' × others moved (mean) · the best one is kept for this lever on this model')}</p>")
+			return "".join(out)
 		if k == "layout":
 			out.append(f"<p>{mute(esc(LO.TIPS[LO.clean(e)['place']]))}<br>{mute(esc(LO.TIPS[LO.clean(e)['weight']]))}</p>")
 			return "".join(out)

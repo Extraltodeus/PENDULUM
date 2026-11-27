@@ -61,6 +61,10 @@ LEVER_TYPES = ("words", "images", "goals")
 OVERCOUNT = 1.5
 SEED_LOCK = 42
 READ_GAIN_DEFAULT = 1.6
+AIM_PENALTY = 0.5
+AIM_SCAN = 5
+AIM_STEP = 3
+AIM_WIDTHS = (3, 5, 7, 9)
 MIX_DRIFT = 0.5
 
 
@@ -280,9 +284,12 @@ class Session:
 			self.judged.pop(tid, None)
 			return True
 		place, weight = self.layout["place"], self.layout["weight"]
-		layers = LV.pick_layers(lever.get("sep") or {}, self.band, early=place == "early", have=lever["dirs"])
-		want_all = LV.pick_layers(lever.get("sep") or {}, self.band, early=place == "early")
-		if layers != want_all or not layers:
+		sep = lever.get("sep") or {}
+		if place == "early":
+			short = LV.pick_layers(sep, self.band, early=True, have=lever["dirs"]) != LV.pick_layers(sep, self.band, early=True)
+		else:
+			short = any(l not in lever["dirs"] for l in sep if self.band[0] <= l <= self.band[1])
+		if short or not LV.pick_layers(sep, self.band, early=place == "early", have=lever["dirs"]):
 			old = self.levers.pop(tid)
 			try:
 				new = self.ensure_lever(tid, stop, gen=False)
@@ -294,6 +301,7 @@ class Session:
 				return False
 			self.keep_old(old, new)
 			return True
+		layers = self.place_layers(tid, lever, stop)
 		lever["layers"] = layers
 		w = LO.weights(lever.get("sep") or {}, layers, weight)
 		if w:
@@ -311,6 +319,83 @@ class Session:
 		lever["layout"] = want
 		self.judged.pop(tid, None)
 		return True
+
+	def place_layers(self, tid, lever, stop=None):
+		place = self.layout["place"]
+		if place == "aim":
+			got = self.aim_search(tid, lever, stop)
+			if got:
+				return got
+			self.log(f"'{(self.trait_by_id(tid) or {}).get('name', tid)}': AIM needs a lever that is measured (with words on both sides) · placed as BAND", "warn")
+		return LV.pick_layers(lever.get("sep") or {}, self.band, early=place == "early", have=lever.get("dirs"))
+
+	def at_kl(self, vecs, target=LV.TARGET_KL):
+		if self.probe is None:
+			self.probe = LV.KLProbe(self.engine, self.readout)
+		a, b = 1e-4, 64.0
+		for _ in range(20):
+			m = (a * b) ** 0.5
+			if self.probe.kl({l: v * m for l, v in vecs.items()}) > target:
+				b = m
+			else:
+				a = m
+		return {l: (v * a).astype(np.float32) for l, v in vecs.items()}
+
+	def aim_ref(self, stop=None):
+		key = (self.system_prompt, self.profile_mode())
+		ref = getattr(self, "_aim_ref", None)
+		if ref is None or ref[0] != key:
+			ref = (key, self.scores_with({}, stop))
+			self._aim_ref = ref
+		return ref[1]
+
+	def aim_search(self, tid, lever, stop=None):
+		lo, hi = self.band
+		cached = lever.get("aim")
+		if cached and cached.get("band") == [lo, hi] and cached.get("layers"):
+			return list(cached["layers"])
+		ids = list(self.scorer.ids) if self.scorer is not None else []
+		dirs = lever.get("dirs") or {}
+		have = [l for l in range(lo, hi + 1) if l in dirs]
+		if tid not in ids or len(have) < 3:
+			return None
+		ix = ids.index(tid)
+		base = self.aim_ref(stop)
+		name = (self.trait_by_id(tid) or {}).get("name", tid)
+		self.log(f"AIM: looking for where '{name}' works best (windows of L{lo}–L{hi} at the same KL, read on the quick profile)…")
+		tried = {}
+
+		def window(start, width):
+			start = max(lo, min(start, hi - width + 1))
+			return [l for l in range(start, start + width) if l in dirs]
+
+		def score(ls):
+			k = tuple(ls)
+			if not ls or k in tried:
+				return
+			check(stop)
+			probe = dict(lever, layers=list(ls))
+			probe.pop("weights", None)
+			vecs = self.at_kl(LV.unit_vectors(probe))
+			d = self.scores_with(vecs, stop) - base
+			moved = float(d[ix])
+			others = float(np.mean(np.abs(np.delete(d, ix)))) if len(d) > 1 else 0.0
+			tried[k] = {"layers": list(ls), "moved": round(moved, 4), "others": round(others, 4), "score": round(moved - AIM_PENALTY * others, 4)}
+
+		span = hi - lo + 1
+		width = min(AIM_SCAN, span)
+		for start in sorted(set(list(range(lo, hi - width + 2, AIM_STEP)) + [hi - width + 1])):
+			score(window(start, width))
+		best = max(tried.values(), key=lambda t: t["score"])
+		center = (best["layers"][0] + best["layers"][-1]) // 2
+		for w in AIM_WIDTHS:
+			if w <= span:
+				score(window(center - w // 2, w))
+		best = max(tried.values(), key=lambda t: t["score"])
+		lever["aim"] = {"band": [lo, hi], "layers": best["layers"], "tried": list(tried.values())}
+		self.trace("aim", context=f"AIM: where '{name}' works best", lever=name, chosen=best, tried=list(tried.values()), kl=LV.TARGET_KL, penalty=AIM_PENALTY)
+		self.log(f"  '{name}' aimed at L{best['layers'][0]}–L{best['layers'][-1]} ({len(best['layers'])} layers): its trait {best['moved']:+.2f}, the others {best['others']:.2f} on average ({len(tried)} windows tried)", "ok")
+		return list(best["layers"])
 
 	def keep_old(self, old, new):
 		new["dirs"].update(old.get("dirs") or {})
@@ -1135,8 +1220,8 @@ class Session:
 			ex = LV.extract(self.engine, trait, self.band, stop=stop, on_progress=progress, prompts=trait.get("prompts"))
 		if ex is None:
 			return None
-		layers = LV.pick_layers(ex["sep"], self.band, early=self.layout["place"] == "early")
-		lever = {"layers": layers, "dirs": dict(ex["dirs"]), "norm": dict(ex["norm"]), "sep": {l: ex["sep"][l] for l in ex["sep"]}, "samples": ex["samples"], "sig": signature(trait), "layout": LO.key(self.layout)}
+		lever = {"layers": [], "dirs": dict(ex["dirs"]), "norm": dict(ex["norm"]), "sep": {l: ex["sep"][l] for l in ex["sep"]}, "samples": ex["samples"], "sig": signature(trait), "layout": LO.key(self.layout)}
+		layers = lever["layers"] = self.place_layers(tid, lever, stop)
 		w = LO.weights(lever["sep"], layers, self.layout["weight"])
 		if w:
 			lever["weights"] = w
