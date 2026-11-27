@@ -141,6 +141,10 @@ class FloatWindow(Frameless, QWidget):
 		e.ignore()
 		self.dock.set_shown(self.key, False)
 
+	def keyPressEvent(self, e):
+		if not self.dock.win.shortcut_key(e):
+			super().keyPressEvent(e)
+
 	def hideEvent(self, e):
 		self.edge_filter._set(None)
 		super().hideEvent(e)
@@ -258,6 +262,10 @@ class PanelWindow(Frameless, QWidget):
 	def closeEvent(self, e):
 		e.ignore()
 		QTimer.singleShot(0, lambda: self.dock.close_window(self.key))
+
+	def keyPressEvent(self, e):
+		if not self.dock.win.shortcut_key(e):
+			super().keyPressEvent(e)
 
 	def contextMenuEvent(self, e):
 		if not self.dock.over_panel(e.globalPos(), self.key):

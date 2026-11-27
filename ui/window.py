@@ -346,6 +346,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.layer_saved = []
 		self.layer_on = bool(config.load_settings().get("layer_mask", True))
 		self.layer_applied = []
+		self.ws_push_by = {}
 		self.b_mix = button("MIX", "")
 		self.b_mix.clicked.connect(lambda: self.mix_menu(self.b_mix.mapToGlobal(QPoint(0, self.b_mix.height()))))
 		mrow.addWidget(self.b_mix)
@@ -1086,6 +1087,14 @@ class MainWindow(Frameless, QMainWindow):
 		self.notice_box = box
 
 	def keyPressEvent(self, e):
+		if not self.shortcut_key(e):
+			super().keyPressEvent(e)
+
+	def shortcut_key(self, e):
+		ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
+		if self.sender_window(e) and ((ctrl and e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)) or (ctrl and e.key() == Qt.Key.Key_R) or e.key() == Qt.Key.Key_F5):
+			(self.apply_key if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) else self.chat._retry)()
+			return True
 		if e.key() == Qt.Key.Key_Comma and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
 			self.open_settings()
 		elif e.key() == Qt.Key.Key_M and e.modifiers() & Qt.KeyboardModifier.ControlModifier and e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
@@ -1111,7 +1120,12 @@ class MainWindow(Frameless, QMainWindow):
 		elif e.key() == Qt.Key.Key_Escape:
 			self.cancel()
 		else:
-			super().keyPressEvent(e)
+			return False
+		return True
+
+	def sender_window(self, e):
+		w = QApplication.focusWidget()
+		return w is not None and w.window() is not self
 
 	def submit(self, name, fn, label="", key=None, front=False, soft=False, on_drop=None):
 		jid = self.worker.submit(name, fn, label or JOB_LABELS.get(name, name), key, front, soft, on_drop)
@@ -2731,6 +2745,10 @@ class MainWindow(Frameless, QMainWindow):
 		self.refocus()
 
 	def use_layer_info(self, p):
+		if "push" in p or "layer_off" in p:
+			self.ws_push_by = dict(p.get("push_by") or {})
+			self.ws_chart.set_push(p.get("push"))
+			self.refocus()
 		if "layer_off" not in p:
 			return
 		self.layer_saved = sorted(int(l) for l in p.get("layer_off") or [])
@@ -2741,7 +2759,12 @@ class MainWindow(Frameless, QMainWindow):
 
 	def highlight_layers(self, tid):
 		lv = self.levers.get(tid) if tid else None
-		self.ws_chart.set_data(self.snap.get("workspace"), self.snap.get("band"), lv["layers"] if lv else [])
+		if not lv:
+			self.ws_chart.set_lever(None)
+			return
+		by = self.ws_push_by.get(tid)
+		push, at = (by, "as applied") if by else (lv.get("shape") or {}, "at +1, not applied")
+		self.ws_chart.set_lever({"name": self.lever_name(tid), "push": push, "at": at} if push else None)
 
 	def use_unloaded(self, p):
 		p = p or {}
@@ -3167,6 +3190,9 @@ class MainWindow(Frameless, QMainWindow):
 				self.grid.clear()
 				self.goal_scores = {}
 				self.layer_saved, self.layer_applied, self.layer_cut = [], [], []
+				self.ws_push_by = {}
+				self.ws_chart.set_push({})
+				self.ws_chart.set_lever(None)
 				self.show_layers()
 			elif not p.get("loaded"):
 				self.use_unloaded(p)

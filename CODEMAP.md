@@ -85,7 +85,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
 | `mults.py` | STRENGTH × row: one signed multiplier for every lever (`ScaleSlider`, clickable scale) |
 | `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog (lever list, pairs with a verdict and the DECOUPLED/SUM push, words) |
-| `widgets.py` → `WorkspaceChart` | WORKSPACE panel: bars per layer with numbers, hover readout, click / press-and-slide to cut the levers on layers, right-click presets |
+| `widgets.py` → `WorkspaceChart` | WORKSPACE panel: persistence bars, output line, PUSH strip (applied push per layer as a share of the residual norm, `Session.push_info`; a hovered lever shows its own, `shape` at +1 when not applied), one-line readout on top, click / press-and-slide to cut the levers on layers, right-click presets |
 | `lensgrid.py` | LENS GRID panel: layers × tokens (tokens above and below), hover card (Shift freezes it), lever tint, pinned token, layer strip (`LayerStrip`: numbered buttons, press-and-slide painting; picked layers are read live through `Session.chat(pick=)`), WORKSPACE ONLY switches the outside ones |
 | `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, pinned words, search, vocabulary hits from `Session.vocab_find` (`CloudBox`) |
 | `goals.py` | GOALS dialog |
@@ -129,6 +129,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **Image levers**: an `images_*` entry is a file name in the lever's folder or an absolute path (images kept in place, `store_images(link=True)`).
 - **Iris**: shows the active levers only (`MainWindow.iris_keep`), the default ones when none is active; its indices are those of `iris.state["traits"]`, not `snap["traits"]`.
 - **Waiting jobs**: a load emits `state_preview` (the saved sliders of that model, read from disk) right after the unload; a new lever gets a provisional row (`MainWindow.fresh`) until `add_trait` has run, and its `build` is planned with it.
+- **Keys**: `MainWindow.shortcut_key` holds the shortcuts; floating and extra windows forward their unhandled keys to it.
 - **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.
 - **Row widths**: `Dock.fit_mins` scales the minimum widths of a row to the screen (handles included) after every visibility change, else Qt widens the window past the screen.
 - **Row heights**: `MainWindow.row_h` + `apply_rows`; the middle row keeps its height, the two others share the rest.

@@ -2246,24 +2246,26 @@ class LeverTable(QWidget):
 
 class WorkspaceChart(QWidget):
 	cut = Signal(list)
-	FOOT = 16
+	TOP = 17
+	PUSH = 12
+	FOOT = 15
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
 		self.setMouseTracking(True)
 		self.ws = None
 		self.band = None
-		self.hl = []
 		self.off = set()
 		self.applied = set()
 		self.live = False
 		self.hover = None
 		self.paint = None
 		self.last = None
+		self.push = {}
+		self.lever = None
 
 	def set_data(self, ws, band, highlight=None):
 		self.ws, self.band = ws, band
-		self.hl = highlight or []
 		n = self.n()
 		self.off = {l for l in self.off if l < n}
 		self.update()
@@ -2279,8 +2281,29 @@ class WorkspaceChart(QWidget):
 			self.applied = {int(l) for l in applied}
 		self.update()
 
+	def set_push(self, push):
+		self.push = {int(l): float(v) for l, v in (push or {}).items()}
+		self.update()
+
+	def set_lever(self, lever):
+		self.lever = None if not lever else dict(lever, push={int(l): float(v) for l, v in (lever.get("push") or {}).items()})
+		self.update()
+
 	def n(self):
 		return len(self.ws["autocorr"]) if self.ws else 0
+
+	def col(self, c, a=255):
+		return eva.col(c, a) if eva.on() else theme.qc(c, a)
+
+	def font(self, bold=False):
+		return eva.font(10, 700 if bold else 600) if eva.on() else theme.mono(7)
+
+	def geo(self):
+		w, h = self.width(), self.height()
+		top = self.TOP if h >= 90 else 0
+		ph = max(self.PUSH, int(h * 0.13))
+		bars = max(10.0, h - top - ph - self.FOOT - 2)
+		return {"w": w, "bw": w / max(self.n(), 1), "top": top, "bars": bars, "push": top + bars + 2, "ph": ph, "foot": top + bars + 2 + ph}
 
 	def layer_at(self, x):
 		n = self.n()
@@ -2289,118 +2312,198 @@ class WorkspaceChart(QWidget):
 		l = int(x / max(self.width() / n, 1e-6))
 		return l if 0 <= l < n else None
 
+	def region(self, l):
+		lo, hi = self.band or [-1, -1]
+		return "WORKSPACE" if lo <= l <= hi else ("EARLY" if l < lo else "LATE")
+
+	def cut_color(self, l):
+		return theme.ERR if l in self.applied else theme.WARN
+
+	def band_color(self):
+		return theme.NEON if eva.on() else theme.ACCENT2
+
+	def pct(self, v):
+		return f"{v * 100:.1f}%" if abs(v) < 0.1 else f"{v * 100:.0f}%"
+
+	def push_color(self):
+		return theme.CYAN
+
+	def lever_push(self):
+		return (self.lever or {}).get("push") or {}
+
+	def layer_tokens(self, l):
+		ws = self.ws
+		cut = l in self.off
+		pl = self.lever_push().get(l)
+		toks = [(f"L{l}", theme.TEXT, 0), (self.region(l), self.band_color() if self.region(l) == "WORKSPACE" else theme.MUTED, 1)]
+		if cut:
+			toks.append(("CUT" + (" · planned" if l not in self.applied else ""), self.cut_color(l), 0))
+		toks += [(f"persistence {self.pct(max(0.0, ws['autocorr'][l]))}", theme.ACCENT, 2), (f"output {self.pct(ws['agree_top5'][l])}", theme.COOL2, 3)]
+		if self.push.get(l):
+			toks.append((f"push {self.pct(self.push[l])}", self.push_color(), 2))
+		if pl:
+			toks.append((f"{self.lever['name']} {self.pct(pl)}", theme.ACCENT2, 1))
+		if self.live:
+			toks.append(("click: " + ("give back" if cut else "cut"), theme.MUTED, 4))
+		return toks
+
+	def legend_tokens(self):
+		lo, hi = self.band or [0, 0]
+		if self.lever and self.lever_push():
+			lp = self.lever_push()
+			top = max(lp, key=lp.get)
+			return [(self.lever["name"], theme.ACCENT2, 0), (f"L{min(lp)}–L{max(lp)}", theme.TEXT, 0), (f"peak L{top} {self.pct(lp[top])}", theme.ACCENT2, 1), (self.lever.get("at", ""), theme.MUTED, 2)]
+		toks = [("persistence", theme.ACCENT, 0), ("output", theme.COOL2, 1), (f"workspace L{lo}–L{hi}", self.band_color(), 2)]
+		if self.push:
+			toks.append(("push", self.push_color(), 1))
+		if self.off:
+			toks.append((f"{len(self.off)} cut", theme.ERR, 0))
+		return toks
+
+	def fit(self, toks, f, room):
+		fm = QFontMetricsF(f)
+		sep = fm.horizontalAdvance("  ")
+		keep = list(toks)
+		while keep and sum(fm.horizontalAdvance(t) for t, _c, _p in keep) + sep * (len(keep) - 1) > room:
+			worst = max(range(len(keep)), key=lambda i: (keep[i][2], i))
+			if keep[worst][2] == 0:
+				break
+			keep.pop(worst)
+		return keep, len(keep) < len(toks)
+
+	def draw_tokens(self, p, toks, x, y, h, f, right=False):
+		fm = QFontMetricsF(f)
+		sep = fm.horizontalAdvance("  ")
+		total = sum(fm.horizontalAdvance(t) for t, _c, _p in toks) + sep * (len(toks) - 1)
+		x = max(2.0, x - total) if right else x
+		p.setFont(f)
+		for t, c, _p in toks:
+			p.setPen(self.col(c, 235))
+			p.drawText(QRectF(x, y, fm.horizontalAdvance(t) + 2, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, t)
+			x += fm.horizontalAdvance(t) + sep
+
+	def draw_top(self, p, g):
+		if not g["top"]:
+			return
+		f = self.font()
+		toks, _cut = self.fit(self.top_tokens(), f, g["w"] - 6)
+		self.draw_tokens(p, toks, 3, 0, g["top"], f)
+
+	def top_tokens(self):
+		return self.layer_tokens(self.hover) if self.hover is not None else self.legend_tokens()
+
+	def bar_rect(self, l, g, v):
+		hb = g["bars"]
+		return QRectF(l * g["bw"] + 1, g["top"] + hb - v * (hb - 4), max(g["bw"] - 2, 1), v * (hb - 4))
+
+	def heights(self):
+		auto = self.ws["autocorr"]
+		top = max(max(auto), 1e-6)
+		return [max(0.0, a) / top for a in auto]
+
+	def draw_bars(self, p, g):
+		L = self.n()
+		lo, hi = self.band or [0, 0]
+		bw, t, hb = g["bw"], g["top"], g["bars"]
+		band = QRectF(lo * bw, t, (hi - lo + 1) * bw, hb)
+		p.fillRect(band, self.col(theme.ACCENT, 20 if eva.on() else 18))
+		lp = self.lever_push()
+		top_lp = max(lp.values()) if lp else 0.0
+		for l, v in lp.items():
+			if 0 <= l < L and top_lp > 0:
+				p.fillRect(QRectF(l * bw, t, bw, hb), self.col(theme.ACCENT2, int(18 + 50 * v / top_lp)))
+		hs = self.heights()
+		for l in range(L):
+			inb = lo <= l <= hi
+			r = self.bar_rect(l, g, hs[l])
+			if l in self.off:
+				c = self.cut_color(l)
+				p.fillRect(QRectF(l * bw, t, bw, hb), self.col(c, 22))
+				p.fillRect(r, self.col(c, 40))
+				continue
+			if eva.on():
+				p.fillRect(r, eva.col(theme.ACCENT if inb else theme.HANDLE, 235 if inb else 160))
+			else:
+				p.fillRect(r, theme.qc(theme.ACCENT if inb else theme.MUTED, 200 if inb else 120))
+		if eva.on():
+			p.setPen(eva.pen("#000000", 255, 1.0))
+			for y in range(int(t) + 3, int(t + hb), 4):
+				p.drawLine(QPointF(0, y + 0.5), QPointF(g["w"], y + 0.5))
+			p.fillRect(QRectF(0, t + hb, g["w"], 1), eva.col(theme.ACCENT, 150))
+			eva.brackets(p, band, theme.NEON, 200, 6.0, 1.2)
+		self.draw_off(p, g, hs)
+		a5 = self.ws["agree_top5"]
+		p.setPen(QPen(self.col(theme.COOL2, 230), 1.5 if eva.on() else 1.4))
+		pts = [QPointF(l * bw + bw / 2, t + hb - a5[l] * (hb - 4)) for l in range(L)]
+		for i in range(L - 1):
+			p.drawLine(pts[i], pts[i + 1])
+
+	def draw_off(self, p, g, hs):
+		bw, t, hb = g["bw"], g["top"], g["bars"]
+		for l in sorted(self.off):
+			if l >= len(hs):
+				continue
+			c = self.cut_color(l)
+			p.setPen(QPen(self.col(c, 230), 1.2))
+			p.setBrush(Qt.BrushStyle.NoBrush)
+			p.drawRect(self.bar_rect(l, g, hs[l]).adjusted(0.6, 0.6, -0.6, 0))
+			p.setPen(QPen(self.col(c, 230), 1.4))
+			cx, cy, k = l * bw + bw / 2, t + hb / 2, min(bw * 0.3, 6.0)
+			p.drawLine(QPointF(cx - k, cy - k), QPointF(cx + k, cy + k))
+			p.drawLine(QPointF(cx - k, cy + k), QPointF(cx + k, cy - k))
+		for l in sorted(self.applied - self.off):
+			p.fillRect(QRectF(l * bw + 1, t + hb - 2, max(bw - 2, 1), 2), self.col(theme.WARN, 240))
+
+	def draw_push(self, p, g):
+		L = self.n()
+		bw, y, ph = g["bw"], g["push"], g["ph"] - 2
+		p.fillRect(QRectF(0, y, g["w"], ph), self.col(theme.LINE, 120))
+		lp = self.lever_push()
+		top = max(list(self.push.values()) + list(lp.values()) + [1e-9])
+		for l in range(L):
+			v = self.push.get(l, 0.0)
+			if v > 0:
+				hh = max(1.5, ph * v / top)
+				p.fillRect(QRectF(l * bw + 1, y + ph - hh, max(bw - 2, 1), hh), self.col(self.push_color(), 70 if lp else 220))
+			v = lp.get(l, 0.0)
+			if v > 0:
+				hh = max(1.5, ph * v / top)
+				p.fillRect(QRectF(l * bw + 2, y + ph - hh, max(bw - 4, 1), hh), self.col(theme.ACCENT2, 235))
+
 	def label_step(self, bw, tw):
 		for k in (1, 2, 4, 5, 10, 20):
 			if k * bw >= tw + 4:
 				return k
 		return 50
 
-	def cut_color(self, l):
-		return theme.ERR if l in self.applied else theme.WARN
-
-	def bar_rect(self, l, bw, h, v):
-		return QRectF(l * bw + 1, h - v * (h - 6), max(bw - 2, 1), v * (h - 6))
-
-	def draw_bar(self, p, l, bw, h, v, fill):
-		r = self.bar_rect(l, bw, h, v)
-		if l not in self.off:
-			p.fillRect(r, fill)
-			return
-		col = eva.col if eva.on() else theme.qc
-		c = self.cut_color(l)
-		p.fillRect(QRectF(l * bw, 0, bw, h), col(c, 22))
-		p.fillRect(r, col(c, 40))
-
-	def draw_off(self, p, bw, h):
-		col = eva.col if eva.on() else theme.qc
-		auto = self.ws["autocorr"]
-		top = max(max(auto), 1e-6)
-		for l in sorted(self.off):
-			c = self.cut_color(l)
-			p.setPen(QPen(col(c, 230), 1.2))
-			p.setBrush(Qt.BrushStyle.NoBrush)
-			p.drawRect(self.bar_rect(l, bw, h, max(0.0, auto[l]) / top).adjusted(0.6, 0.6, -0.6, 0))
-			p.setPen(QPen(col(c, 230), 1.4))
-			cx, cy, k = l * bw + bw / 2, h / 2, min(bw * 0.3, 6.0)
-			p.drawLine(QPointF(cx - k, cy - k), QPointF(cx + k, cy + k))
-			p.drawLine(QPointF(cx - k, cy + k), QPointF(cx + k, cy - k))
-			p.fillRect(QRectF(l * bw + 1, h - 2, max(bw - 2, 1), 2), col(c, 240))
-		for l in sorted(self.applied - self.off):
-			p.fillRect(QRectF(l * bw + 1, h - 2, max(bw - 2, 1), 2), col(theme.WARN, 240))
-
-	def draw_hover(self, p, bw, h, f):
-		l = self.hover
-		if l is None:
-			return
-		col = (lambda c, a: eva.col(c, a)) if eva.on() else (lambda c, a: theme.qc(c, a))
-		p.setPen(QPen(col(theme.TEXT, 170), 1.0))
-		p.setBrush(Qt.BrushStyle.NoBrush)
-		p.drawRect(QRectF(l * bw + 0.5, 0.5, bw - 1, h - 1))
-		lo, hi = self.band or [-1, -1]
-		state = ("CUT" if l in self.off else "ON") + (" (planned)" if (l in self.off) != (l in self.applied) else "")
-		text = f"L{l} · " + ("band" if lo <= l <= hi else ("before the band" if l < lo else "after the band")) + f" · levers {state}"
-		if self.live:
-			text += " · click: " + ("on" if l in self.off else "cut")
-		p.setFont(f)
-		fm = QFontMetricsF(f)
-		w = fm.horizontalAdvance(text) + 10
-		x = min(max(2.0, l * bw + bw / 2 - w / 2), max(2.0, self.width() - w - 2))
-		box = QRectF(x, 2, w, fm.height() + 4)
-		p.fillRect(box, col(theme.BG, 225))
-		p.setPen(col(self.cut_color(l) if l in self.off else theme.TEXT, 240))
-		p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
-
-	def draw_foot(self, p, bw, h, f):
+	def draw_foot(self, p, g):
 		n = self.n()
 		lo, hi = self.band or [-1, -1]
+		bw, y = g["bw"], g["foot"]
+		f = self.font(True)
 		p.setFont(f)
 		fm = QFontMetricsF(f)
 		k = self.label_step(bw, fm.horizontalAdvance(str(n - 1)))
-		col = (lambda c, a: eva.col(c, a)) if eva.on() else (lambda c, a: theme.qc(c, a))
-		band_c = theme.NEON if eva.on() else theme.ACCENT2
 		shown = [l for l in range(n) if l % k == 0 or l in (lo, hi, n - 1) or l == self.hover or l in self.off]
 		taken = []
 		for l in sorted(shown, key=lambda l: (l != self.hover, l not in (lo, hi), l not in self.off, l)):
 			t = str(l)
 			tw = fm.horizontalAdvance(t)
-			x = l * bw + bw / 2 - tw / 2
-			x = min(max(x, 0.0), self.width() - tw)
+			x = min(max(l * bw + bw / 2 - tw / 2, 0.0), g["w"] - tw)
 			if any(x < b + 3 and x + tw > a - 3 for a, b in taken):
 				continue
 			taken.append((x, x + tw))
-			c = self.cut_color(l) if l in self.off else (theme.TEXT if l == self.hover else (band_c if lo <= l <= hi else theme.MUTED))
-			p.setPen(col(c, 240))
-			p.drawText(QPointF(x, h + 12), t)
+			c = self.cut_color(l) if l in self.off else (theme.TEXT if l == self.hover else (self.band_color() if lo <= l <= hi else theme.MUTED))
+			p.setPen(self.col(c, 240))
+			p.drawText(QRectF(x, y, tw + 2, self.FOOT), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, t)
 
-	def _paint_nerv(self, p):
-		auto, a5 = self.ws["autocorr"], self.ws["agree_top5"]
-		L = len(auto)
-		w, h = self.width(), self.height() - self.FOOT
-		bw = w / L
-		top = max(max(auto), 1e-6)
-		lo, hi = self.band or [0, 0]
-		band = QRectF(lo * bw, 0, (hi - lo + 1) * bw, h)
-		p.fillRect(band, eva.col(theme.ACCENT, 20))
-		for l in self.hl:
-			p.fillRect(QRectF(l * bw, 0, bw, h), eva.col(theme.ACCENT, 44))
-		for l in range(L):
-			v = max(0.0, auto[l]) / top
-			inb = lo <= l <= hi
-			self.draw_bar(p, l, bw, h, v, eva.col(theme.ACCENT if inb else theme.HANDLE, 235 if inb else 160))
-		p.setPen(eva.pen("#000000", 255, 1.0))
-		for y in range(3, int(h), 4):
-			p.drawLine(QPointF(0, y + 0.5), QPointF(w, y + 0.5))
-		self.draw_off(p, bw, h)
-		p.fillRect(QRectF(0, h, w, 1), eva.col(theme.ACCENT, 150))
-		eva.ruler(p, bw / 2, w, h, theme.ACCENT, bw, 5, 3.0, 120)
-		eva.brackets(p, band, theme.NEON, 200, 6.0, 1.2)
-		p.setPen(eva.pen(theme.COOL2, 235, 1.5))
-		pts = [QPointF(l * bw + bw / 2, h - a5[l] * (h - 6)) for l in range(L)]
-		for i in range(L - 1):
-			p.drawLine(pts[i], pts[i + 1])
-		f = eva.font(11, 700)
-		self.draw_foot(p, bw, h, f)
-		self.draw_hover(p, bw, h, eva.font(10, 600))
+	def draw_hover(self, p, g):
+		l = self.hover
+		if l is None:
+			return
+		p.setPen(QPen(self.col(theme.TEXT, 170), 1.0))
+		p.setBrush(Qt.BrushStyle.NoBrush)
+		p.drawRect(QRectF(l * g["bw"] + 0.5, g["top"] + 0.5, g["bw"] - 1, g["push"] + g["ph"] - 2 - g["top"]))
 
 	def paintEvent(self, e):
 		p = QPainter(self)
@@ -2414,31 +2517,12 @@ class WorkspaceChart(QWidget):
 				p.drawText(self.rect().adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, "load a model to map its workspace")
 			p.end()
 			return
-		if eva.on():
-			self._paint_nerv(p)
-			p.end()
-			return
-		auto = self.ws["autocorr"]
-		a5 = self.ws["agree_top5"]
-		L = len(auto)
-		w, h = self.width(), self.height() - self.FOOT
-		bw = w / L
-		top = max(max(auto), 1e-6)
-		lo, hi = self.band or [0, 0]
-		p.fillRect(QRectF(lo * bw, 0, (hi - lo + 1) * bw, h), theme.qc(theme.ACCENT, 18))
-		for l in self.hl:
-			p.fillRect(QRectF(l * bw, 0, bw, h), theme.qc(theme.ACCENT, 40))
-		for l in range(L):
-			v = max(0.0, auto[l]) / top
-			inb = lo <= l <= hi
-			self.draw_bar(p, l, bw, h, v, theme.qc(theme.ACCENT if inb else theme.MUTED, 200 if inb else 120))
-		self.draw_off(p, bw, h)
-		p.setPen(QPen(theme.qc(theme.COOL2, 220), 1.4))
-		pts = [QPointF(l * bw + bw / 2, h - a5[l] * (h - 6)) for l in range(L)]
-		for i in range(L - 1):
-			p.drawLine(pts[i], pts[i + 1])
-		self.draw_foot(p, bw, h, theme.mono(7))
-		self.draw_hover(p, bw, h, theme.mono(7))
+		g = self.geo()
+		self.draw_bars(p, g)
+		self.draw_push(p, g)
+		self.draw_foot(p, g)
+		self.draw_hover(p, g)
+		self.draw_top(p, g)
 		p.end()
 
 	def paint_to(self, l):
@@ -2455,7 +2539,7 @@ class WorkspaceChart(QWidget):
 
 	def mousePressEvent(self, e):
 		l = self.layer_at(e.position().x())
-		if e.button() != Qt.MouseButton.LeftButton or not self.live or l is None:
+		if e.button() != Qt.MouseButton.LeftButton or not self.live or l is None or e.position().y() < self.geo()["top"]:
 			return super().mousePressEvent(e)
 		self.paint = l not in self.off
 		self.last = None
@@ -2483,12 +2567,16 @@ class WorkspaceChart(QWidget):
 		menu = QMenu(self)
 		menu.setFont(theme.ui(8))
 		menu_title(menu, "LAYERS THE LEVERS ACT ON")
-		picks = [("EVERY LAYER ON", set(), "the levers act on every layer they were built for (as without this panel)"), ("CUT EVERY LAYER OUTSIDE THE BAND", {l for l in range(n) if not lo <= l <= hi}, f"only L{lo}–L{hi} keep the levers"), ("INVERT", {l for l in range(n) if l not in self.off}, "the cut layers come back, the others are cut")]
+		picks = [("EVERY LAYER ON", set(), "the levers act on every layer they were built for (as without this panel)"), ("CUT EVERY LAYER OUTSIDE THE WORKSPACE", {l for l in range(n) if not lo <= l <= hi}, f"only L{lo}–L{hi} keep the levers"), ("INVERT", {l for l in range(n) if l not in self.off}, "the cut layers come back, the others are cut")]
 		for label, off, tip in picks:
 			a = menu.addAction(label)
 			a.setToolTip(tip)
 			a.setEnabled(off != self.off)
 			a.triggered.connect(lambda _c=False, o=off: (self.set_off(o), self.cut.emit(sorted(o))))
+		menu.addSeparator()
+		h = menu.addAction("WHAT THIS SHOWS")
+		h.setToolTip(LEGEND)
+		h.triggered.connect(lambda: QToolTip.showText(e.globalPos(), LEGEND, self))
 		menu.setToolTipsVisible(True)
 		menu.exec(e.globalPos())
 		menu.deleteLater()
@@ -2496,22 +2584,30 @@ class WorkspaceChart(QWidget):
 	def mouseMoveEvent(self, e):
 		if not self.ws:
 			return
-		l = self.layer_at(e.position().x())
+		l = self.layer_at(e.position().x()) if e.position().y() >= self.geo()["top"] or self.paint is not None else None
 		if l != self.hover:
 			self.hover = l
 			self.update()
+			if l is None:
+				QToolTip.hideText()
 		if self.paint is not None:
 			self.paint_to(l)
 			return
-		if l is None:
+		if e.position().y() < self.geo()["top"]:
+			self.setToolTip(LEGEND)
 			return
-		ws = self.ws
-		band = self.band
-		where = (f"inside the workspace band L{band[0]}–L{band[1]}: the layers where the model holds concepts, levers act there" if band[0] <= l <= band[1] else (f"before the workspace band (L{band[0]}–L{band[1]}): still reading the words" if l < band[0] else f"after the workspace band (L{band[0]}–L{band[1]}): choosing the next words")) if band else ""
-		lever = "\nhighlighted: the hovered lever acts on this layer" if l in (self.hl or []) else ""
-		cut = ("\nLEVERS CUT on this layer: they act everywhere else" if l in self.off else "") + (" (planned, not applied yet)" if (l in self.off) != (l in self.applied) else "")
-		how = "\nclick: cut / give back the levers on this layer · press and slide over several · right click: every layer on, band only, invert\nthe reading is never changed, only what the levers write" if self.live else ""
-		QToolTip.showText(e.globalPosition().toPoint(), f"LAYER {l}" + (f" · {where}" if where else "") + f"\nautocorr (abstract persistence) {ws['autocorr'][l]:+.3f}: how much the layer's reading stays the same from token to token\nagreement with the output: top-5 {ws['agree_top5'][l]:.2f} · top-1 {ws['agree_top1'][l]:.2f}\nresidual norm {ws['norm'][l]:.1f} · effective dimension {ws['eff_dim'][l]:.3f}" + lever + cut + how, self)
+		full = self.top_tokens()
+		_toks, cut = self.fit(full, self.font(), self.width() - 6)
+		self.setToolTip("  ".join(t for t, _c, _p in full) if cut else "")
+
+
+LEGEND = "\n".join([
+	"BARS · persistence: how often the layer keeps the same top word from one token to the next (above chance). High = the layer holds an idea, not the current word.",
+	"LINE · output: how often the word finally written is already in the layer's top 5.",
+	"WORKSPACE (bracket): from where persistence rises to just before the layers that only prepare the output word. Levers are built there.",
+	"PUSH (strip below): how hard the applied levers push each layer, as a share of its activation size. Hovering a lever shows its own share.",
+	"click a bar: cut the levers there · slide: several · right click: presets. The reading is never cut, only what the levers write.",
+])
 
 
 class LensHeat(QWidget):
