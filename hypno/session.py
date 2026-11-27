@@ -251,8 +251,9 @@ class Session:
 		loaded = self.engine is not None and self.engine.loaded
 		n = self.engine.n_layer if loaded else 0
 		before = self.layers_off()
+		prev = (list(self.layer_off), bool(self.settings.get("layer_mask", True)))
 		self.layer_off = sorted({int(l) for l in off or () if 0 <= int(l) < n})
-		if bool(self.settings.get("layer_mask", True)) != bool(on):
+		if prev[1] != bool(on):
 			self.set_setting("layer_mask", bool(on))
 		now = self.layers_off()
 		if now == before:
@@ -265,7 +266,14 @@ class Session:
 		self.log(text, "ok")
 		self.trace("layers", context=text, off=now, all=not now)
 		if loaded and any(self.strengths.values()):
-			self.apply_levers()
+			try:
+				self.apply_levers()
+			except Stopped:
+				self.layer_off = prev[0]
+				if bool(self.settings.get("layer_mask", True)) != prev[1]:
+					self.set_setting("layer_mask", prev[1])
+				self.emit("levers", self.lever_state())
+				raise
 			if now and self.current_vectors.get(LORA):
 				self.log("the trained LoRA adapters of the active goal levers change weights on every layer: cutting layers does not reach them", "warn")
 		else:

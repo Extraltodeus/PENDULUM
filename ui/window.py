@@ -840,6 +840,7 @@ class MainWindow(Frameless, QMainWindow):
 		return [s if s > 0 else int(o) for s, o in zip(sizes, old)]
 
 	def closeEvent(self, e):
+		self.closing = True
 		if self.fitter.running():
 			self.fitter.stop()
 		self.edge_filter._set(None)
@@ -1795,7 +1796,7 @@ class MainWindow(Frameless, QMainWindow):
 		return (list(last["params"]["off"]), bool(last["params"]["on"])) if last is not None else (list(self.layer_saved), self.layer_on)
 
 	def sync_layer_mask(self):
-		if getattr(self, "worker", None) is None:
+		if getattr(self, "worker", None) is None or getattr(self, "closing", False):
 			return
 		on = self.mask_on()
 		off, was = self.layers_wanted()
@@ -1818,11 +1819,12 @@ class MainWindow(Frameless, QMainWindow):
 		eff = off if on else []
 		label = ("cut the levers on " + layer_text(eff)) if eff else "levers on every layer"
 		run = lambda s, o=list(off), v=bool(on): s.set_layers(o, v)
+		if (off, bool(on)) == self.layers_wanted():
+			self.show_layers()
+			return None
 		it = self.todo_plan.mergeable("layers")
-		same = off == self.layer_saved and bool(on) == self.layer_on
-		if same:
-			if it is not None:
-				self.plan_remove(it["id"])
+		if it is not None and off == self.layer_saved and bool(on) == self.layer_on:
+			self.plan_remove(it["id"])
 			self.show_layers()
 			return None
 		self.drop_auto_measures()
@@ -1839,10 +1841,12 @@ class MainWindow(Frameless, QMainWindow):
 
 	def show_layers(self):
 		off, on = self.layers_wanted()
+		self.ws_chart.set_live(bool(self.snap.get("loaded")))
 		if self.ws_chart.paint is None:
 			self.layer_cut = off
-		self.ws_chart.set_live(bool(self.snap.get("loaded")))
-		self.ws_chart.set_off(self.layer_cut, self.layer_applied)
+			self.ws_chart.set_off(self.layer_cut, self.layer_applied)
+		else:
+			self.ws_chart.applied = set(self.layer_applied)
 		eff = off if on else []
 		moving = eff != self.layer_applied
 		text = (f"levers cut on {layer_text(eff)}" if eff else ("every layer on" if self.layer_applied else "")) + (" · planned" if moving else "")
