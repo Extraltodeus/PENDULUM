@@ -19,6 +19,7 @@ from lens.fit import plan as fit_plan
 from hypno.lorakeys import STYLES as LORA_STYLES, example_key
 from persona.coherence import EXTRA_DEFAULTS, threshold
 from persona.coherence import PROMPTS as COH_PROMPTS
+from persona import layout as LO
 from persona.target import HARD as DOSE_HARD
 from ui import eva, evahud, theme
 from ui.frame import EdgeFilter, Frameless
@@ -843,38 +844,45 @@ class ModeSwitch(QWidget):
 	changed = Signal(str)
 	MODES = (("dose", "DOSE", "each slider sets how hard its lever pushes (as before; the coherence guard can still cut it)"), ("target", "TARGET", "each slider sets the measured value you want: the levers are found for you, interactions included (a few quick measures)"))
 
-	def __init__(self, parent=None):
+	def __init__(self, parent=None, modes=None, width=176, tip=None):
 		super().__init__(parent)
-		self.mode = "dose"
+		self.icons = modes is None
+		self.MODES = modes or self.MODES
+		self.mode = self.MODES[0][0]
+		self.width_hint = width
 		self.pos = 0.0
 		self.hover = -1
 		self.setFixedHeight(22)
-		self.setMinimumWidth(176)
+		self.setMinimumWidth(width)
 		self.setMouseTracking(True)
 		self.setCursor(Qt.CursorShape.PointingHandCursor)
 		self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
 		self.timer = QTimer(self)
 		self.timer.timeout.connect(self._step)
-		self.setToolTip("\n".join(f"{label}: {tip}" for _k, label, tip in self.MODES) + "\nclick to switch · the doses chosen in TARGET stay visible in DOSE")
+		self.setToolTip("\n".join(f"{label}: {tip}" for _k, label, tip in self.MODES) + "\n" + (tip or "click to switch · the doses chosen in TARGET stay visible in DOSE"))
 
 	def sizeHint(self):
-		return QSize(196, 22)
+		return QSize(self.width_hint + 20, 22)
+
+	def keys(self):
+		return [k for k, _l, _t in self.MODES]
 
 	def set_mode(self, mode, emit=False):
-		mode = mode if mode in ("dose", "target") else "dose"
+		ks = self.keys()
+		mode = mode if mode in ks else ks[0]
 		if mode == self.mode:
 			return
 		self.mode = mode
 		if emit:
 			self.timer.start(16)
 		else:
-			self.pos = 1.0 if mode == "target" else 0.0
+			self.pos = 1.0 if mode == ks[1] else 0.0
 		self.update()
 		if emit:
 			self.changed.emit(mode)
 
 	def _step(self):
-		goal = 1.0 if self.mode == "target" else 0.0
+		goal = 1.0 if self.mode == self.keys()[1] else 0.0
 		self.pos += (goal - self.pos) * 0.32
 		if abs(goal - self.pos) < 0.01:
 			self.pos = goal
@@ -883,11 +891,11 @@ class ModeSwitch(QWidget):
 
 	def mousePressEvent(self, e):
 		if e.button() == Qt.MouseButton.LeftButton:
-			self.set_mode("target" if e.position().x() >= self.width() / 2 else "dose", True)
+			self.set_mode(self.keys()[1] if e.position().x() >= self.width() / 2 else self.keys()[0], True)
 
 	def keyPressEvent(self, e):
 		if e.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Left, Qt.Key.Key_Right):
-			self.set_mode("dose" if self.mode == "target" else "target", True)
+			self.set_mode(self.keys()[0] if self.mode == self.keys()[1] else self.keys()[1], True)
 			return
 		super().keyPressEvent(e)
 
@@ -929,8 +937,12 @@ class ModeSwitch(QWidget):
 			on = (k == 1) == (self.pos >= 0.5)
 			ink = theme.qc("#000000") if on else theme.qc(theme.TEXT if self.hover == k else theme.MUTED)
 			tw = fm.horizontalAdvance(label)
-			x = seg.center().x() - (tw + 11) / 2
 			cy = seg.center().y()
+			if not self.icons:
+				p.setPen(ink)
+				p.drawText(QPointF(seg.center().x() - tw / 2, cy + fm.capHeight() / 2), label)
+				continue
+			x = seg.center().x() - (tw + 11) / 2
 			p.setPen(Qt.PenStyle.NoPen)
 			p.setBrush(ink)
 			if key == "target":
@@ -2286,8 +2298,14 @@ class WorkspaceChart(QWidget):
 		self.update()
 
 	def set_lever(self, lever):
-		self.lever = None if not lever else dict(lever, push={int(l): float(v) for l, v in (lever.get("push") or {}).items()})
+		self.lever = None if not lever else dict(lever, push={int(l): float(v) for l, v in (lever.get("push") or {}).items()}, sep={int(l): float(v) for l, v in (lever.get("sep") or {}).items()}, layers=[int(l) for l in lever.get("layers") or []])
 		self.update()
+
+	def lever_sep(self):
+		return (self.lever or {}).get("sep") or {}
+
+	def lever_layers(self):
+		return (self.lever or {}).get("layers") or []
 
 	def n(self):
 		return len(self.ws["autocorr"]) if self.ws else 0
@@ -2325,8 +2343,8 @@ class WorkspaceChart(QWidget):
 	def pct(self, v):
 		return f"{v * 100:.1f}%" if abs(v) < 0.1 else f"{v * 100:.0f}%"
 
-	def push_color(self):
-		return theme.CYAN
+	def push_color(self, v=0.0):
+		return theme.ERR if v >= HOT else (theme.WARN if v >= WARM else theme.CYAN)
 
 	def lever_push(self):
 		return (self.lever or {}).get("push") or {}
@@ -2340,19 +2358,29 @@ class WorkspaceChart(QWidget):
 			toks.append(("CUT" + (" · planned" if l not in self.applied else ""), self.cut_color(l), 0))
 		toks += [(f"persistence {self.pct(max(0.0, ws['autocorr'][l]))}", theme.ACCENT, 2), (f"output {self.pct(ws['agree_top5'][l])}", theme.COOL2, 3)]
 		if self.push.get(l):
-			toks.append((f"push {self.pct(self.push[l])}", self.push_color(), 2))
+			toks.append((f"push {self.pct(self.push[l])}", self.push_color(self.push[l]), 2))
+		sp = self.lever_sep().get(l)
+		if sp is not None:
+			toks.append((f"{self.lever['name']} sep {sp:.2f}" + (" · applied" if l in self.lever_layers() else ""), theme.ACCENT2, 1))
 		if pl:
-			toks.append((f"{self.lever['name']} {self.pct(pl)}", theme.ACCENT2, 1))
+			toks.append((f"{self.lever['name']} push {self.pct(pl)}", theme.ACCENT2, 2))
 		if self.live:
 			toks.append(("click: " + ("give back" if cut else "cut"), theme.MUTED, 4))
 		return toks
 
 	def legend_tokens(self):
 		lo, hi = self.band or [0, 0]
-		if self.lever and self.lever_push():
-			lp = self.lever_push()
-			top = max(lp, key=lp.get)
-			return [(self.lever["name"], theme.ACCENT2, 0), (f"L{min(lp)}–L{max(lp)}", theme.TEXT, 0), (f"peak L{top} {self.pct(lp[top])}", theme.ACCENT2, 1), (self.lever.get("at", ""), theme.MUTED, 2)]
+		if self.lever and (self.lever_sep() or self.lever_push()):
+			sp, lp, ly = self.lever_sep(), self.lever_push(), self.lever_layers()
+			toks = [(self.lever["name"], theme.ACCENT2, 0)]
+			if ly:
+				toks.append((f"acts on L{min(ly)}–L{max(ly)}", theme.TEXT, 0))
+			if sp:
+				top = max(sp, key=sp.get)
+				toks.append((f"sep peaks at L{top} ({sp[top]:.2f})", theme.ACCENT2, 1))
+			if lp:
+				toks.append((f"push {self.pct(min(lp.values()))}–{self.pct(max(lp.values()))} {self.lever.get('at', '')}", theme.MUTED, 2))
+			return toks
 		toks = [("persistence", theme.ACCENT, 0), ("output", theme.COOL2, 1), (f"workspace L{lo}–L{hi}", self.band_color(), 2)]
 		if self.push:
 			toks.append(("push", self.push_color(), 1))
@@ -2407,11 +2435,11 @@ class WorkspaceChart(QWidget):
 		bw, t, hb = g["bw"], g["top"], g["bars"]
 		band = QRectF(lo * bw, t, (hi - lo + 1) * bw, hb)
 		p.fillRect(band, self.col(theme.ACCENT, 20 if eva.on() else 18))
-		lp = self.lever_push()
-		top_lp = max(lp.values()) if lp else 0.0
-		for l, v in lp.items():
-			if 0 <= l < L and top_lp > 0:
-				p.fillRect(QRectF(l * bw, t, bw, hb), self.col(theme.ACCENT2, int(18 + 50 * v / top_lp)))
+		sp = self.lever_sep()
+		top_sp = max(list(sp.values()) + [1e-9])
+		for l, v in sp.items():
+			if 0 <= l < L:
+				p.fillRect(QRectF(l * bw, t, bw, hb), self.col(theme.ACCENT2, int(10 + 95 * max(v, 0.0) / top_sp)))
 		hs = self.heights()
 		for l in range(L):
 			inb = lo <= l <= hi
@@ -2432,6 +2460,13 @@ class WorkspaceChart(QWidget):
 			p.fillRect(QRectF(0, t + hb, g["w"], 1), eva.col(theme.ACCENT, 150))
 			eva.brackets(p, band, theme.NEON, 200, 6.0, 1.2)
 		self.draw_off(p, g, hs)
+		ly = [l for l in self.lever_layers() if 0 <= l < L]
+		if ly:
+			p.setPen(QPen(self.col(theme.ACCENT2, 235), 1.4))
+			p.setBrush(Qt.BrushStyle.NoBrush)
+			p.drawRect(QRectF(min(ly) * bw + 0.7, t + 0.7, (max(ly) - min(ly) + 1) * bw - 1.4, hb - 1.4))
+			for l in ly:
+				p.fillRect(QRectF(l * bw + 1, t + 1, max(bw - 2, 1), 3), self.col(theme.ACCENT2, 235))
 		a5 = self.ws["agree_top5"]
 		p.setPen(QPen(self.col(theme.COOL2, 230), 1.5 if eva.on() else 1.4))
 		pts = [QPointF(l * bw + bw / 2, t + hb - a5[l] * (hb - 4)) for l in range(L)]
@@ -2459,12 +2494,12 @@ class WorkspaceChart(QWidget):
 		bw, y, ph = g["bw"], g["push"], g["ph"] - 2
 		p.fillRect(QRectF(0, y, g["w"], ph), self.col(theme.LINE, 120))
 		lp = self.lever_push()
-		top = max(list(self.push.values()) + list(lp.values()) + [1e-9])
+		top = max(list(self.push.values()) + list(lp.values()) + [WARM])
 		for l in range(L):
 			v = self.push.get(l, 0.0)
 			if v > 0:
 				hh = max(1.5, ph * v / top)
-				p.fillRect(QRectF(l * bw + 1, y + ph - hh, max(bw - 2, 1), hh), self.col(self.push_color(), 70 if lp else 220))
+				p.fillRect(QRectF(l * bw + 1, y + ph - hh, max(bw - 2, 1), hh), self.col(self.push_color(v), 70 if lp else 220))
 			v = lp.get(l, 0.0)
 			if v > 0:
 				hh = max(1.5, ph * v / top)
@@ -2601,11 +2636,14 @@ class WorkspaceChart(QWidget):
 		self.setToolTip("  ".join(t for t, _c, _p in full) if cut else "")
 
 
+WARM = 0.06
+HOT = 0.12
 LEGEND = "\n".join([
 	"BARS · persistence: how often the layer keeps the same top word from one token to the next (above chance). High = the layer holds an idea, not the current word.",
 	"LINE · output: how often the word finally written is already in the layer's top 5.",
 	"WORKSPACE (bracket): from where persistence rises to just before the layers that only prepare the output word. Levers are built there.",
-	"PUSH (strip below): how hard the applied levers push each layer, as a share of its activation size. Hovering a lever shows its own share.",
+	"PUSH (strip below): how hard the applied levers push each layer together (mixing included), as a share of its activation size: cyan under 6%, amber from 6%, red from 12%.",
+	"Hovering a lever: the shade is its sep (how much its trait separates at each layer: where it lives), the frame is the layers it acts on, the strip its own push.",
 	"click a bar: cut the levers there · slide: several · right click: presets. The reading is never cut, only what the levers write.",
 ])
 
@@ -4341,6 +4379,17 @@ class SettingsDialog(EvaDialog):
 		mx.setCurrentIndex(max(0, mx.findData(settings.get("lever_mix") or "decoupled")))
 		row("lever_mix", "several levers at once", mx, "SUM: the levers' vectors are added; what they have in common is pushed once per lever, which can derail the model when several push together\nDECOUPLED: each lever is corrected so that its dose moves its own direction and not the others': the common part is counted once\nCAPPED: decoupled, and the whole never pushes harder than its strongest lever alone: more levers share the push instead of piling it up\nSUM · CLAMPED / DEC · CLAMPED: summed or decoupled, then capped value by value (layer × dimension): only the values where levers pile up are cut back\na lever alone is the same either way · exports with ONE FILE PER LEVER follow this choice\nthe MIX button of the LEVERS panel changes it too, through TO DO")
 		note("strength per kind of lever (words, images, goals): the STRENGTH × row of the LEVERS panel (× KINDS shows it)")
+		section("LEVERS · layout (new models)")
+		pl = guard_wheel(QComboBox())
+		for k in LO.PLACES:
+			pl.addItem(LO.LABELS[k], k)
+		pl.setCurrentIndex(max(0, pl.findData(settings.get("lever_place") or "early")))
+		row("lever_place", "where each lever sits", pl, "\n".join(f"{LO.LABELS[k]}: {LO.TIPS[k]}" for k in LO.PLACES) + "\nused by a model the first time it is loaded; afterwards each model keeps its own choice (WORKSPACE panel, through TO DO)")
+		wt = guard_wheel(QComboBox())
+		for k in LO.WEIGHTS:
+			wt.addItem(LO.LABELS[k], k)
+		wt.setCurrentIndex(max(0, wt.findData(settings.get("lever_weight") or "uniform")))
+		row("lever_weight", "how each lever spreads over its layers", wt, "\n".join(f"{LO.LABELS[k]}: {LO.TIPS[k]}" for k in LO.WEIGHTS) + "\nused by a model the first time it is loaded; afterwards each model keeps its own choice (WORKSPACE panel, through TO DO)")
 		self.c_mixtag = check("export names end with the mixing mode and STRENGTH ×", settings.get("export_mix_tag", False), "added after the name you give when the export runs: SuperWriter with SUM and STRENGTH ×2 → SuperWriter_sum_x2\n×1 adds the mode only (SuperWriter_sum) · ×-1 → _xm1 · ×0.5 → _x05 · ×1.5 → _x15\nmodes: sum, dec (DECOUPLED), cap (CAPPED), sumclamp, decclamp\nwith a single active lever the mode is left out (nothing to mix): SuperWriter_x2, nothing at ×1")
 		tol = percent(coh["tolerance"])
 		self.tol_label = QLabel("")
@@ -4734,7 +4783,7 @@ class SettingsDialog(EvaDialog):
 			"convert_outtype": w["convert_outtype"].currentData() or "auto",
 			"vram_reserve_mb": int(w["vram_reserve_mb"].value()),
 			"dose_max": round(float(w["dose_max"].value()), 2),
-			"lever_mix": w["lever_mix"].currentData() or "decoupled", "export_mix_tag": self.c_mixtag.isChecked(),			"apply_delay": round(float(w["apply_delay"].value()), 1),
+			"lever_mix": w["lever_mix"].currentData() or "decoupled", "lever_place": w["lever_place"].currentData() or "early", "lever_weight": w["lever_weight"].currentData() or "uniform", "export_mix_tag": self.c_mixtag.isChecked(),			"apply_delay": round(float(w["apply_delay"].value()), 1),
 			"profile_mode": w["profile_mode"].currentData() or "read_write",
 			"load": {k: (int(w["load_" + k].currentData() or 0) if k == "main_gpu" else w["load_" + k].currentData()) for k in ("split_mode", "main_gpu", "flash_attn", "kv_type")},
 			"lens_repos": [r.strip() for r in w["lens_repos"].text().split(",") if r.strip()],

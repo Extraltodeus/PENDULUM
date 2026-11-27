@@ -51,6 +51,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `traits.json`, `traits.py` | Default and custom traits, per-model lexicons, `TraitScorer` |
 | `profile.py` | Prompt battery, written or read profile, `summarize()` |
 | `levers.py` | Persona direction extraction, calibration, guards (uniform / individual / quick / read) |
+| `layout.py` | Lever layout: placement EARLY / BAND, spread UNIFORM / SEP (`weights`), variants kept per lever (`stash`, `recall`), export suffix |
 | `mix.py` | How several levers add up: SUM, DECOUPLED (dual directions), CAPPED (decoupled + per-layer cap), SUM · CLAMPED / DEC · CLAMPED (per-value cap, `clamps`), multipliers, overlap, before/after matrix, each lever's part of the push (`pressure`) |
 | `coherence.py` | `Coherence` (test generations, surprise, read drop) and `Judge` (second model) |
 | `target.py` | TARGET mode solver (doses from target values) |
@@ -124,6 +125,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **Strength ×**: `lever_mult.all` is the only multiplier read (`Session.mix_settings`), −3 to +3; the old per-kind keys are ignored.
 - **Mixing**: every lever sum goes through `levers.combine` → `mix.py`; `mix.within` (set during `_apply_levers` only) names the levers decoupled together and gives the doses the CAPPED factors are computed from.
 - **Mix mode**: changed through the TO DO list (`mix` operation), so exports planned after it use it.
+- **Lever layout**: `Session.layout` (per model, `state.json` `lever_layout`; new models take `settings` `lever_place` / `lever_weight`). Each lever stores every extracted layer's direction and keeps one calibrated variant per layout (`variants`); `Session.lever_variant` recalls it, or picks the layers and calibrates (old 7-layer levers are extracted again for BAND). `unit_vectors` scales by the active layers and `weights`. Changed through the TO DO `layout` operation (WORKSPACE switches); written in reply configs, traces, export manifest and name (`_band_sep`); presets get a note.
 - **Layer cut**: `Session.layer_off` (per model, `state.json`) is the WORKSPACE selection; `settings["layer_mask"]` follows the panel being shown (`MainWindow.sync_layer_mask`), `Session.layers_off()` is what applies. It reaches the vectors only through `MX.within(active, off)` (during `_apply_levers` / `lever_vectors`), so lens, read gains and calibration stay on every layer. Changed through the TO DO `layers` operation; written in reply configs, traces (`layers_off`), export manifest and name; presets only get a `note`. Trained LoRA adapters are not cut.
 - **Mix state**: `Session.mix_state()` (mode + STRENGTH ×) goes into `pendulum.json`, presets and the reply history; `MainWindow.use_mix_state` sets them back; `export.with_mix` adds `_sum_x2` to export names when `export_mix_tag` is on.
 - **Image levers**: an `images_*` entry is a file name in the lever's folder or an absolute path (images kept in place, `store_images(link=True)`).

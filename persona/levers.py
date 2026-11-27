@@ -84,10 +84,11 @@ def extract(engine, trait, band, max_tokens=40, seed=11, stop=None, on_progress=
 	return {"dirs": dirs, "sep": sep, "norm": mean_norm, "samples": samples}
 
 
-def pick_layers(sep, band, width=WIDTH):
+def pick_layers(sep, band, width=WIDTH, early=True, have=None):
 	lo, hi = band
-	hi = max(lo + width - 1, int(round(lo + EARLY * (hi - lo))))
-	cands = [l for l in sorted(sep) if lo <= l <= hi]
+	if early:
+		hi = max(lo + width - 1, int(round(lo + EARLY * (hi - lo))))
+	cands = [l for l in sorted(sep) if lo <= l <= hi and (have is None or l in have)]
 	if len(cands) <= width:
 		return cands
 	best, best_s = cands[:width], -1.0
@@ -107,8 +108,9 @@ def reads_as(readout, direction, layer, norm, strings, k=10):
 
 def unit_vectors(lever):
 	dirs = lever.get("dirs") or {}
-	scale = 2.0 / np.sqrt(max(len(dirs), 1))
-	return {l: dirs[l] * float(lever["norm"][l]) * scale for l in lever["layers"] if l in dirs}
+	scale = 2.0 / np.sqrt(max(len([l for l in lever["layers"] if l in dirs]), 1))
+	w = lever.get("weights") or {}
+	return {l: dirs[l] * float(lever["norm"][l]) * scale * float(w.get(l, 1.0)) for l in lever["layers"] if l in dirs}
 
 
 def effective_gain(lever, use_gen=True):

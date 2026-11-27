@@ -29,6 +29,7 @@ from lens.workspace import analyze, detect_band
 from engine.mtmd import Vision, pick_mmproj
 from persona import imagewords as IW
 from persona import levers as LV
+from persona import layout as LO
 from persona import mix as MX
 from persona.coherence import CALIB_TARGET, EXTRA_DEFAULTS as COH_EXTRA, GUARD_MODES, LEGACY_MODES, JUDGE_MIN_AUC, Coherence, Judge, Stopped, check, judge_key, question_list, threshold
 from persona import goals as GO
@@ -129,6 +130,7 @@ class Session:
 		self.guard_free = []
 		self.current_vectors = {}
 		self.layer_off = []
+		self.layout = dict(LO.DEFAULT)
 		self.image_cache = {}
 		self.live_lens = LiveLens(self)
 		self.probe = None
@@ -258,7 +260,105 @@ class Session:
 		return {"push": self.push(self.current_vectors), "push_by": {t: self.push(v) for t, v in self.lever_vectors().items()}}
 
 	def layer_info(self):
-		return {"layers_off": self.layers_off(), "layer_off": list(self.layer_off), "layer_mask": bool(self.settings.get("layer_mask", True))}
+		return {"layers_off": self.layers_off(), "layer_off": list(self.layer_off), "layer_mask": bool(self.settings.get("layer_mask", True)), "lever_layout": dict(self.layout)}
+
+	def layout_default(self):
+		return LO.clean({"place": self.settings.get("lever_place"), "weight": self.settings.get("lever_weight")})
+
+	def layout_state(self):
+		return {} if LO.is_default(self.layout) else {"layout": dict(self.layout)}
+
+	def lever_variant(self, tid, stop=None):
+		lever = self.levers.get(tid)
+		if lever is None or LO.fixed(lever) or not lever.get("dirs"):
+			return False
+		want = LO.key(self.layout)
+		if lever.get("layout", LO.key(LO.DEFAULT)) == want and "gain" in lever:
+			return False
+		LO.stash(lever)
+		if LO.recall(lever, want):
+			self.judged.pop(tid, None)
+			return True
+		place, weight = self.layout["place"], self.layout["weight"]
+		layers = LV.pick_layers(lever.get("sep") or {}, self.band, early=place == "early", have=lever["dirs"])
+		want_all = LV.pick_layers(lever.get("sep") or {}, self.band, early=place == "early")
+		if layers != want_all or not layers:
+			old = self.levers.pop(tid)
+			try:
+				if self.ensure_lever(tid, stop) is None:
+					self.levers[tid] = old
+					return False
+			except Stopped:
+				self.levers[tid] = old
+				raise
+			return True
+		lever["layers"] = layers
+		w = LO.weights(lever.get("sep") or {}, layers, weight)
+		if w:
+			lever["weights"] = w
+		else:
+			lever.pop("weights", None)
+		for k in ("gen_mult", "gen_by"):
+			lever.pop(k, None)
+		center = layers[len(layers) // 2]
+		lever["reads_as"] = LV.reads_as(self.readout, lever["dirs"][center], center, lever["norm"][center], self.strings)
+		lever["reads_as_minus"] = LV.reads_as(self.readout, -lever["dirs"][center], center, lever["norm"][center], self.strings)
+		if self.probe is None:
+			self.probe = LV.KLProbe(self.engine, self.readout)
+		lever["gain"], lever["kl"] = LV.calibrate(self.probe, lever)
+		lever["layout"] = want
+		self.judged.pop(tid, None)
+		return True
+
+	def lever_out(self, tid):
+		lever = self.levers[tid]
+		return _jsonable({"id": tid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever.get("gain"), "gen_mult": lever.get("gen_mult"), "reads_as": lever.get("reads_as", []), "reads_as_minus": lever.get("reads_as_minus", []), "sep": lever.get("sep", {}), "layout": lever.get("layout"), "kind": lever.get("kind", "persona"), "carrier": lever.get("carrier"), "closed": lever.get("closed"), "rank": (lever.get("lora") or {}).get("rank")})
+
+	def set_lever_layout(self, place, weight, stop=None):
+		want = LO.clean({"place": place, "weight": weight})
+		loaded = self.engine is not None and self.engine.loaded
+		if not loaded:
+			return want
+		if want == self.layout:
+			self.emit("levers", self.lever_state())
+			return want
+		prev = dict(self.layout)
+		saved = {tid: dict(lv, variants=dict(lv.get("variants") or {})) for tid, lv in self.levers.items()}
+		self.layout = want
+		ids = [t for t, lv in self.levers.items() if not LO.fixed(lv) and lv.get("dirs")]
+		active = {GO.base_id(t) for t, v in self.strengths.items() if v}
+		ids.sort(key=lambda t: t not in active)
+		job = Job(self.emit, len(ids) * 2)
+		self.log(f"lever layout: {LO.text(want)} · {len(ids)} lever(s) to place" + (" (once per lever, kept afterwards)" if ids else ""))
+		changed = []
+		try:
+			for tid in ids:
+				check(stop)
+				job.step(1.0 if tid in active or not (self.levers[tid].get("variants") or {}).get(LO.key(want)) else 0.2)
+				if self.lever_variant(tid, stop):
+					changed.append(tid)
+			if self.coh_settings()["calibrate"]:
+				for tid in [t for t in ids if t in active and "gen_mult" not in self.levers[t]]:
+					job.step(1.0)
+					self.calibrate_gen(tid, stop)
+		except Stopped:
+			self.levers.update(saved)
+			self.layout = prev
+			self.emit("loaded", self.snapshot())
+			raise
+		job.finish()
+		self.judged, self.guard_basis = {}, None
+		text = f"lever layout now {LO.text(want)}"
+		self.trace("layout", context=text, **want)
+		for tid in changed:
+			self.emit("lever", self.lever_out(tid))
+		if any(self.strengths.values()):
+			self.apply_levers()
+		else:
+			self.persist()
+		self.log(text, "ok")
+		self.emit("loaded", self.snapshot())
+		return want
 
 	def set_layers(self, off, on=True):
 		loaded = self.engine is not None and self.engine.loaded
@@ -520,6 +620,7 @@ class Session:
 		self._axis_best()
 		self.warm_up()
 		self.set_setting("last_model", path)
+		self.layout = self.layout_default()
 		self.restore(keep)
 		self.emit("loaded", self.snapshot())
 		return self.info
@@ -556,7 +657,7 @@ class Session:
 			"workspace": self.workspace,
 			"band": self.band,
 			"summaries": self.summaries,
-			"levers": {tid: {"layers": lv["layers"], "shape": self.shape(lv), "gain": lv["gain"], "gen_mult": lv.get("gen_mult"), "reads_as": lv.get("reads_as", []), "reads_as_minus": lv.get("reads_as_minus", []), "kl": lv.get("kl"), "kind": lv.get("kind", "persona"), "closed": lv.get("closed"), "carrier": lv.get("carrier"), "rank": (lv.get("lora") or {}).get("rank")} for tid, lv in self.levers.items()},
+			"levers": {tid: {"layers": lv["layers"], "shape": self.shape(lv), "sep": lv.get("sep", {}), "layout": lv.get("layout"), "gain": lv["gain"], "gen_mult": lv.get("gen_mult"), "reads_as": lv.get("reads_as", []), "reads_as_minus": lv.get("reads_as_minus", []), "kl": lv.get("kl"), "kind": lv.get("kind", "persona"), "closed": lv.get("closed"), "carrier": lv.get("carrier"), "rank": (lv.get("lora") or {}).get("rank")} for tid, lv in self.levers.items()},
 			"strengths": self.strengths,
 			"targets": self.targets,
 			"guard": self.guard_info(),
@@ -580,12 +681,12 @@ class Session:
 			return
 		d = self.state_dir()
 		os.makedirs(d, exist_ok=True)
-		state = {"version": LV.VERSION, "history": self.history[-40:], "lens": self.lens.name, "workspace": self.workspace, "band": self.band, "reference": {k: v for k, v in (self.reference or {}).items() if k != "pmean"}, "summaries": self.summaries, "strengths": self.strengths, "system_prompt": self.system_prompt, "targets": self.targets, "jcols": self.jcols, "read_gains": self.read_gains, "read_mix": self.read_mix, "judged": {t: [float(v[0]), float(v[1])] for t, v in self.judged.items()}, "layer_off": list(self.layer_off), "levers": {tid: {k: v for k, v in lv.items() if k not in ("dirs",)} for tid, lv in self.levers.items()}}
+		state = {"version": LV.VERSION, "history": self.history[-40:], "lens": self.lens.name, "workspace": self.workspace, "band": self.band, "reference": {k: v for k, v in (self.reference or {}).items() if k != "pmean"}, "summaries": self.summaries, "strengths": self.strengths, "system_prompt": self.system_prompt, "targets": self.targets, "jcols": self.jcols, "read_gains": self.read_gains, "read_mix": self.read_mix, "judged": {t: [float(v[0]), float(v[1])] for t, v in self.judged.items()}, "layer_off": list(self.layer_off), "lever_layout": dict(self.layout), "levers": {tid: {k: v for k, v in lv.items() if k not in ("dirs",)} for tid, lv in self.levers.items()}}
 		tmp = os.path.join(d, "state.json.tmp")
 		with open(tmp, "w", encoding="utf-8") as f:
 			json.dump(_jsonable(state), f, ensure_ascii=False, default=lambda o: None)
 		os.replace(tmp, os.path.join(d, "state.json"))
-		arrays = {f"{tid}__{l}": lv["dirs"][l] for tid, lv in self.levers.items() for l in lv["layers"] if l in (lv.get("dirs") or {})}
+		arrays = {f"{tid}__{l}": v for tid, lv in self.levers.items() for l, v in (lv.get("dirs") or {}).items()}
 		if arrays:
 			np.savez_compressed(os.path.join(d, "levers.tmp.npz"), **arrays)
 			os.replace(os.path.join(d, "levers.tmp.npz"), os.path.join(d, "levers.npz"))
@@ -647,13 +748,18 @@ class Session:
 				sig = signature(self.trait_by_id(tid) or {})
 				if lv.get("sig", sig) != sig:
 					continue
-				dirs = {int(l): arrays[f"{tid}__{l}"] for l in lv["layers"] if f"{tid}__{l}" in arrays}
+				dirs = {int(k.rsplit("__", 1)[1]): a for k, a in arrays.items() if k.rsplit("__", 1)[0] == tid}
 				lora = lv.get("lora")
 				if lora and not os.path.exists(os.path.join(self.state_dir(), lora["file"])):
 					continue
-				if len(dirs) == len(lv["layers"]) or (lora and not dirs and lv.get("carrier") == "lora"):
+				if all(int(l) in dirs for l in lv["layers"]) or (lora and not dirs and lv.get("carrier") == "lora"):
 					lv["norm"] = {int(k): v for k, v in lv["norm"].items()}
 					lv["sep"] = {int(k): v for k, v in lv.get("sep", {}).items()}
+					if lv.get("weights"):
+						lv["weights"] = {int(k): float(v) for k, v in lv["weights"].items()}
+					for v in (lv.get("variants") or {}).values():
+						if v.get("weights"):
+							v["weights"] = {int(k): float(x) for k, x in v["weights"].items()}
 					lv["dirs"] = dirs
 					self.levers[tid] = lv
 			self.strengths = {k: float(v) for k, v in (state.get("strengths") or {}).items() if GO.base_id(k) in self.levers} if keep else {}
@@ -664,6 +770,7 @@ class Session:
 			self.read_mix = mix if isinstance(mix, dict) and all(k in self.levers for k in mix.get("ids") or []) else None
 			self.judged = {k: (float(v[0]), float(v[1])) for k, v in (state.get("judged") or {}).items() if k in self.levers and isinstance(v, list) and len(v) == 2} if keep else {}
 			self.layer_off = sorted({int(l) for l in state.get("layer_off") or [] if isinstance(l, int) and 0 <= l < self.engine.n_layer}) if keep else []
+			self.layout = LO.clean(state.get("lever_layout")) if "lever_layout" in state else dict(LO.DEFAULT)
 			self.log(f"restored saved analysis for this model ({len(self.levers)} calibrated levers)" + ("" if keep else " · its last lever settings are left aside: the current ones are carried over"))
 			if any(self.strengths.values()):
 				self.emit("loaded", self.snapshot())
@@ -996,7 +1103,9 @@ class Session:
 
 	def ensure_lever(self, tid, stop=None):
 		if tid in self.levers:
-			return self.levers[tid]
+			if LO.key(self.layout) != self.levers[tid].get("layout", LO.key(LO.DEFAULT)):
+				self.lever_variant(tid, stop)
+			return self.levers.get(tid)
 		trait = self.trait_by_id(tid)
 		if trait is None:
 			raise RuntimeError(f"unknown lever '{tid}'")
@@ -1011,8 +1120,11 @@ class Session:
 			ex = LV.extract(self.engine, trait, self.band, stop=stop, on_progress=progress, prompts=trait.get("prompts"))
 		if ex is None:
 			return None
-		layers = LV.pick_layers(ex["sep"], self.band)
-		lever = {"layers": layers, "dirs": {l: ex["dirs"][l] for l in layers}, "norm": {l: ex["norm"][l] for l in layers}, "sep": {l: ex["sep"][l] for l in ex["sep"]}, "samples": ex["samples"], "sig": signature(trait)}
+		layers = LV.pick_layers(ex["sep"], self.band, early=self.layout["place"] == "early")
+		lever = {"layers": layers, "dirs": dict(ex["dirs"]), "norm": dict(ex["norm"]), "sep": {l: ex["sep"][l] for l in ex["sep"]}, "samples": ex["samples"], "sig": signature(trait), "layout": LO.key(self.layout)}
+		w = LO.weights(lever["sep"], layers, self.layout["weight"])
+		if w:
+			lever["weights"] = w
 		center = layers[len(layers) // 2]
 		lever["reads_as"] = LV.reads_as(self.readout, ex["dirs"][center], center, ex["norm"][center], self.strings)
 		lever["reads_as_minus"] = LV.reads_as(self.readout, -ex["dirs"][center], center, ex["norm"][center], self.strings)
@@ -1149,7 +1261,8 @@ class Session:
 
 	def trace(self, kind, **data):
 		off = self.layers_off() if kind in ("guard", "align") or (kind == "measure" and self.soft) or (kind == "read_gain" and data.get("mix")) else []
-		self.emit("trace", _jsonable(dict(data, kind=kind, t=time.time(), context=data.get("context", self.trace_ctx), **({"layers_off": off} if off else {}))))
+		lay = self.layout_state() if kind in ("guard", "align") or (kind == "measure" and self.soft) or (kind == "read_gain" and data.get("mix")) else {}
+		self.emit("trace", _jsonable(dict(data, kind=kind, t=time.time(), context=data.get("context", self.trace_ctx), **({"layers_off": off} if off else {}), **lay)))
 
 	def close_measure(self):
 		if getattr(self, "measure_id", None):
@@ -1241,6 +1354,10 @@ class Session:
 				if self.ensure_lever(tid, stop) is None:
 					self.emit("levers", self.lever_state())
 					return
+				fresh = True
+		for tid, v in wanted.items():
+			if v and tid in self.levers and self.lever_variant(tid, stop):
+				self.emit("lever", self.lever_out(tid))
 				fresh = True
 		if self.coh_settings()["calibrate"]:
 			for tid, v in wanted.items():
@@ -2131,8 +2248,9 @@ class Session:
 		custom = {c["id"]: c for c in load_custom()}
 		goals = [g for g in self.goals if GO.lever_id(g) in ids]
 		data = {"version": 1, "name": name, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "model": os.path.basename((self.info or {}).get("path", "")), "mode": mode if mode in ("dose", "target") else "dose", "strengths": {t: float(v) for t, v in strengths.items() if abs(float(v)) > 1e-9}, "targets": targets, "system": system or "", "traits": [custom[t] for t in sorted(ids | set(targets)) if t in custom], "goals": goals, "exempt": [t for t in (self.settings.get("guard_exempt") or []) if t in ids], "inactive": sorted(self.inactive()), **self.mix_state()}
-		if self.layers_off():
-			data["note"] = {"model": data["model"], "layers_off": self.layers_off(), "text": f"saved while the levers were cut on {layer_text(self.layers_off())} of {data['model']}: not part of the preset, loading it leaves the layers as they are"}
+		bits = ([f"the levers were cut on {layer_text(self.layers_off())}"] if self.layers_off() else []) + ([f"the lever layout was {LO.text(self.layout)}"] if not LO.is_default(self.layout) else [])
+		if bits:
+			data["note"] = {"model": data["model"], "layers_off": self.layers_off(), **self.layout_state(), "text": f"saved on {data['model']} while " + " and ".join(bits) + ": not part of the preset, loading it leaves them as they are"}
 		path = PS.save(data)
 		self.log(f"preset '{name}' saved ({data['mode'].upper()} mode): {len(data['strengths'])} lever(s)" + (f", {len(targets)} target(s)" if targets else "") + f", {len(goals)} goal(s)" + (", system prompt" if system else "") + f" → {path}", "ok")
 		return {"path": path, "name": name}
@@ -2763,7 +2881,7 @@ class Session:
 
 	def chat_config(self, seed):
 		active = {t: float(v) for t, v in self.strengths.items() if v}
-		return _jsonable({"strengths": active, "targets": dict(self.targets), "guard": self.guard_info(), "system": self.system_prompt, "sampling": dict(self.sampling), "model": os.path.basename((self.info or {}).get("path", "")) or (self.info or {}).get("name", ""), "seed": seed, **self.mix_state(), **self.layer_state(), "kinds": {t: {"kind": (self.levers.get(t) or {}).get("kind", "persona"), "carrier": (self.levers.get(t) or {}).get("carrier")} for t in active}})
+		return _jsonable({"strengths": active, "targets": dict(self.targets), "guard": self.guard_info(), "system": self.system_prompt, "sampling": dict(self.sampling), "model": os.path.basename((self.info or {}).get("path", "")) or (self.info or {}).get("name", ""), "seed": seed, **self.mix_state(), **self.layer_state(), "layout": dict(self.layout), "kinds": {t: {"kind": (self.levers.get(t) or {}).get("kind", "persona"), "carrier": (self.levers.get(t) or {}).get("carrier")} for t in active}})
 
 	def retry(self, stop=None, live=True, pick=None):
 		before = list(self.history)
