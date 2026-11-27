@@ -151,13 +151,13 @@ class StatusBox(QWidget):
 			label, state, sub = stages[i] if i < len(stages) else ("", "idle", "")
 			n.setText(("● " if state == "done" else ("◉ " if state == "active" else "○ ")) + label if label else "")
 			s.setText(sub or "")
-			self.color(n, theme.TEXT if state == "active" else (theme.ACCENT2 if state == "done" else theme.DIM))
-			self.color(s, theme.MUTED if state != "idle" else theme.DIM)
+			self.color(n, theme.TEXT if state == "active" else (theme.ACCENT2 if state == "done" else theme.MUTED))
+			self.color(s, theme.TEXT, 150) if state != "idle" else self.color(s, theme.MUTED)
 		self.title.setText(h.get("title") or "")
 		self.detail.setText(h.get("detail") or "")
-		self.color(self.title, theme.ACCENT if busy else theme.MUTED)
-		self.color(self.detail, theme.TEXT, 200) if busy else self.color(self.detail, theme.DIM)
-		self.color(self.clock, theme.MUTED)
+		self.color(self.title, theme.ACCENT) if busy else self.color(self.title, theme.TEXT, 170)
+		self.color(self.detail, theme.TEXT, 200) if busy else self.color(self.detail, theme.TEXT, 140)
+		self.color(self.clock, theme.TEXT, 150)
 		self.bar.setVisible(busy)
 		if busy and prog is None:
 			if self.bar.maximum():
