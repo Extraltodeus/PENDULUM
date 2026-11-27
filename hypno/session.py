@@ -322,6 +322,11 @@ class Session:
 
 	def place_layers(self, tid, lever, stop=None):
 		place = self.layout["place"]
+		if place == "all":
+			dirs = lever.get("dirs") or {}
+			got = [l for l in range(self.band[0], self.band[1] + 1) if l in dirs]
+			if got:
+				return got
 		if place == "aim":
 			got = self.aim_search(tid, lever, stop)
 			if got:

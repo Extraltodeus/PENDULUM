@@ -385,7 +385,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.ws_chart = WorkspaceChart()
 		self.ws_chart.cut.connect(self.cut_layers)
 		ws_row = FlowLayout(6, right=False)
-		self.place_switch = ModeSwitch(modes=tuple((k, LO.LABELS[k], LO.TIPS[k]) for k in LO.PLACES), width=150, tip="per model · the change goes through TO DO: levers placed there for the first time are extracted again (BAND) or calibrated, once")
+		self.place_switch = ModeSwitch(modes=tuple((k, LO.LABELS[k], LO.TIPS[k]) for k in LO.PLACES), width=196, tip="per model · the change goes through TO DO: levers placed there for the first time are extracted again (BAND) or calibrated, once")
 		self.weight_switch = ModeSwitch(modes=tuple((k, LO.LABELS[k], LO.TIPS[k]) for k in LO.WEIGHTS), width=124, tip="per model · the change goes through TO DO: each lever is calibrated once for it, then kept")
 		self.place_switch.changed.connect(lambda k: self.plan_layout(k, self.layout_wanted()["weight"]))
 		self.weight_switch.changed.connect(lambda k: self.plan_layout(self.layout_wanted()["place"], k))

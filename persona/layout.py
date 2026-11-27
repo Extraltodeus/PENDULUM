@@ -1,14 +1,15 @@
 import numpy as np
 
-PLACES = ("early", "band", "aim")
+PLACES = ("early", "band", "aim", "all")
 WEIGHTS = ("uniform", "sep")
 DEFAULT = {"place": "early", "weight": "uniform"}
 FIELDS = ("layers", "weights", "gain", "kl", "gen_mult", "gen_by", "reads_as", "reads_as_minus")
-LABELS = {"early": "EARLY", "band": "BAND", "aim": "AIM", "uniform": "UNIFORM", "sep": "SEP"}
+LABELS = {"early": "EARLY", "band": "BAND", "aim": "AIM", "all": "ALL", "uniform": "UNIFORM", "sep": "SEP"}
 TIPS = {
 	"early": "each lever takes 7 layers in a row, looked for in the first 65% of the workspace band (as before): it pushes upstream so the change spreads through the rest of the band",
 	"band": "each lever takes the 7 layers in a row where its trait separates the most, looked for in the whole workspace band",
 	"aim": "each lever is placed where it measurably works best: windows of the band are tried at the same KL and read on the quick profile (its own trait moved, the others as little as possible), so where it sits and how many layers it takes are both measured, once per lever (about a minute) · a lever without words to read it with is placed as BAND",
+	"all": "each lever acts on every layer of the workspace band, its push spread over all of them (same total force, calibrated like the others)",
 	"uniform": "each layer of a lever gets the same share of its own activation size (as before)",
 	"sep": "each layer of a lever gets a share weighted by how much the trait separates there (sep), same total force: more where the trait lives",
 }
