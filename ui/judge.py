@@ -359,6 +359,7 @@ class JudgeBox(QWidget):
 		self.stack = QStackedWidget()
 		for n, (text, tip) in enumerate((("VIEW", "what the judge is doing: each test measure, its replies and the verdict"), ("CONFIG", "the judge, its thresholds and every number: questions per mode, steps, reply length, temperature…"))):
 			b = toggle(text, tip, n == 0)
+			b.setProperty("compact", True)
 			theme.tag_font(b, 7)
 			b.setFixedSize(b.fontMetrics().horizontalAdvance(text) + 26, 18)
 			self.group.addButton(b, n)
@@ -375,10 +376,12 @@ class JudgeBox(QWidget):
 		self.row = row
 		self.b_now = button("JUDGE NOW", "check the levers changed since the last check (planned in TO DO)")
 		self.b_now.setFixedHeight(22)
+		self.b_now.setProperty("compact", True)
 		self.b_now.setMinimumWidth(self.b_now.fontMetrics().horizontalAdvance("JUDGE NOW · 9") + 22)
 		self.b_now.clicked.connect(self.judge_now.emit)
 		self.b_skip = button("APPLY AS SET", "stop this judgement and apply the levers as you set them, without the guard's verdict\nthey stay 'not judged': JUDGE NOW checks them later", accent=True)
 		self.b_skip.setFixedHeight(22)
+		self.b_skip.setProperty("compact", True)
 		self.b_skip.setMinimumWidth(self.b_now.minimumWidth())
 		self.b_skip.clicked.connect(self.skip_judge.emit)
 		self.b_skip.setVisible(False)

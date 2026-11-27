@@ -10,7 +10,7 @@ import time
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QSplitter, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QSplitter, QToolTip, QVBoxLayout, QWidget
 
 import config
 from lens.match import best, file_entry, lens_vram, rank
@@ -391,6 +391,14 @@ class MainWindow(Frameless, QMainWindow):
 		self.weight_switch.changed.connect(lambda k: self.plan_layout(self.layout_wanted()["place"], k))
 		ws_row.addWidget(self.place_switch)
 		ws_row.addWidget(self.weight_switch)
+		self.b_ws_on = button("ALL ON", "every layer back on: the levers act on all the layers they are placed on")
+		self.b_ws_inv = button("INVERT", "within the layers a lever can reach (the workspace band and the two layers before it): the cut ones come back, the others are cut")
+		for b in (self.b_ws_on, self.b_ws_inv):
+			b.setProperty("compact", True)
+			b.setFixedHeight(22)
+			ws_row.addWidget(b)
+		self.b_ws_on.clicked.connect(lambda: self.ws_chart.use_off(set()))
+		self.b_ws_inv.clicked.connect(lambda: self.ws_chart.use_off(self.ws_chart.inverted()))
 		self.ws_panel.body.addLayout(ws_row)
 		self.ws_panel.body.addWidget(self.ws_chart, 1)
 		bh.addWidget(self.ws_panel)
@@ -696,7 +704,20 @@ class MainWindow(Frameless, QMainWindow):
 		a = sub.addAction("SAVE THIS LAYOUT…")
 		a.setToolTip("keep the current arrangement under a name: panels, rows, columns, extra windows, sizes\nloading it later puts everything back like this")
 		a.triggered.connect(lambda _c=False: (m.close(), QTimer.singleShot(0, self.save_layout)))
+		ex = sub.addMenu("EXPORT TO A FILE")
+		ex.setFont(theme.ui(8))
+		ex.setToolTipsVisible(True)
+		a = ex.addAction("THE CURRENT LAYOUT")
+		a.setToolTip("write the arrangement on screen now to a .json file")
+		a.triggered.connect(lambda _c=False: (m.close(), QTimer.singleShot(0, lambda: self.export_layout(None))))
 		saved = self.layouts()
+		for name in sorted(saved, key=str.lower):
+			a = ex.addAction(name)
+			a.setToolTip(f"write the saved layout '{name}' to a .json file")
+			a.triggered.connect(lambda _c=False, n=name: (m.close(), QTimer.singleShot(0, lambda: self.export_layout(n))))
+		a = sub.addAction("IMPORT FROM A FILE…")
+		a.setToolTip("read a layout .json written by EXPORT TO A FILE (here or in another working folder): it is added to the saved layouts and put on screen")
+		a.triggered.connect(lambda _c=False: (m.close(), QTimer.singleShot(0, self.import_layout)))
 		if not saved:
 			return
 		sub.addSeparator()
@@ -738,6 +759,49 @@ class MainWindow(Frameless, QMainWindow):
 		QTimer.singleShot(0, self.settle_layout)
 		self.save_ui()
 		self.log.add(f"layout loaded: {name}")
+
+	def current_layout(self):
+		return copy.deepcopy({"dock": self.dock.dump(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols()})
+
+	def export_layout(self, name):
+		d = self.current_layout() if name is None else copy.deepcopy(self.layouts().get(name))
+		if not isinstance(d, dict):
+			return
+		label = name or "current"
+		path, _f = QFileDialog.getSaveFileName(self, "Export a layout", os.path.join(config.DATA_DIR, f"layout_{re.sub(r'[^0-9A-Za-z_-]+', '_', label)}.json"), "JSON (*.json)")
+		if not path:
+			return
+		try:
+			with open(path, "w", encoding="utf-8") as f:
+				json.dump({"pendulum_layout": 1, "name": label if name else "", **d}, f, ensure_ascii=False, indent=1)
+		except OSError as exc:
+			self.log.add(f"layout not exported: {exc}", "warn")
+			return
+		self.log.add(f"layout exported → {path}", "ok")
+
+	def import_layout(self):
+		path, _f = QFileDialog.getOpenFileName(self, "Import a layout", config.DATA_DIR, "JSON (*.json)")
+		if not path:
+			return
+		try:
+			with open(path, encoding="utf-8") as f:
+				d = json.load(f)
+		except (OSError, ValueError) as exc:
+			self.log.add(f"layout not imported: {exc}", "warn")
+			return
+		if not isinstance(d, dict) or not isinstance(d.get("dock"), dict):
+			self.log.add(f"layout not imported: {os.path.basename(path)} is not a layout exported by Pendulum", "warn")
+			return
+		saved = self.layouts()
+		base = (d.get("name") or os.path.splitext(os.path.basename(path))[0].removeprefix("layout_")).strip() or "imported"
+		name, k = base, 2
+		while name in saved:
+			name, k = f"{base} ({k})", k + 1
+		saved[name] = {"dock": d["dock"], "rows_h": d.get("rows_h") or {}, "cols_w": d.get("cols_w")}
+		self.ui["layouts"] = saved
+		self.save_ui()
+		self.log.add(f"layout imported as '{name}'", "ok")
+		self.load_layout(name)
 
 	def delete_layout(self, name):
 		saved = self.layouts()
@@ -1866,6 +1930,8 @@ class MainWindow(Frameless, QMainWindow):
 	def show_layers(self):
 		off, on = self.layers_wanted()
 		self.ws_chart.set_live(bool(self.snap.get("loaded")))
+		self.b_ws_on.setEnabled(bool(self.snap.get("loaded")) and bool(off))
+		self.b_ws_inv.setEnabled(bool(self.snap.get("loaded")))
 		if self.ws_chart.paint is None:
 			self.layer_cut = off
 			self.ws_chart.set_off(self.layer_cut, self.layer_applied)
@@ -2830,7 +2896,8 @@ class MainWindow(Frameless, QMainWindow):
 		by = self.ws_push_by.get(tid)
 		push, at = (by, "as applied") if by else (lv.get("shape") or {}, "at +1, not applied")
 		row = next((r for r in self.lever_rows(everything=True) if r["id"] == tid), {"id": tid})
-		self.ws_chart.set_lever({"name": self.lever_name(tid), "kind": kind_label(row), "push": push, "at": at, "sep": lv.get("sep") or {}, "layers": lv.get("layers") or []} if push or lv.get("sep") else None)
+		later = bool(lv.get("layout")) and lv.get("layout") != LO.key(self.layout_saved) and not LO.fixed(lv)
+		self.ws_chart.set_lever({"name": self.lever_name(tid), "kind": kind_label(row), "later": later, "push": push, "at": at, "sep": lv.get("sep") or {}, "layers": lv.get("layers") or []} if push or lv.get("sep") else None)
 
 	def use_unloaded(self, p):
 		p = p or {}

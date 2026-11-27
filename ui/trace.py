@@ -231,7 +231,8 @@ class TraceDialog(EvaDialog):
 			c = e.get("chosen") or {}
 			rows = "".join(f"<tr><td>L{t['layers'][0]}–L{t['layers'][-1]}</td><td>{len(t['layers'])}</td><td>{t['moved']:+.3f}</td><td>{t['others']:.3f}</td><td>{'<b>' if t['layers'] == c.get('layers') else ''}{t['score']:+.3f}{'</b>' if t['layers'] == c.get('layers') else ''}</td></tr>" for t in sorted(e.get("tried") or [], key=lambda t: (t["layers"][0], len(t["layers"]))))
 			out.append(f"<table cellspacing='0' cellpadding='3'><tr>{''.join(f'<th align=left>{mute(h)}</th>' for h in ('window', 'layers', 'trait moved', 'others moved', 'score'))}</tr>{rows}</table>")
-			out.append(f"<p>{mute('every window pushed at the same KL ' + format(e.get('kl', 0), '.2f') + ' and read on the quick profile · score = trait moved − ' + format(e.get('penalty', 0.5), 'g') + ' × others moved (mean) · the best one is kept for this lever on this model')}</p>")
+			free = e.get("how") == "direction"
+			out.append(f"<p>{mute('every window pushed at the same KL ' + format(e.get('kl', 0), '.2f') + (' · no words to read this lever: trait moved = how much the replies it makes carry its own direction (share of its natural contrast, read without steering), others = the measured traits; both scaled to the largest seen, then ' if free else ' and read on the quick profile · ') + 'score = trait moved − ' + format(e.get('penalty', 0.5), 'g') + ' × others moved (mean) · the best one is kept for this lever on this model')}</p>")
 			return "".join(out)
 		if k == "layout":
 			out.append(f"<p>{mute(esc(LO.TIPS[LO.clean(e)['place']]))}<br>{mute(esc(LO.TIPS[LO.clean(e)['weight']]))}</p>")

@@ -8,7 +8,7 @@ import time
 from urllib.parse import quote
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QFontMetricsF, QIcon, QImage, QPainter, QPixmap, QPainterPath, QPen, QPolygonF, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QFontMetricsF, QIcon, QImage, QLinearGradient, QPainter, QPixmap, QPainterPath, QPen, QPolygonF, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QProxyStyle, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QTextBrowser, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction
 
 import config
@@ -487,7 +487,14 @@ class Panel(QFrame):
 		self.update()
 
 	def info_elided(self, text):
-		return bool(text) and eva.on() and eva.text_w(eva.font(13, 600), text) > self.info_room()
+		if not text:
+			return False
+		if eva.on():
+			return eva.text_w(eva.font(13, 600), text) > self.info_room()
+		return QFontMetrics(theme.mono(8)).horizontalAdvance(text) > self.plain_room()
+
+	def plain_room(self):
+		return self.width() - QFontMetrics(theme.mono(8, True)).horizontalAdvance("// " + self.title) - 32 - self.corner_w()
 
 	def info_room(self):
 		return self.width() - eva.text_w(eva.font(15, 700), self.title) - 56 - self.corner_w()
@@ -530,8 +537,9 @@ class Panel(QFrame):
 		if self.info:
 			p.setFont(theme.mono(8))
 			p.setPen(theme.qc(self.info_color))
-			w = p.fontMetrics().horizontalAdvance(self.info)
-			p.drawText(self.width() - w - 10 - self.corner_w(), 18, self.info)
+			info = p.fontMetrics().elidedText(self.info, Qt.TextElideMode.ElideRight, max(0, self.plain_room()))
+			w = p.fontMetrics().horizontalAdvance(info)
+			p.drawText(self.width() - w - 10 - self.corner_w(), 18, info)
 		p.setPen(QPen(theme.qc(theme.LINE), 1))
 		p.drawLine(1, 25, self.width() - 2, 25)
 		p.end()
@@ -2368,6 +2376,19 @@ class WorkspaceChart(QWidget):
 	def n(self):
 		return len(self.ws["autocorr"]) if self.ws else 0
 
+	def reach(self):
+		lo, hi = self.band or [0, self.n() - 1]
+		return range(max(1, lo - 2), min(self.n() - 1, hi) + 1)
+
+	def inverted(self):
+		return {l for l in self.reach() if l not in self.off}
+
+	def use_off(self, off):
+		if not self.live:
+			return
+		self.set_off(off)
+		self.cut.emit(sorted(off))
+
 	def col(self, c, a=255):
 		return eva.col(c, a) if eva.on() else theme.qc(c, a)
 
@@ -2422,8 +2443,10 @@ class WorkspaceChart(QWidget):
 			toks.append((f"{self.lever['name']} sep {sp:.2f}" + (" · applied" if l in self.lever_layers() else ""), theme.ACCENT2, 1))
 		if pl:
 			toks.append((f"{self.lever['name']} push {self.pct(pl)}", theme.ACCENT2, 2))
-		if self.live:
+		if self.live and l in self.reach():
 			toks.append(("click: " + ("give back" if cut else "cut"), theme.MUTED, 4))
+		elif self.live:
+			toks.append(("no lever acts here", theme.MUTED, 4))
 		return toks
 
 	def legend_tokens(self):
@@ -2431,7 +2454,9 @@ class WorkspaceChart(QWidget):
 		if self.lever and (self.lever_sep() or self.lever_push()):
 			sp, lp, ly = self.lever_sep(), self.lever_push(), self.lever_layers()
 			toks = [(self.lever["name"], theme.ACCENT2, 0)] + ([(self.lever["kind"].upper(), theme.MUTED, 2)] if self.lever.get("kind") else [])
-			if ly:
+			if self.lever.get("later"):
+				toks.append(("placed when first used", theme.WARN, 0))
+			elif ly:
 				toks.append((f"acts on L{min(ly)}–L{max(ly)}", theme.TEXT, 0))
 			if sp:
 				top = max(sp, key=sp.get)
@@ -2492,7 +2517,10 @@ class WorkspaceChart(QWidget):
 		lo, hi = self.band or [0, 0]
 		bw, t, hb = g["bw"], g["top"], g["bars"]
 		band = QRectF(lo * bw, t, (hi - lo + 1) * bw, hb)
-		p.fillRect(band, self.col(theme.ACCENT, 20 if eva.on() else 18))
+		if not eva.on():
+			self.plain_ground(p, g, band)
+		else:
+			p.fillRect(band, self.col(theme.ACCENT, 20))
 		sp = self.lever_sep()
 		top_sp = max(list(sp.values()) + [1e-9])
 		for l, v in sp.items():
@@ -2510,7 +2538,7 @@ class WorkspaceChart(QWidget):
 			if eva.on():
 				p.fillRect(r, eva.col(theme.ACCENT if inb else theme.HANDLE, 235 if inb else 160))
 			else:
-				p.fillRect(r, theme.qc(theme.ACCENT if inb else theme.MUTED, 200 if inb else 120))
+				self.plain_bar(p, r, inb, bw)
 		if eva.on():
 			p.setPen(eva.pen("#000000", 255, 1.0))
 			for y in range(int(t) + 3, int(t + hb), 4):
@@ -2526,10 +2554,66 @@ class WorkspaceChart(QWidget):
 			for l in ly:
 				p.fillRect(QRectF(l * bw + 1, t + 1, max(bw - 2, 1), 3), self.col(theme.ACCENT2, 235))
 		a5 = self.ws["agree_top5"]
-		p.setPen(QPen(self.col(theme.COOL2, 230), 1.5 if eva.on() else 1.4))
+		p.setPen(QPen(self.col(theme.COOL2, 230), 1.5 if eva.on() else 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
 		pts = [QPointF(l * bw + bw / 2, t + hb - a5[l] * (hb - 4)) for l in range(L)]
-		for i in range(L - 1):
-			p.drawLine(pts[i], pts[i + 1])
+		if eva.on():
+			for i in range(L - 1):
+				p.drawLine(pts[i], pts[i + 1])
+			return
+		p.drawPolyline(QPolygonF(pts))
+		if bw >= 7:
+			p.setPen(QPen(theme.qc(theme.PANEL2), 1.2))
+			p.setBrush(theme.qc(theme.COOL2))
+			for q in pts:
+				p.drawEllipse(q, 2.2, 2.2)
+
+	def plain_ground(self, p, g, band):
+		t, hb, w = g["top"], g["bars"], g["w"]
+		area = QRectF(0.5, t + 0.5, w - 1, hb + 2 + g["ph"] - 3)
+		p.setPen(QPen(theme.qc(theme.LINE), 1))
+		p.setBrush(theme.qc(theme.PANEL2))
+		p.drawRoundedRect(area, 5, 5)
+		p.setPen(QPen(theme.qc(theme.LINE, 200), 1, Qt.PenStyle.DotLine))
+		for f in (0.25, 0.5, 0.75):
+			y = t + hb - f * (hb - 4)
+			p.drawLine(QPointF(4, y), QPointF(w - 4, y))
+		grad = QLinearGradient(0, t, 0, t + hb)
+		grad.setColorAt(0.0, theme.qc(theme.ACCENT, 34))
+		grad.setColorAt(1.0, theme.qc(theme.ACCENT, 8))
+		p.setPen(Qt.PenStyle.NoPen)
+		p.setBrush(grad)
+		p.drawRoundedRect(band.adjusted(0, 1, 0, 0), 4, 4)
+		p.setPen(QPen(theme.qc(theme.ACCENT, 170), 1, Qt.PenStyle.DashLine))
+		for x in (band.left(), band.right()):
+			p.drawLine(QPointF(x, t + 3), QPointF(x, t + hb))
+		p.setPen(QPen(theme.qc(theme.ACCENT, 220), 2))
+		p.drawLine(QPointF(band.left() + 3, t + 1.5), QPointF(band.right() - 3, t + 1.5))
+		p.setPen(QPen(theme.qc(theme.LINE2), 1))
+		p.drawLine(QPointF(4, t + hb + 0.5), QPointF(w - 4, t + hb + 0.5))
+
+	def plain_bar(self, p, r, inb, bw):
+		if r.height() < 0.5:
+			return
+		rad = max(0.0, min(3.0, bw / 5, r.height() / 2))
+		grad = QLinearGradient(0, r.top(), 0, r.bottom())
+		if inb:
+			grad.setColorAt(0.0, theme.qc(theme.ACCENT2, 235))
+			grad.setColorAt(1.0, theme.qc(theme.ACCENT, 200))
+		else:
+			grad.setColorAt(0.0, theme.qc(theme.MUTED, 150))
+			grad.setColorAt(1.0, theme.qc(theme.MUTED, 70))
+		path = QPainterPath()
+		x, y, w, h = r.left() + 0.5, r.top(), max(r.width() - 1, 1), r.height()
+		path.moveTo(x, y + h)
+		path.lineTo(x, y + rad)
+		path.quadTo(x, y, x + rad, y)
+		path.lineTo(x + w - rad, y)
+		path.quadTo(x + w, y, x + w, y + rad)
+		path.lineTo(x + w, y + h)
+		path.closeSubpath()
+		p.setPen(Qt.PenStyle.NoPen)
+		p.setBrush(grad)
+		p.drawPath(path)
 
 	def draw_off(self, p, g, hs):
 		bw, t, hb = g["bw"], g["top"], g["bars"]
@@ -2622,7 +2706,7 @@ class WorkspaceChart(QWidget):
 		if l is None or self.paint is None:
 			return
 		a = l if self.last is None else self.last
-		for k in range(min(a, l), max(a, l) + 1):
+		for k in [k for k in range(min(a, l), max(a, l) + 1) if k in self.reach()]:
 			if self.paint:
 				self.off.add(k)
 			else:
@@ -2632,7 +2716,7 @@ class WorkspaceChart(QWidget):
 
 	def mousePressEvent(self, e):
 		l = self.layer_at(e.position().x())
-		if e.button() != Qt.MouseButton.LeftButton or not self.live or l is None or e.position().y() < self.geo()["top"]:
+		if e.button() != Qt.MouseButton.LeftButton or not self.live or l is None or l not in self.reach() or e.position().y() < self.geo()["top"]:
 			return super().mousePressEvent(e)
 		self.paint = l not in self.off
 		self.last = None
@@ -2655,17 +2739,14 @@ class WorkspaceChart(QWidget):
 	def contextMenuEvent(self, e):
 		if not self.live or not self.ws:
 			return super().contextMenuEvent(e)
-		n = self.n()
-		lo, hi = self.band or [0, n - 1]
 		menu = QMenu(self)
 		menu.setFont(theme.ui(8))
 		menu_title(menu, "LAYERS THE LEVERS ACT ON")
-		picks = [("EVERY LAYER ON", set(), "the levers act on every layer they were built for (as without this panel)"), ("CUT EVERY LAYER OUTSIDE THE WORKSPACE", {l for l in range(n) if not lo <= l <= hi}, f"only L{lo}–L{hi} keep the levers"), ("INVERT", {l for l in range(n) if l not in self.off}, "the cut layers come back, the others are cut")]
-		for label, off, tip in picks:
+		for label, off, tip in (("EVERY LAYER ON", set(), "the levers act on every layer they were placed on (as without this panel)"), ("INVERT", self.inverted(), "within the layers a lever can reach: the cut ones come back, the others are cut")):
 			a = menu.addAction(label)
 			a.setToolTip(tip)
 			a.setEnabled(off != self.off)
-			a.triggered.connect(lambda _c=False, o=off: (self.set_off(o), self.cut.emit(sorted(o))))
+			a.triggered.connect(lambda _c=False, o=off: self.use_off(o))
 		menu.addSeparator()
 		h = menu.addAction("WHAT THIS SHOWS")
 		h.setToolTip(LEGEND)

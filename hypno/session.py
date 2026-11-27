@@ -331,7 +331,7 @@ class Session:
 			got = self.aim_search(tid, lever, stop)
 			if got:
 				return got
-			self.log(f"'{(self.trait_by_id(tid) or {}).get('name', tid)}': AIM needs a lever that is measured (with words on both sides) · placed as BAND", "warn")
+			self.log(f"'{(self.trait_by_id(tid) or {}).get('name', tid)}': AIM could not search (fewer than 3 layers or no profile reader) · placed as BAND", "warn")
 		return LV.pick_layers(lever.get("sep") or {}, self.band, early=place == "early", have=lever.get("dirs"))
 
 	def at_kl(self, vecs, target=LV.TARGET_KL):
@@ -354,6 +354,56 @@ class Session:
 			self._aim_ref = ref
 		return ref[1]
 
+	def aim_prompts(self):
+		return [PR.BATTERY[i] for i in PR.QUICK]
+
+	def aim_write(self, vecs, stop=None):
+		self.engine.set_steering(vecs or None)
+		try:
+			prof = PR.run(self.engine, self.readout, self.scorer, self.band, self.word, prompts=self.aim_prompts(), system=self.system_prompt or None, stop=stop)
+		finally:
+			self.resteer()
+		check(stop)
+		summ = PR.summarize(prof, self.reference, self.band, self.scorer.ids, self.lexicons, self.word, self.strings)
+		by = {t["id"]: float(t["score"]) for t in summ["traits"]}
+		return np.array([by.get(t, 0.0) for t in self.scorer.ids], dtype=np.float64), [r["text"] for r in prof["responses"]]
+
+	def aim_free_ref(self, stop=None):
+		key = (self.system_prompt,)
+		ref = getattr(self, "_aim_free", None)
+		if ref is None or ref[0] != key:
+			self.ensure_reference(stop)
+			ref = (key, *self.aim_write({}, stop))
+			self._aim_free = ref
+		return ref[1], ref[2]
+
+	def direction_read(self, lever, texts, stop=None):
+		lo, hi = self.band
+		dirs, sep, norm = lever["dirs"], lever.get("sep") or {}, lever["norm"]
+		layers = [l for l in range(lo, hi + 1) if l in dirs and sep.get(l)]
+		got = {l: [] for l in layers}
+		self.engine.set_steering(None)
+		try:
+			for prompt, text in zip(self.aim_prompts(), texts):
+				check(stop)
+				ans = self.engine.tokenize(text, parse_special=False) if text else []
+				if not ans:
+					continue
+				toks = self.engine.chat_tokens(([{"role": "system", "content": self.system_prompt}] if self.system_prompt else []) + [{"role": "user", "content": prompt}])
+				self.engine.reset()
+				self.engine.set_capture(layers)
+				try:
+					self.engine.decode(toks + ans, logits="last")
+					caps = self.engine.pop_capture()
+				finally:
+					self.engine.set_capture(None)
+				for l in layers:
+					if l in caps and len(caps[l]) > len(toks):
+						got[l].append(float(caps[l][len(toks):].astype(np.float64).mean(0) @ np.asarray(dirs[l], dtype=np.float64)))
+		finally:
+			self.resteer()
+		return {l: float(np.mean(v)) / max(float(sep[l]) * float(norm[l]), 1e-9) for l, v in got.items() if v}
+
 	def aim_search(self, tid, lever, stop=None):
 		lo, hi = self.band
 		cached = lever.get("aim")
@@ -362,44 +412,75 @@ class Session:
 		ids = list(self.scorer.ids) if self.scorer is not None else []
 		dirs = lever.get("dirs") or {}
 		have = [l for l in range(lo, hi + 1) if l in dirs]
-		if tid not in ids or len(have) < 3:
+		if len(have) < 3 or not ids:
 			return None
-		ix = ids.index(tid)
-		base = self.aim_ref(stop)
+		measured = tid in ids
+		how = "words" if measured else "direction"
 		name = (self.trait_by_id(tid) or {}).get("name", tid)
-		self.log(f"AIM: looking for where '{name}' works best (windows of L{lo}–L{hi} at the same KL, read on the quick profile)…")
-		tried = {}
+		if measured:
+			ix = ids.index(tid)
+			base = self.aim_ref(stop)
+			ref = [self.system_prompt, self.profile_mode()]
+		else:
+			base, base_texts = self.aim_free_ref(stop)
+			own_base = self.direction_read(lever, base_texts, stop)
+			ref = [self.system_prompt]
+		work = lever.get("aim_work") or {}
+		if work.get("band") != [lo, hi] or work.get("how") != how or work.get("ref") != ref:
+			work = {"band": [lo, hi], "how": how, "ref": ref, "tried": {}}
+		lever["aim_work"] = work
+		tried = work["tried"]
+		self.log(f"AIM: looking for where '{name}' works best (windows of L{lo}–L{hi} at the same KL, " + ("read on the quick profile" if measured else "no words to read it: its own direction read in the replies it makes") + ")" + (f" · {len(tried)} window(s) already measured" if tried else "") + "…")
 
 		def window(start, width):
 			start = max(lo, min(start, hi - width + 1))
 			return [l for l in range(start, start + width) if l in dirs]
 
 		def score(ls):
-			k = tuple(ls)
+			k = ",".join(str(l) for l in ls)
 			if not ls or k in tried:
 				return
 			check(stop)
 			probe = dict(lever, layers=list(ls))
 			probe.pop("weights", None)
 			vecs = self.at_kl(LV.unit_vectors(probe))
-			d = self.scores_with(vecs, stop) - base
-			moved = float(d[ix])
-			others = float(np.mean(np.abs(np.delete(d, ix)))) if len(d) > 1 else 0.0
-			tried[k] = {"layers": list(ls), "moved": round(moved, 4), "others": round(others, 4), "score": round(moved - AIM_PENALTY * others, 4)}
+			if measured:
+				d = self.scores_with(vecs, stop) - base
+				moved = float(d[ix])
+				others = float(np.mean(np.abs(np.delete(d, ix)))) if len(d) > 1 else 0.0
+			else:
+				sc, texts = self.aim_write(vecs, stop)
+				own = self.direction_read(lever, texts, stop)
+				moved = float(np.mean([own[l] - own_base[l] for l in own if l in own_base])) if own else 0.0
+				others = float(np.mean(np.abs(sc - base)))
+			tried[k] = {"layers": list(ls), "moved": round(moved, 4), "others": round(others, 4)}
+
+		def ranked():
+			rows = list(tried.values())
+			if measured:
+				for t in rows:
+					t["score"] = round(t["moved"] - AIM_PENALTY * t["others"], 4)
+			else:
+				mo = max([abs(t["moved"]) for t in rows] + [1e-9])
+				ot = max([t["others"] for t in rows] + [1e-9])
+				for t in rows:
+					t["score"] = round(t["moved"] / mo - AIM_PENALTY * t["others"] / ot, 4)
+			return max(rows, key=lambda t: t["score"])
 
 		span = hi - lo + 1
 		width = min(AIM_SCAN, span)
 		for start in sorted(set(list(range(lo, hi - width + 2, AIM_STEP)) + [hi - width + 1])):
 			score(window(start, width))
-		best = max(tried.values(), key=lambda t: t["score"])
+		best = ranked()
 		center = (best["layers"][0] + best["layers"][-1]) // 2
 		for w in AIM_WIDTHS:
 			if w <= span:
 				score(window(center - w // 2, w))
-		best = max(tried.values(), key=lambda t: t["score"])
-		lever["aim"] = {"band": [lo, hi], "layers": best["layers"], "tried": list(tried.values())}
-		self.trace("aim", context=f"AIM: where '{name}' works best", lever=name, chosen=best, tried=list(tried.values()), kl=LV.TARGET_KL, penalty=AIM_PENALTY)
-		self.log(f"  '{name}' aimed at L{best['layers'][0]}–L{best['layers'][-1]} ({len(best['layers'])} layers): its trait {best['moved']:+.2f}, the others {best['others']:.2f} on average ({len(tried)} windows tried)", "ok")
+		best = ranked()
+		lever["aim"] = {"band": [lo, hi], "layers": best["layers"], "how": how, "tried": list(tried.values())}
+		lever.pop("aim_work", None)
+		self.trace("aim", context=f"AIM: where '{name}' works best", lever=name, how=how, chosen=best, tried=list(tried.values()), kl=LV.TARGET_KL, penalty=AIM_PENALTY)
+		self.log(f"  '{name}' aimed at L{best['layers'][0]}–L{best['layers'][-1]} ({len(best['layers'])} layers): " + (f"its trait {best['moved']:+.2f}" if measured else f"its direction {best['moved']:+.2f} of its natural contrast") + f", the others {best['others']:.2f} on average ({len(tried)} windows tried)", "ok")
 		return list(best["layers"])
 
 	def keep_old(self, old, new):
@@ -427,11 +508,12 @@ class Session:
 		prev = dict(self.layout)
 		saved = {tid: dict(lv, variants=dict(lv.get("variants") or {})) for tid, lv in self.levers.items()}
 		self.layout = want
-		ids = [t for t, lv in self.levers.items() if not LO.fixed(lv) and lv.get("dirs")]
 		active = {GO.base_id(t) for t, v in self.strengths.items() if v}
-		ids.sort(key=lambda t: t not in active)
+		every = [t for t, lv in self.levers.items() if not LO.fixed(lv) and lv.get("dirs")]
+		ids = [t for t in every if t in active or (LO.recall_ok(self.levers[t], LO.key(want)))]
+		later = len(every) - len(ids)
 		job = Job(self.emit, len(ids) * 2)
-		self.log(f"lever layout: {LO.text(want)} · {len(ids)} lever(s) to place" + (" (once per lever, kept afterwards)" if ids else ""))
+		self.log(f"lever layout: {LO.text(want)} · {len([t for t in ids if t in active])} active lever(s) to place" + (" (once per lever, kept afterwards)" if ids else "") + (f" · {later} other(s) placed the first time they are used" if later else ""))
 		changed = []
 		judged, basis = dict(self.judged), self.guard_basis
 		try:
@@ -448,7 +530,11 @@ class Session:
 			if any(self.strengths.values()):
 				self.apply_levers()
 		except Exception:
+			works = {t: {k: lv[k] for k in ("aim", "aim_work") if k in lv} for t, lv in self.levers.items()}
 			self.levers.update(saved)
+			for t, w in works.items():
+				if t in self.levers:
+					self.levers[t].update(w)
 			self.layout = prev
 			self.judged, self.guard_basis = judged, basis
 			self.resteer()

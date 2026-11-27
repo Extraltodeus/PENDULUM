@@ -261,6 +261,8 @@ QPushButton[toggle="true"] {{ color: {MUTED}; }}
 QPushButton[toggle="true"]:checked {{ background: {rgba(ACCENT, 46)}; border: 2px solid {ACCENT}; color: #ffffff; padding: 3px 11px; }}
 QPushButton[danger="true"]:hover {{ background: {ALARM}; border: 1px solid {ALARM}; color: #ffffff; }}
 QPushButton[toggle="true"]:checked:hover {{ background: {hot}; border: 2px solid {ACCENT2}; }}
+QPushButton[compact="true"] {{ padding: 0px 8px; }}
+QPushButton[compact="true"]:checked {{ padding: 0px 7px; }}
 QMenu {{ background: #000000; border: 1px solid {ACCENT}; padding: 4px 0; }}
 QMenu::item {{ padding: 5px 22px 5px 14px; color: {TEXT}; border-left: 3px solid transparent; }}
 QMenu::item:selected {{ background: {sel}; color: #ffffff; border-left: 3px solid {ACCENT}; }}
@@ -328,6 +330,8 @@ QPushButton[accent="true"] {{ border: 1px solid {ACCENT}; color: {ACCENT}; }}
 QPushButton[accent="true"]:hover {{ background: {ACCENT}; color: {BG}; }}
 QPushButton[toggle="true"] {{ color: {MUTED}; }}
 QPushButton[toggle="true"]:checked {{ border: 2px solid {ACCENT}; color: {ACCENT}; padding: 4px 11px; }}
+QPushButton[compact="true"] {{ padding: 0px 8px; }}
+QPushButton[compact="true"]:checked {{ padding: 0px 7px; }}
 QPushButton[danger="true"]:hover {{ border: 1px solid {ERR}; color: {ERR}; }}
 QMenu {{ background: {PANEL2}; border: 1px solid {LINE2}; padding: 4px 0; }}
 QMenu::item {{ padding: 5px 22px 5px 14px; color: {TEXT}; }}
