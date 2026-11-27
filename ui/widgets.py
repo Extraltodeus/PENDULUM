@@ -4263,7 +4263,10 @@ class SettingsDialog(EvaDialog):
 			l.setFixedWidth(max(l.fontMetrics().horizontalAdvance(t) for t in texts) + 6)
 		cols.setContentsMargins(0, 0, self.scroll.verticalScrollBar().sizeHint().width() + 8, 0)
 		self.ensurePolished()
-		pw = max(p.sizeHint().width() for p in panes)
+		pw = int(max(p.sizeHint().width() for p in panes) * 0.9)
+		for c in body.findChildren(QComboBox):
+			c.setMinimumWidth(min(c.minimumSizeHint().width(), 160))
+			full_tip(c)
 		for p in panes:
 			p.setMinimumWidth(pw)
 		btns = QHBoxLayout()
@@ -4296,7 +4299,11 @@ class SettingsDialog(EvaDialog):
 		self.c_ready.toggled.connect(self._preview)
 		self.c_scan.toggled.connect(self._preview)
 		self.fit_margins()
+		for p in panes:
+			p.setMaximumWidth(pw)
 		self.resize(self.fit_size())
+		for p in panes:
+			p.setMaximumWidth(16777215)
 
 	def fit_size(self):
 		avail = (self.parentWidget().screen() if self.parentWidget() is not None else self.screen()).availableGeometry()
@@ -4493,6 +4500,13 @@ TRAIT_FIELDS = (
 	("desc_minus", "MINUS CHARACTER (optional)", "e.g. a polite, formal office clerk", "who the model plays at the − pole\nempty: built from the pole and its words"),
 )
 NEEDED = ("name", "plus", "minus")
+
+
+def full_tip(combo):
+	base = combo.toolTip()
+	show = lambda t: combo.setToolTip(t + (f"\n\n{base}" if base else ""))
+	combo.currentTextChanged.connect(show)
+	show(combo.currentText())
 
 
 def _note(text, color=None):
