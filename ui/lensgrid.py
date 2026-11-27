@@ -7,6 +7,7 @@ from ui import eva, theme
 from ui.widgets import toggle
 
 HEAD = 20
+FOOT = HEAD
 GUT = 36
 ROW = 17
 ROW_MAX = 30
@@ -162,7 +163,7 @@ class LensGrid(QAbstractScrollArea):
 		self.setFrameShape(QFrame.Shape.NoFrame)
 		self.viewport().setMouseTracking(True)
 		self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-		self.setMinimumHeight(HEAD + 3 * ROW)
+		self.setMinimumHeight(HEAD + FOOT + 3 * ROW)
 		self.frames = []
 		self.layers = []
 		self.trait_ids = []
@@ -362,7 +363,7 @@ class LensGrid(QAbstractScrollArea):
 		n = len(self.shown_rows())
 		if not n:
 			return ROW
-		return max(ROW, min(ROW_MAX, (self.viewport().height() - HEAD) // n))
+		return max(ROW, min(ROW_MAX, (self.viewport().height() - HEAD - FOOT) // n))
 
 	def sync_bars(self):
 		vw, vh = self.viewport().width(), self.viewport().height()
@@ -370,8 +371,8 @@ class LensGrid(QAbstractScrollArea):
 		follow = self.follow
 		hb.setRange(0, max(0, len(self.frames) * self.cell - (vw - GUT)))
 		hb.setPageStep(max(1, vw - GUT))
-		vb.setRange(0, max(0, len(self.shown_rows()) * self.row_h() - (vh - HEAD)))
-		vb.setPageStep(max(1, vh - HEAD))
+		vb.setRange(0, max(0, len(self.shown_rows()) * self.row_h() - (vh - HEAD - FOOT)))
+		vb.setPageStep(max(1, vh - HEAD - FOOT))
 		if follow:
 			hb.setValue(hb.maximum())
 			self.follow = True
@@ -395,8 +396,12 @@ class LensGrid(QAbstractScrollArea):
 			t = self.fits[key] = eva.elide(self.font, shown(s), room)
 		return t
 
+	def foot_y(self):
+		vh = self.viewport().height()
+		return min(vh - FOOT, HEAD + len(self.shown_rows()) * self.row_h() - self.verticalScrollBar().value())
+
 	def cell_at(self, pos):
-		if not self.frames or pos.x() < GUT or pos.y() < HEAD:
+		if not self.frames or pos.x() < GUT or pos.y() < HEAD or pos.y() >= self.foot_y():
 			return None
 		c = int((pos.x() - GUT + self.horizontalScrollBar().value()) // self.cell)
 		r = int((pos.y() - HEAD + self.verticalScrollBar().value()) // self.row_h())
@@ -438,14 +443,15 @@ class LensGrid(QAbstractScrollArea):
 		at = {li: r for r, li in enumerate(rows)}
 		ox, oy = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
 		c0, c1 = max(0, ox // cw), min(len(self.frames), (ox + vw - GUT) // cw + 1)
-		r0, r1 = max(0, oy // ch), min(n, (oy + vh - HEAD) // ch + 1)
+		r0, r1 = max(0, oy // ch), min(n, (oy + vh - HEAD - FOOT) // ch + 1)
+		fy = self.foot_y()
 		pin = self.pin
 		veil, ring = theme.qc("#000000", 150), theme.ACCENT2
 		small = theme.mono(6.5, True)
 		left = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
 		tint, scale = self.tint, self.scale
 		ok = theme.qc(theme.OK)
-		p.setClipRect(GUT, HEAD, vw - GUT, vh - HEAD)
+		p.setClipRect(GUT, HEAD, vw - GUT, fy - HEAD)
 		p.setFont(self.font)
 		for c in range(c0, c1):
 			fr = self.frames[c]
@@ -492,13 +498,10 @@ class LensGrid(QAbstractScrollArea):
 		p.setClipping(False)
 		p.fillRect(0, 0, vw, HEAD, theme.qc(theme.PANEL))
 		p.fillRect(0, HEAD, GUT, vh - HEAD, theme.qc(theme.PANEL))
-		p.setClipRect(GUT, 0, vw - GUT, HEAD)
-		for c in range(c0, c1):
-			hot = self.hover is not None and self.hover[0] == c
-			p.setFont(self.bold if hot else self.font)
-			p.setPen(theme.qc(theme.TEXT if hot else theme.ACCENT2))
-			p.drawText(QRectF(GUT + c * cw - ox + 3, 0, cw - 6, HEAD - 2), left, self.fit(self.frames[c]["tok"], cw - 7))
-		p.setClipRect(0, HEAD, GUT, vh - HEAD)
+		p.fillRect(0, fy, vw, vh - fy, theme.qc(theme.PANEL))
+		self.tokens(p, 0, HEAD, c0, c1, left)
+		self.tokens(p, fy, FOOT, c0, c1, left)
+		p.setClipRect(0, HEAD, GUT, fy - HEAD)
 		lo, hi = self.band or (-1, -1)
 		for r in range(r0, r1):
 			li = rows[r]
@@ -510,10 +513,20 @@ class LensGrid(QAbstractScrollArea):
 		p.setClipping(False)
 		p.setPen(QPen(theme.qc(theme.LINE2), 1))
 		p.drawLine(0, HEAD - 1, vw, HEAD - 1)
-		p.drawLine(GUT - 1, 0, GUT - 1, vh)
+		p.drawLine(0, fy, vw, fy)
+		p.drawLine(GUT - 1, 0, GUT - 1, fy + FOOT)
 		if self.lever is not None and tint is not None:
-			self.legend(p, vw, vh)
+			self.legend(p, vw, fy)
 		p.end()
+
+	def tokens(self, p, y, h, c0, c1, left):
+		cw, ox = self.cell, self.horizontalScrollBar().value()
+		p.setClipRect(GUT, y, self.viewport().width() - GUT, h)
+		for c in range(c0, c1):
+			hot = self.hover is not None and self.hover[0] == c
+			p.setFont(self.bold if hot else self.font)
+			p.setPen(theme.qc(theme.TEXT if hot else theme.ACCENT2))
+			p.drawText(QRectF(GUT + c * cw - ox + 3, y + 1, cw - 6, h - 2), left, self.fit(self.frames[c]["tok"], cw - 7))
 
 	def legend(self, p, vw, vh):
 		names = self.names.get(self.lever) or {}
