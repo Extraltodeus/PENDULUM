@@ -19,6 +19,7 @@ from hypno import catalog
 from hypno import history as HI
 from hypno import presets as PS
 from hypno.export import write_lora
+from hypno.layerset import layer_text
 from hypno.livelens import K as LENS_K, LiveLens
 from lens.lens import Lens, build_index, resolve_path
 from lens.match import best, lens_vram, score as lens_score
@@ -127,6 +128,7 @@ class Session:
 		self.blame = {}
 		self.guard_free = []
 		self.current_vectors = {}
+		self.layer_off = []
 		self.image_cache = {}
 		self.live_lens = LiveLens(self)
 		self.probe = None
@@ -234,6 +236,43 @@ class Session:
 	def mix_state(self):
 		ms = self.mix_settings()
 		return {"mix": ms["mode"], "mult": round(float(ms["mult"]["words"]), 2)}
+
+	def layers_off(self):
+		return sorted(self.layer_off) if self.settings.get("layer_mask", True) else []
+
+	def layer_state(self):
+		off = self.layers_off()
+		return {"layers_off": off} if off else {}
+
+	def layer_info(self):
+		return {"layers_off": self.layers_off(), "layer_off": list(self.layer_off), "layer_mask": bool(self.settings.get("layer_mask", True))}
+
+	def set_layers(self, off, on=True):
+		loaded = self.engine is not None and self.engine.loaded
+		n = self.engine.n_layer if loaded else 0
+		before = self.layers_off()
+		self.layer_off = sorted({int(l) for l in off or () if 0 <= int(l) < n})
+		if bool(self.settings.get("layer_mask", True)) != bool(on):
+			self.set_setting("layer_mask", bool(on))
+		now = self.layers_off()
+		if now == before:
+			if loaded:
+				self.persist()
+			self.emit("levers", self.lever_state())
+			return now
+		self.judged, self.guard_basis = {}, None
+		text = ("levers cut on " + layer_text(now) + ": they act on the other layers only") if now else "levers act on every layer again"
+		self.log(text, "ok")
+		self.trace("layers", context=text, off=now, all=not now)
+		if loaded and any(self.strengths.values()):
+			self.apply_levers()
+			if now and self.current_vectors.get(LORA):
+				self.log("the trained LoRA adapters of the active goal levers change weights on every layer: cutting layers does not reach them", "warn")
+		else:
+			if loaded:
+				self.persist()
+			self.emit("levers", self.lever_state())
+		return now
 
 	def lever_type(self, tid):
 		if GO.is_goal(tid):
@@ -361,6 +400,7 @@ class Session:
 		self.levers = {}
 		self.strengths = {}
 		self.current_vectors = {}
+		self.layer_off = []
 		self.guard_scale, self.coherence_kl = 1.0, 0.0
 		self.blame = {}
 		self.guard_free = []
@@ -507,6 +547,7 @@ class Session:
 			"inactive": sorted(self.inactive()),
 			"goal_defs": self.goals,
 			"judge": self.judge_state,
+			**self.layer_info(),
 		})
 
 	def state_dir(self):
@@ -517,7 +558,7 @@ class Session:
 			return
 		d = self.state_dir()
 		os.makedirs(d, exist_ok=True)
-		state = {"version": LV.VERSION, "history": self.history[-40:], "lens": self.lens.name, "workspace": self.workspace, "band": self.band, "reference": {k: v for k, v in (self.reference or {}).items() if k != "pmean"}, "summaries": self.summaries, "strengths": self.strengths, "system_prompt": self.system_prompt, "targets": self.targets, "jcols": self.jcols, "read_gains": self.read_gains, "read_mix": self.read_mix, "judged": {t: [float(v[0]), float(v[1])] for t, v in self.judged.items()}, "levers": {tid: {k: v for k, v in lv.items() if k not in ("dirs",)} for tid, lv in self.levers.items()}}
+		state = {"version": LV.VERSION, "history": self.history[-40:], "lens": self.lens.name, "workspace": self.workspace, "band": self.band, "reference": {k: v for k, v in (self.reference or {}).items() if k != "pmean"}, "summaries": self.summaries, "strengths": self.strengths, "system_prompt": self.system_prompt, "targets": self.targets, "jcols": self.jcols, "read_gains": self.read_gains, "read_mix": self.read_mix, "judged": {t: [float(v[0]), float(v[1])] for t, v in self.judged.items()}, "layer_off": list(self.layer_off), "levers": {tid: {k: v for k, v in lv.items() if k not in ("dirs",)} for tid, lv in self.levers.items()}}
 		tmp = os.path.join(d, "state.json.tmp")
 		with open(tmp, "w", encoding="utf-8") as f:
 			json.dump(_jsonable(state), f, ensure_ascii=False, default=lambda o: None)
@@ -600,6 +641,7 @@ class Session:
 			mix = state.get("read_mix")
 			self.read_mix = mix if isinstance(mix, dict) and all(k in self.levers for k in mix.get("ids") or []) else None
 			self.judged = {k: (float(v[0]), float(v[1])) for k, v in (state.get("judged") or {}).items() if k in self.levers and isinstance(v, list) and len(v) == 2} if keep else {}
+			self.layer_off = sorted({int(l) for l in state.get("layer_off") or [] if isinstance(l, int) and 0 <= l < self.engine.n_layer}) if keep else []
 			self.log(f"restored saved analysis for this model ({len(self.levers)} calibrated levers)" + ("" if keep else " · its last lever settings are left aside: the current ones are carried over"))
 			if any(self.strengths.values()):
 				self.emit("loaded", self.snapshot())
@@ -1084,7 +1126,8 @@ class Session:
 		return self.coh
 
 	def trace(self, kind, **data):
-		self.emit("trace", _jsonable(dict(data, kind=kind, t=time.time(), context=data.get("context", self.trace_ctx))))
+		off = self.layers_off() if kind in ("guard", "align") or (kind == "measure" and self.soft) or (kind == "read_gain" and data.get("mix")) else []
+		self.emit("trace", _jsonable(dict(data, kind=kind, t=time.time(), context=data.get("context", self.trace_ctx), **({"layers_off": off} if off else {}))))
 
 	def close_measure(self):
 		if getattr(self, "measure_id", None):
@@ -1101,7 +1144,7 @@ class Session:
 		self.measure_id = None
 
 	def lever_state(self):
-		return {"strengths": dict(self.strengths), "guard": self.guard_info(), "layers": self.engine.steering_layers if self.engine is not None else []}
+		return {"strengths": dict(self.strengths), "guard": self.guard_info(), "layers": self.engine.steering_layers if self.engine is not None else [], **self.layer_info()}
 
 	def after_stop(self):
 		self.soft = False
@@ -1433,7 +1476,7 @@ class Session:
 		self.guard_free = sorted(free)
 		use_gen = self.use_gen()
 		ms = self.mix_setup()
-		MX.within(active)
+		MX.within(active, self.layers_off())
 		self.current_vectors = {}
 		self.coherence_kl = 0.0
 		if active and self.probe is None:
@@ -1473,13 +1516,13 @@ class Session:
 			self.coherence_kl = self.probe.kl(self.current_vectors)
 		self.mix_note(active, how, cs)
 		self.resteer()
-		self.emit("levers", {"strengths": dict(self.strengths), "guard": self.guard_info(), "layers": self.engine.steering_layers, "by": self.lever_source})
+		self.emit("levers", {"strengths": dict(self.strengths), "guard": self.guard_info(), "layers": self.engine.steering_layers, **self.layer_info(), "by": self.lever_source})
 		self.persist()
 
 	def lever_vectors(self):
 		active, free, _guarded = self.split_levers()
 		self.mix_setup()
-		MX.within(active)
+		MX.within(active, self.layers_off())
 		try:
 			doses = {t: s * (1.0 if t in free else self.guard_scale * self.blame.get(t, 1.0)) for t, s in active.items()}
 			return LV.separate(self.levers, doses, 1.0, self.use_gen())
@@ -2066,6 +2109,8 @@ class Session:
 		custom = {c["id"]: c for c in load_custom()}
 		goals = [g for g in self.goals if GO.lever_id(g) in ids]
 		data = {"version": 1, "name": name, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "model": os.path.basename((self.info or {}).get("path", "")), "mode": mode if mode in ("dose", "target") else "dose", "strengths": {t: float(v) for t, v in strengths.items() if abs(float(v)) > 1e-9}, "targets": targets, "system": system or "", "traits": [custom[t] for t in sorted(ids | set(targets)) if t in custom], "goals": goals, "exempt": [t for t in (self.settings.get("guard_exempt") or []) if t in ids], "inactive": sorted(self.inactive()), **self.mix_state()}
+		if self.layers_off():
+			data["note"] = {"model": data["model"], "layers_off": self.layers_off(), "text": f"saved while the levers were cut on {layer_text(self.layers_off())} of {data['model']}: not part of the preset, loading it leaves the layers as they are"}
 		path = PS.save(data)
 		self.log(f"preset '{name}' saved ({data['mode'].upper()} mode): {len(data['strengths'])} lever(s)" + (f", {len(targets)} target(s)" if targets else "") + f", {len(goals)} goal(s)" + (", system prompt" if system else "") + f" → {path}", "ok")
 		return {"path": path, "name": name}
@@ -2696,7 +2741,7 @@ class Session:
 
 	def chat_config(self, seed):
 		active = {t: float(v) for t, v in self.strengths.items() if v}
-		return _jsonable({"strengths": active, "targets": dict(self.targets), "guard": self.guard_info(), "system": self.system_prompt, "sampling": dict(self.sampling), "model": os.path.basename((self.info or {}).get("path", "")) or (self.info or {}).get("name", ""), "seed": seed, **self.mix_state(), "kinds": {t: {"kind": (self.levers.get(t) or {}).get("kind", "persona"), "carrier": (self.levers.get(t) or {}).get("carrier")} for t in active}})
+		return _jsonable({"strengths": active, "targets": dict(self.targets), "guard": self.guard_info(), "system": self.system_prompt, "sampling": dict(self.sampling), "model": os.path.basename((self.info or {}).get("path", "")) or (self.info or {}).get("name", ""), "seed": seed, **self.mix_state(), **self.layer_state(), "kinds": {t: {"kind": (self.levers.get(t) or {}).get("kind", "persona"), "carrier": (self.levers.get(t) or {}).get("carrier")} for t in active}})
 
 	def retry(self, stop=None, live=True, pick=None):
 		before = list(self.history)

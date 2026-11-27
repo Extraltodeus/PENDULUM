@@ -68,6 +68,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `lorakeys.py` | LoRA layer name styles (pure Python) |
 | `catalog.py` | Model scan (GGUF and safetensors sources) |
 | `presets.py` | Presets files |
+| `layerset.py` | Layer lists as text (`L3–L5, L9`) and the export suffix (`_L3-5_9off`) |
 | `history.py` | Chat reply log |
 | `assets.py` | Inventory of the working folder |
 
@@ -84,6 +85,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
 | `mults.py` | STRENGTH × row: one signed multiplier for every lever (`ScaleSlider`, clickable scale) |
 | `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog (lever list, pairs with a verdict and the DECOUPLED/SUM push, words) |
+| `widgets.py` → `WorkspaceChart` | WORKSPACE panel: bars per layer with numbers, hover readout, click / press-and-slide to cut the levers on layers, right-click presets |
 | `lensgrid.py` | LENS GRID panel: layers × tokens (tokens above and below), hover card (Shift freezes it), lever tint, pinned token, layer strip (`LayerStrip`: numbered buttons, press-and-slide painting; picked layers are read live through `Session.chat(pick=)`), WORKSPACE ONLY switches the outside ones |
 | `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, pinned words, search, vocabulary hits from `Session.vocab_find` (`CloudBox`) |
 | `goals.py` | GOALS dialog |
@@ -122,6 +124,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **Strength ×**: `lever_mult.all` is the only multiplier read (`Session.mix_settings`), −3 to +3; the old per-kind keys are ignored.
 - **Mixing**: every lever sum goes through `levers.combine` → `mix.py`; `mix.within` (set during `_apply_levers` only) names the levers decoupled together and gives the doses the CAPPED factors are computed from.
 - **Mix mode**: changed through the TO DO list (`mix` operation), so exports planned after it use it.
+- **Layer cut**: `Session.layer_off` (per model, `state.json`) is the WORKSPACE selection; `settings["layer_mask"]` follows the panel being shown (`MainWindow.sync_layer_mask`), `Session.layers_off()` is what applies. It reaches the vectors only through `MX.within(active, off)` (during `_apply_levers` / `lever_vectors`), so lens, read gains and calibration stay on every layer. Changed through the TO DO `layers` operation; written in reply configs, traces (`layers_off`), export manifest and name; presets only get a `note`. Trained LoRA adapters are not cut.
 - **Mix state**: `Session.mix_state()` (mode + STRENGTH ×) goes into `pendulum.json`, presets and the reply history; `MainWindow.use_mix_state` sets them back; `export.with_mix` adds `_sum_x2` to export names when `export_mix_tag` is on.
 - **Image levers**: an `images_*` entry is a file name in the lever's folder or an absolute path (images kept in place, `store_images(link=True)`).
 - **Iris**: shows the active levers only (`MainWindow.iris_keep`), the default ones when none is active; its indices are those of `iris.state["traits"]`, not `snap["traits"]`.

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QHBoxLayout, QInp
 
 import config
 from lens.match import best, file_entry, lens_vram, rank
+from hypno.layerset import layer_text
 from persona import goals as GO
 from ui import evahud, icon, theme
 from ui.goals import GoalsDialog
@@ -53,11 +54,11 @@ TRACE_LINKS = (
 )
 UNDO_MAX = 60
 PROFILE_TIP = "measure the personality\nwith levers set: a quick measure of the steered model (6 prompts, informative: a chat sent meanwhile goes first)\nwithout levers: the full baseline profile\nShift+click: the full profile of the steered model · right-click: every choice"
-SKIP_JUDGE = ("levers", "judge", "exempt", "apply_settings", "active", "mix")
-STAGE_OF = {"build": "LEVERS", "mix": "LEVERS", "levers_as_set": "LEVERS", "align": "LEVERS", "load": "MODEL", "unload": "MODEL", "map": "WORKSPACE", "profile": "PROFILE", "measure": "PROFILE", "read_scale": "PROFILE", "levers": "LEVERS", "calibrate": "LEVERS", "add_trait": "LEVERS", "chat": "DIALOGUE", "goal_check": "PROFILE", "goal_align": "LEVERS", "goal_optimize": "LEVERS", "goal_save": "LEVERS", "goal_delete": "LEVERS", "recalibrate": "LEVERS", "trait_edit": "LEVERS", "load_options": "MODEL", "exempt": "LEVERS", "goal_as_lever": "LEVERS", "active": "LEVERS", "judge": "LEVERS"}
-JOB_LABELS = {"build": "build the new lever", "mix": "change how the levers are mixed", "levers_as_set": "apply the levers as set (judgement skipped)", "judge": "judge the changed levers", "rebuild": "rebuild the lever list", "drop": "drop an outdated goal lever", "apply_settings": "apply the new settings to the levers", "load": "load a model", "unload": "unload the model", "catalog": "scan models and lenses", "catalog_refresh": "scan the model folders again", "plan": "plan the VRAM placement", "map": "re-map the workspace band", "profile": "full personality profile", "measure": "measure the steered model (quick profile)", "read_scale": "measure the reading scale of new levers (READ + WRITE)", "levers": "apply the lever settings", "calibrate": "calibrate levers", "recalibrate": "recalibrate levers", "add_trait": "build a new lever", "trait_edit": "save a lever", "load_options": "save the load options", "system": "set the system prompt", "chat": "reply in the dialogue", "export": "export", "goal_optimize": "TRAIN a goal", "goal_check": "check a goal", "goal_align": "align on a goal", "goal_save": "save a goal", "goal_delete": "delete a goal", "prefs": "save a setting", "settings": "apply the settings", "reset_chat": "clear the dialogue", "image_words": "read images for lever words", "rewind_chat": "take back the last message", "chat_pick": "use the reply shown in the dialogue", "align": "align the levers on the targets", "preset_save": "save a preset", "preset_load": "load a preset", "exempt": "change a guard exemption", "goal_as_lever": "make a lever from a goal", "active": "set the active levers", "shot": "screenshot"}
-READY_AFTER = {"build": "LEVER READY", "mix": "LEVERS MIXED", "levers_as_set": "LEVERS APPLIED", "judge": "LEVERS JUDGED", "align": "TARGETS ALIGNED", "load": "MODEL LOADED", "levers": "LEVERS APPLIED", "calibrate": "LEVERS CALIBRATED", "recalibrate": "LEVERS CALIBRATED", "exempt": "LEVERS APPLIED", "profile": "PROFILE MEASURED", "map": "WORKSPACE MAPPED", "settings": "SETTINGS APPLIED", "add_trait": "NEW LEVER BUILT", "trait_edit": "LEVERS UPDATED", "goal_align": "GOAL ALIGNED", "goal_optimize": "GOAL TRAINED", "active": "ACTIVE LEVERS SET", "apply_settings": "LEVERS APPLIED"}
-TITLES = {"build": "BUILDING THE LEVER", "mix": "MIXING THE LEVERS", "levers_as_set": "APPLYING LEVERS AS SET", "judge": "JUDGING THE LEVERS", "guard": "CHECKING COHERENCE", "rebuild": "REBUILDING THE LEVER LIST", "drop": "DROPPING A GOAL LEVER", "apply_settings": "APPLYING THE SETTINGS", "load": "LOADING", "convert": "CONVERTING TO GGUF", "lens download": "DOWNLOADING THE LENS", "workspace": "MAPPING THE WORKSPACE", "profile": "PROFILING THE PERSONALITY", "map": "MAPPING THE WORKSPACE", "measure": "MEASURING THE STEERED MODEL", "read_scale": "SCALING THE READING", "levers": "APPLYING LEVERS", "calibrate": "CALIBRATING LEVERS", "add_trait": "BUILDING THE NEW LEVER", "chat": "GENERATING", "plan": "PLANNING", "catalog": "SCANNING MODELS AND LENSES", "catalog_refresh": "SCANNING THE MODEL FOLDERS", "export": "EXPORTING", "unload": "UNLOADING", "reset_chat": "CLEARING THE DIALOGUE", "image_words": "READING THE IMAGES", "rewind_chat": "TAKING BACK THE LAST MESSAGE", "chat_pick": "KEEPING THE REPLY SHOWN", "align": "ALIGNING ON THE TARGETS", "preset_save": "SAVING THE PRESET", "preset_load": "LOADING THE PRESET", "system": "SETTING THE SYSTEM PROMPT", "fit": "TRAINING A LENS", "goal_check": "CHECKING THE GOAL", "goal_align": "ALIGNING ON THE GOAL", "goal_optimize": "TRAINING THE GOAL LEVER", "goal_save": "SAVING THE GOAL", "goal_delete": "DELETING THE GOAL", "recalibrate": "RECALIBRATING LEVERS", "trait_edit": "EDITING LEVERS", "prefs": "SAVING SETTINGS", "settings": "APPLYING THE SETTINGS", "load_options": "SAVING LOAD OPTIONS", "exempt": "APPLYING LEVERS", "goal_as_lever": "MAKING A LEVER FROM THE GOAL", "active": "SETTING THE ACTIVE LEVERS"}
+SKIP_JUDGE = ("levers", "judge", "exempt", "apply_settings", "active", "mix", "layers")
+STAGE_OF = {"build": "LEVERS", "mix": "LEVERS", "layers": "LEVERS", "levers_as_set": "LEVERS", "align": "LEVERS", "load": "MODEL", "unload": "MODEL", "map": "WORKSPACE", "profile": "PROFILE", "measure": "PROFILE", "read_scale": "PROFILE", "levers": "LEVERS", "calibrate": "LEVERS", "add_trait": "LEVERS", "chat": "DIALOGUE", "goal_check": "PROFILE", "goal_align": "LEVERS", "goal_optimize": "LEVERS", "goal_save": "LEVERS", "goal_delete": "LEVERS", "recalibrate": "LEVERS", "trait_edit": "LEVERS", "load_options": "MODEL", "exempt": "LEVERS", "goal_as_lever": "LEVERS", "active": "LEVERS", "judge": "LEVERS"}
+JOB_LABELS = {"build": "build the new lever", "mix": "change how the levers are mixed", "layers": "choose the layers the levers act on", "levers_as_set": "apply the levers as set (judgement skipped)", "judge": "judge the changed levers", "rebuild": "rebuild the lever list", "drop": "drop an outdated goal lever", "apply_settings": "apply the new settings to the levers", "load": "load a model", "unload": "unload the model", "catalog": "scan models and lenses", "catalog_refresh": "scan the model folders again", "plan": "plan the VRAM placement", "map": "re-map the workspace band", "profile": "full personality profile", "measure": "measure the steered model (quick profile)", "read_scale": "measure the reading scale of new levers (READ + WRITE)", "levers": "apply the lever settings", "calibrate": "calibrate levers", "recalibrate": "recalibrate levers", "add_trait": "build a new lever", "trait_edit": "save a lever", "load_options": "save the load options", "system": "set the system prompt", "chat": "reply in the dialogue", "export": "export", "goal_optimize": "TRAIN a goal", "goal_check": "check a goal", "goal_align": "align on a goal", "goal_save": "save a goal", "goal_delete": "delete a goal", "prefs": "save a setting", "settings": "apply the settings", "reset_chat": "clear the dialogue", "image_words": "read images for lever words", "rewind_chat": "take back the last message", "chat_pick": "use the reply shown in the dialogue", "align": "align the levers on the targets", "preset_save": "save a preset", "preset_load": "load a preset", "exempt": "change a guard exemption", "goal_as_lever": "make a lever from a goal", "active": "set the active levers", "shot": "screenshot"}
+READY_AFTER = {"build": "LEVER READY", "mix": "LEVERS MIXED", "layers": "LEVERS APPLIED", "levers_as_set": "LEVERS APPLIED", "judge": "LEVERS JUDGED", "align": "TARGETS ALIGNED", "load": "MODEL LOADED", "levers": "LEVERS APPLIED", "calibrate": "LEVERS CALIBRATED", "recalibrate": "LEVERS CALIBRATED", "exempt": "LEVERS APPLIED", "profile": "PROFILE MEASURED", "map": "WORKSPACE MAPPED", "settings": "SETTINGS APPLIED", "add_trait": "NEW LEVER BUILT", "trait_edit": "LEVERS UPDATED", "goal_align": "GOAL ALIGNED", "goal_optimize": "GOAL TRAINED", "active": "ACTIVE LEVERS SET", "apply_settings": "LEVERS APPLIED"}
+TITLES = {"build": "BUILDING THE LEVER", "mix": "MIXING THE LEVERS", "layers": "CUTTING LAYERS", "levers_as_set": "APPLYING LEVERS AS SET", "judge": "JUDGING THE LEVERS", "guard": "CHECKING COHERENCE", "rebuild": "REBUILDING THE LEVER LIST", "drop": "DROPPING A GOAL LEVER", "apply_settings": "APPLYING THE SETTINGS", "load": "LOADING", "convert": "CONVERTING TO GGUF", "lens download": "DOWNLOADING THE LENS", "workspace": "MAPPING THE WORKSPACE", "profile": "PROFILING THE PERSONALITY", "map": "MAPPING THE WORKSPACE", "measure": "MEASURING THE STEERED MODEL", "read_scale": "SCALING THE READING", "levers": "APPLYING LEVERS", "calibrate": "CALIBRATING LEVERS", "add_trait": "BUILDING THE NEW LEVER", "chat": "GENERATING", "plan": "PLANNING", "catalog": "SCANNING MODELS AND LENSES", "catalog_refresh": "SCANNING THE MODEL FOLDERS", "export": "EXPORTING", "unload": "UNLOADING", "reset_chat": "CLEARING THE DIALOGUE", "image_words": "READING THE IMAGES", "rewind_chat": "TAKING BACK THE LAST MESSAGE", "chat_pick": "KEEPING THE REPLY SHOWN", "align": "ALIGNING ON THE TARGETS", "preset_save": "SAVING THE PRESET", "preset_load": "LOADING THE PRESET", "system": "SETTING THE SYSTEM PROMPT", "fit": "TRAINING A LENS", "goal_check": "CHECKING THE GOAL", "goal_align": "ALIGNING ON THE GOAL", "goal_optimize": "TRAINING THE GOAL LEVER", "goal_save": "SAVING THE GOAL", "goal_delete": "DELETING THE GOAL", "recalibrate": "RECALIBRATING LEVERS", "trait_edit": "EDITING LEVERS", "prefs": "SAVING SETTINGS", "settings": "APPLYING THE SETTINGS", "load_options": "SAVING LOAD OPTIONS", "exempt": "APPLYING LEVERS", "goal_as_lever": "MAKING A LEVER FROM THE GOAL", "active": "SETTING THE ACTIVE LEVERS"}
 
 
 def dark_title(hwnd):
@@ -341,6 +342,10 @@ class MainWindow(Frameless, QMainWindow):
 		mrow.addWidget(self.mode_hint, 1)
 		self.mix_mode = config.load_settings().get("lever_mix") or "decoupled"
 		self.mix_dlg = None
+		self.layer_cut = []
+		self.layer_saved = []
+		self.layer_on = bool(config.load_settings().get("layer_mask", True))
+		self.layer_applied = []
 		self.b_mix = button("MIX", "")
 		self.b_mix.clicked.connect(lambda: self.mix_menu(self.b_mix.mapToGlobal(QPoint(0, self.b_mix.height()))))
 		mrow.addWidget(self.b_mix)
@@ -375,6 +380,7 @@ class MainWindow(Frameless, QMainWindow):
 		bh.addWidget(self.levers_panel)
 		self.ws_panel = Panel("WORKSPACE")
 		self.ws_chart = WorkspaceChart()
+		self.ws_chart.cut.connect(self.cut_layers)
 		self.ws_panel.body.addWidget(self.ws_chart)
 		bh.addWidget(self.ws_panel)
 		self.lens_panel = Panel("LIVE LENS")
@@ -625,6 +631,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.snapper.apply()
 		if getattr(self, "panels_breath", None) is not None:
 			self.panels_breath.set_on(not any(self.dock.is_shown(k) for k in self.dock.panels))
+		self.sync_layer_mask()
 
 	def apply_rows(self):
 		boxes = self.row_boxes()
@@ -1780,6 +1787,85 @@ class MainWindow(Frameless, QMainWindow):
 		self.mix_dlg.raise_()
 		self.worker.light("mix_report", lambda s: s.mix_report(), "what the levers share")
 
+	def mask_on(self):
+		return self.dock.is_shown("workspace") if getattr(self, "dock", None) is not None else self.layer_on
+
+	def layers_wanted(self):
+		last = next((i for i in reversed(self.todo_plan.items) if i["kind"] == "layers" and i["state"] in ("pending", "running")), None)
+		return (list(last["params"]["off"]), bool(last["params"]["on"])) if last is not None else (list(self.layer_saved), self.layer_on)
+
+	def sync_layer_mask(self):
+		if getattr(self, "worker", None) is None:
+			return
+		on = self.mask_on()
+		off, was = self.layers_wanted()
+		if on == was:
+			return
+		if self.snap.get("loaded") and off:
+			self.plan_layers(off, on)
+			return
+		self.layer_on = on
+		self.worker.light("prefs", lambda s, v=on: s.set_setting("layer_mask", v))
+
+	def cut_layers(self, off):
+		self.layer_cut = sorted(int(l) for l in off)
+		if self.snap.get("loaded"):
+			self.plan_layers(self.layer_cut, True)
+		self.show_layers()
+
+	def plan_layers(self, off, on):
+		off = sorted(int(l) for l in off)
+		eff = off if on else []
+		label = ("cut the levers on " + layer_text(eff)) if eff else "levers on every layer"
+		run = lambda s, o=list(off), v=bool(on): s.set_layers(o, v)
+		it = self.todo_plan.mergeable("layers")
+		same = off == self.layer_saved and bool(on) == self.layer_on
+		if same:
+			if it is not None:
+				self.plan_remove(it["id"])
+			self.show_layers()
+			return None
+		self.drop_auto_measures()
+		if it is not None:
+			it.update(label=label, run=run, params={"off": off, "on": bool(on)})
+			it.pop("held", None)
+			self.plan_changed()
+		else:
+			it = self.plan_add("layers", label, run, {"off": off, "on": bool(on)})
+		if self.prefs.get("auto_measure", True) and any(self.strengths.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
+			self.measure(at=self.todo_plan.past_chats(it), auto=True)
+		self.show_layers()
+		return it
+
+	def show_layers(self):
+		off, on = self.layers_wanted()
+		if self.ws_chart.paint is None:
+			self.layer_cut = off
+		self.ws_chart.set_live(bool(self.snap.get("loaded")))
+		self.ws_chart.set_off(self.layer_cut, self.layer_applied)
+		eff = off if on else []
+		moving = eff != self.layer_applied
+		text = (f"levers cut on {layer_text(eff)}" if eff else ("every layer on" if self.layer_applied else "")) + (" · planned" if moving else "")
+		self.ws_panel.set_info(text, theme.WARN if moving else (theme.ERR if eff else theme.MUTED))
+
+	def use_layer_state(self, off, model=None):
+		off = sorted(int(l) for l in off or ())
+		here = os.path.basename((self.snap.get("info") or {}).get("path", ""))
+		if model and here and model != here:
+			return [f"layers left as they are (made with {model})"] if off else []
+		want, on = self.layers_wanted()
+		if not off and not self.mask_on():
+			return []
+		notes = []
+		if off and not self.mask_on():
+			self.dock.set_shown("workspace", True)
+			notes.append("WORKSPACE shown")
+		if off == want and on:
+			return notes
+		self.layer_cut = off
+		self.plan_layers(off, True)
+		return notes + [f"levers cut on {layer_text(off)}" if off else "levers on every layer"]
+
 	def use_mix_state(self, mix, mult):
 		notes = []
 		if mix in MIX_LABELS and mix != self.mix_wanted():
@@ -2322,6 +2408,8 @@ class MainWindow(Frameless, QMainWindow):
 		rows += ["levers:"] + levers if levers else ["levers: none (bare model)"]
 		if cfg.get("mix") or cfg.get("mult") is not None:
 			rows.append(f"mixing: {MIX_LABELS.get(cfg.get('mix'), '?')} · strength ×{float(cfg.get('mult', 1.0)):.2f}")
+		if cfg.get("layers_off"):
+			rows.append(f"levers cut on {layer_text(cfg['layers_off'])} (WORKSPACE)")
 		if levers:
 			coh = g.get("coherence")
 			rows.append("coherence guard: " + (f"×{scale:.2f}" if scale < 0.999 else "no scaling") + (f" · coherence {coh:.0%} ({g.get('by', '?')})" if coh is not None else f" · KL {g.get('kl', 0):.2f}"))
@@ -2354,6 +2442,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.chat.system.setText(sysp)
 			self.set_system(sysp)
 		notes = self.use_mix_state(cfg.get("mix"), cfg.get("mult"))
+		notes += self.use_layer_state(cfg.get("layers_off"), cfg.get("model"))
 		changed = self.submit_levers(want)
 		self.log.add(f"configuration of reply {cfg.get('n', '?')} " + ("restored" if self.todo_plan.auto or self.todo_plan.going else "planned in TO DO (APPLY to use it)") + ("" if changed else " (the levers already matched)") + "".join(f" · {n}" for n in notes) + (f" · these levers no longer exist: {', '.join(missing)}" if missing else ""), "warn" if missing else "ok")
 		self.chat.add_note(f"configuration of reply {cfg.get('n', '?')} restored")
@@ -2636,6 +2725,15 @@ class MainWindow(Frameless, QMainWindow):
 			y = self.lever_table.top + i * self.lever_table.row_h
 			self.lever_scroll.ensureVisible(0, y + self.lever_table.row_h // 2, 0, self.lever_table.row_h)
 		self.refocus()
+
+	def use_layer_info(self, p):
+		if "layer_off" not in p:
+			return
+		self.layer_saved = sorted(int(l) for l in p.get("layer_off") or [])
+		self.layer_on = bool(p.get("layer_mask", True))
+		self.layer_applied = sorted(int(l) for l in p.get("layers_off") or [])
+		self.show_layers()
+		QTimer.singleShot(0, self.sync_layer_mask)
 
 	def highlight_layers(self, tid):
 		lv = self.levers.get(tid) if tid else None
@@ -2949,7 +3047,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.iris.set_fps(int(self.prefs.get("fps_busy", 30)) if self.busy else int(self.prefs.get("fps_idle", 60)))
 			if self.goals_dlg is not None:
 				self.goals_dlg.set_busy(str(self.busy or "").startswith("goal_"))
-			label = {"build": "BUILDING", "mix": "MIXING", "judge": "JUDGING", "align": "ALIGNING", "calibrate": "CALIBRATING", "load": "LOADING", "unload": "UNLOADING", "chat": "LIVE", "profile": "PROFILING", "measure": "MEASURING", "levers": "APPLYING", "map": "MAPPING", "export": "EXPORTING", "goal_check": "CHECKING", "goal_align": "ALIGNING", "goal_optimize": "TRAINING", "recalibrate": "CALIBRATING", "trait_edit": "SAVING", "add_trait": "BUILDING", "apply_settings": "APPLYING", "system": "APPLYING", "active": "APPLYING", "exempt": "APPLYING", "rebuild": "REBUILDING", "drop": "APPLYING"}.get(self.busy, (self.busy or "").upper())
+			label = {"build": "BUILDING", "mix": "MIXING", "layers": "APPLYING", "judge": "JUDGING", "align": "ALIGNING", "calibrate": "CALIBRATING", "load": "LOADING", "unload": "UNLOADING", "chat": "LIVE", "profile": "PROFILING", "measure": "MEASURING", "levers": "APPLYING", "map": "MAPPING", "export": "EXPORTING", "goal_check": "CHECKING", "goal_align": "ALIGNING", "goal_optimize": "TRAINING", "recalibrate": "CALIBRATING", "trait_edit": "SAVING", "add_trait": "BUILDING", "apply_settings": "APPLYING", "system": "APPLYING", "active": "APPLYING", "exempt": "APPLYING", "rebuild": "REBUILDING", "drop": "APPLYING"}.get(self.busy, (self.busy or "").upper())
 			self.header.job = p.get("label") or ""
 			if self.busy:
 				self.set_status(label, theme.ACCENT)
@@ -3064,6 +3162,8 @@ class MainWindow(Frameless, QMainWindow):
 				self.heat.clear()
 				self.grid.clear()
 				self.goal_scores = {}
+				self.layer_saved, self.layer_applied, self.layer_cut = [], [], []
+				self.show_layers()
 			elif not p.get("loaded"):
 				self.use_unloaded(p)
 			else:
@@ -3074,6 +3174,7 @@ class MainWindow(Frameless, QMainWindow):
 				self.levers = dict(p.get("levers") or {})
 				self.inactive = set(p.get("inactive") or [])
 				self.applied = dict(p.get("strengths") or {})
+				self.use_layer_info(p)
 				self.targets = dict(p.get("targets") or {})
 				self.align_info = {}
 				self.update_mode_hint()
@@ -3155,6 +3256,7 @@ class MainWindow(Frameless, QMainWindow):
 				for t in [t for t in self.strengths if t not in p["strengths"]]:
 					self.strengths[t] = 0.0
 			self.applied = dict(p["strengths"])
+			self.use_layer_info(p)
 			self.snap["guard"] = p["guard"]
 			self.lever_table.set_factors(p["guard"].get("factors"), p["guard"].get("free") or [])
 			self.lever_table.set_range(p["guard"].get("dose_max") or 1.5)

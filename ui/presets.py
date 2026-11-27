@@ -117,6 +117,9 @@ class PresetsDialog(EvaDialog):
 			rows.append(f'<p><span style="color:{theme.NEON}">GOAL</span> <span style="color:{theme.TEXT}">{html.escape(g.get("name", ""))}</span><br>' + "<br>".join(f'<span style="color:{theme.MUTED}">{k}</span> {html.escape(g.get(k) or "—")}' for k in ("who", "want", "me")) + "".join(f'<br><span style="color:{theme.MUTED}">Q</span> {html.escape(c.get("q", ""))} <span style="color:{theme.MUTED}">→</span> {html.escape(c.get("target", ""))}' for c in g.get("custom") or []) + "</p>")
 		if d.get("traits"):
 			rows.append(f'<p style="color:{theme.MUTED}">custom levers carried with it: ' + ", ".join(html.escape(t.get("name", "")) for t in d["traits"]) + " (recreated if missing)</p>")
+		note = d.get("note") or {}
+		if note.get("text"):
+			rows.append(f'<p><span style="color:{theme.NEON}">NOTE</span> <span style="color:{theme.MUTED}">{html.escape(note["text"])}</span></p>')
 		sysp = d.get("system") or ""
 		rows.append(f'<p><span style="color:{theme.NEON}">SYSTEM PROMPT</span><br>' + (html.escape(sysp).replace(chr(10), "<br>") if sysp else f'<span style="color:{theme.MUTED}">none (loading it clears the current one)</span>') + "</p>")
 		self.view.setHtml("".join(rows))

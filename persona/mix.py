@@ -4,7 +4,7 @@ MODES = ("sum", "decoupled", "capped", "sum_clamped", "dec_clamped")
 DUAL = ("decoupled", "capped", "dec_clamped")
 CLAMPED = ("sum_clamped", "dec_clamped")
 RIDGE = 0.1
-CFG = {"mode": "sum", "mult": {}, "within": None, "doses": None}
+CFG = {"mode": "sum", "mult": {}, "within": None, "doses": None, "off": set()}
 
 
 def configure(mode="sum", mult=None):
@@ -14,8 +14,9 @@ def configure(mode="sum", mult=None):
 	return changed
 
 
-def within(ids):
+def within(ids, off=None):
 	CFG["within"] = None if ids is None else set(ids)
+	CFG["off"] = set() if ids is None else {int(l) for l in off or ()}
 	CFG["doses"] = {t: float(s) for t, s in ids.items()} if isinstance(ids, dict) else None
 
 
@@ -48,6 +49,8 @@ def table(levers, ids, unit_vectors, mode=None):
 	layers = {}
 	for tid in ids:
 		for l, v in unit_vectors(levers[tid]).items():
+			if l in CFG["off"]:
+				continue
 			layers.setdefault(l, []).append((tid, np.asarray(v, dtype=np.float64)))
 	out = {tid: {} for tid in ids}
 	for l, rows in layers.items():
@@ -132,7 +135,7 @@ def separate(levers, strengths, unit_vectors, gain, scale=1.0):
 		if tid in tab:
 			out[tid] = {l: (g * cut.get(l, 1.0) * v).astype(np.float32) for l, v in tab[tid].items()}
 		else:
-			out[tid] = {l: (g * np.asarray(v, dtype=np.float64)).astype(np.float32) for l, v in unit_vectors(lever).items()}
+			out[tid] = {l: (g * np.asarray(v, dtype=np.float64)).astype(np.float32) for l, v in unit_vectors(lever).items() if l not in CFG["off"]}
 	return out
 
 

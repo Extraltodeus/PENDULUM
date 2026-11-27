@@ -7,11 +7,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QSplitter, QTextBrowser, QVBoxLayout
 
 import config
+from hypno.layerset import layer_text
 from ui import theme
 from ui.widgets import EvaDialog, button, tab_focus
 
-KINDS = {"measure": "JUDGE TESTS", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "JUDGE SELF-TEST", "goal": "GOAL CHECKS", "align": "ALIGNMENT", "matrix": "LEVER EFFECTS", "read_gain": "READ SCALE", "goal_scan": "GOAL READING"}
-SHORT = {"measure": "TEST", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "SELF-TEST", "goal": "GOAL", "align": "ALIGN", "matrix": "EFFECTS", "read_gain": "READ SCALE", "goal_scan": "READ GOAL"}
+KINDS = {"measure": "JUDGE TESTS", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "JUDGE SELF-TEST", "goal": "GOAL CHECKS", "align": "ALIGNMENT", "matrix": "LEVER EFFECTS", "read_gain": "READ SCALE", "goal_scan": "GOAL READING", "layers": "LAYERS"}
+SHORT = {"measure": "TEST", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "SELF-TEST", "goal": "GOAL", "align": "ALIGN", "matrix": "EFFECTS", "read_gain": "READ SCALE", "goal_scan": "READ GOAL", "layers": "LAYERS"}
 LEVELS = {"1": "sensible", "2": "absurd but grammatical", "3": "broken", "4": "word salad"}
 
 
@@ -60,6 +61,8 @@ def headline(e):
 		return f"'{e.get('goal')}': {len(e.get('scan') or [])} strengths read" + (f" · strongest pull {top['pull']:.0%} at {top['strength']:+.2f}" if top else "")
 	if k == "read_gain" and e.get("mix"):
 		return f"mix {e.get('lever')}: reading ×{e.get('total', e.get('gain', 1.0)):.2f}" + (f" · r = {e['corr']:.2f}" if e.get("corr") is not None else "")
+	if k == "layers":
+		return f"levers cut on {layer_text(e.get('off'))}" if e.get("off") else "levers on every layer"
 	if k == "read_gain":
 		return f"'{e.get('lever')}': reading ×{e.get('gain', 1.0):.2f}" + (f" · r = {e['corr']:.2f}" if e.get("corr") is not None else "")
 	return ""
@@ -214,6 +217,11 @@ class TraceDialog(EvaDialog):
 		k = e.get("kind")
 		mute = lambda t: f'<span style="color:{theme.MUTED}">{t}</span>'
 		out = [f'<p>{mute(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.get("t", 0))))} · <span style="color:{theme.NEON}">{KINDS.get(k, k)}</span><br><span style="color:{theme.TEXT}">{esc(e.get("context") or "")}</span></p>']
+		if e.get("layers_off") and k != "layers":
+			out.append(f"<p><span style='color:{theme.ERR}'>LAYERS CUT</span> {mute('the levers did not act on ' + esc(layer_text(e['layers_off'])) + ' (WORKSPACE)')}</p>")
+		if k == "layers":
+			out.append(f"<p>{mute('from now on the levers act on every layer they were built for' if not e.get('off') else 'the levers write nothing on these layers, the reading of every layer is unchanged · exports leave them out')}</p>")
+			return "".join(out)
 		if k == "measure" and e.get("running"):
 			judge = f"the judge {esc(e.get('judge_name'))} ('{esc(e.get('variant'))}' question)" if e.get("judge_name") else "the surprise measure"
 			out.append(f"<p><span style='color:{theme.NEON}'>RUNNING</span>{(' · ' + esc(e.get('note'))) if e.get('note') else ''}<br>{mute('generating the test replies, then scored by ' + judge + ' · this entry is replaced by the result when the measure ends')}</p>")

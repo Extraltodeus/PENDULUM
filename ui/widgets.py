@@ -2245,22 +2245,137 @@ class LeverTable(QWidget):
 
 
 class WorkspaceChart(QWidget):
+	cut = Signal(list)
+	FOOT = 16
+
 	def __init__(self, parent=None):
 		super().__init__(parent)
 		self.setMouseTracking(True)
 		self.ws = None
 		self.band = None
 		self.hl = []
+		self.off = set()
+		self.applied = set()
+		self.live = False
+		self.hover = None
+		self.paint = None
+		self.last = None
 
 	def set_data(self, ws, band, highlight=None):
 		self.ws, self.band = ws, band
 		self.hl = highlight or []
+		n = self.n()
+		self.off = {l for l in self.off if l < n}
 		self.update()
+
+	def set_live(self, on):
+		self.live = bool(on)
+		self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
+		self.update()
+
+	def set_off(self, off, applied=None):
+		self.off = {int(l) for l in off or ()}
+		if applied is not None:
+			self.applied = {int(l) for l in applied}
+		self.update()
+
+	def n(self):
+		return len(self.ws["autocorr"]) if self.ws else 0
+
+	def layer_at(self, x):
+		n = self.n()
+		if not n:
+			return None
+		l = int(x / max(self.width() / n, 1e-6))
+		return l if 0 <= l < n else None
+
+	def label_step(self, bw, tw):
+		for k in (1, 2, 4, 5, 10, 20):
+			if k * bw >= tw + 4:
+				return k
+		return 50
+
+	def cut_color(self, l):
+		return theme.ERR if l in self.applied else theme.WARN
+
+	def bar_rect(self, l, bw, h, v):
+		return QRectF(l * bw + 1, h - v * (h - 6), max(bw - 2, 1), v * (h - 6))
+
+	def draw_bar(self, p, l, bw, h, v, fill):
+		r = self.bar_rect(l, bw, h, v)
+		if l not in self.off:
+			p.fillRect(r, fill)
+			return
+		col = eva.col if eva.on() else theme.qc
+		c = self.cut_color(l)
+		p.fillRect(QRectF(l * bw, 0, bw, h), col(c, 22))
+		p.fillRect(r, col(c, 40))
+
+	def draw_off(self, p, bw, h):
+		col = eva.col if eva.on() else theme.qc
+		auto = self.ws["autocorr"]
+		top = max(max(auto), 1e-6)
+		for l in sorted(self.off):
+			c = self.cut_color(l)
+			p.setPen(QPen(col(c, 230), 1.2))
+			p.setBrush(Qt.BrushStyle.NoBrush)
+			p.drawRect(self.bar_rect(l, bw, h, max(0.0, auto[l]) / top).adjusted(0.6, 0.6, -0.6, 0))
+			p.setPen(QPen(col(c, 230), 1.4))
+			cx, cy, k = l * bw + bw / 2, h / 2, min(bw * 0.3, 6.0)
+			p.drawLine(QPointF(cx - k, cy - k), QPointF(cx + k, cy + k))
+			p.drawLine(QPointF(cx - k, cy + k), QPointF(cx + k, cy - k))
+			p.fillRect(QRectF(l * bw + 1, h - 2, max(bw - 2, 1), 2), col(c, 240))
+		for l in sorted(self.applied - self.off):
+			p.fillRect(QRectF(l * bw + 1, h - 2, max(bw - 2, 1), 2), col(theme.WARN, 240))
+
+	def draw_hover(self, p, bw, h, f):
+		l = self.hover
+		if l is None:
+			return
+		col = (lambda c, a: eva.col(c, a)) if eva.on() else (lambda c, a: theme.qc(c, a))
+		p.setPen(QPen(col(theme.TEXT, 170), 1.0))
+		p.setBrush(Qt.BrushStyle.NoBrush)
+		p.drawRect(QRectF(l * bw + 0.5, 0.5, bw - 1, h - 1))
+		lo, hi = self.band or [-1, -1]
+		state = ("CUT" if l in self.off else "ON") + (" (planned)" if (l in self.off) != (l in self.applied) else "")
+		text = f"L{l} · " + ("band" if lo <= l <= hi else ("before the band" if l < lo else "after the band")) + f" · levers {state}"
+		if self.live:
+			text += " · click: " + ("on" if l in self.off else "cut")
+		p.setFont(f)
+		fm = QFontMetricsF(f)
+		w = fm.horizontalAdvance(text) + 10
+		x = min(max(2.0, l * bw + bw / 2 - w / 2), max(2.0, self.width() - w - 2))
+		box = QRectF(x, 2, w, fm.height() + 4)
+		p.fillRect(box, col(theme.BG, 225))
+		p.setPen(col(self.cut_color(l) if l in self.off else theme.TEXT, 240))
+		p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+
+	def draw_foot(self, p, bw, h, f):
+		n = self.n()
+		lo, hi = self.band or [-1, -1]
+		p.setFont(f)
+		fm = QFontMetricsF(f)
+		k = self.label_step(bw, fm.horizontalAdvance(str(n - 1)))
+		col = (lambda c, a: eva.col(c, a)) if eva.on() else (lambda c, a: theme.qc(c, a))
+		band_c = theme.NEON if eva.on() else theme.ACCENT2
+		shown = [l for l in range(n) if l % k == 0 or l in (lo, hi, n - 1) or l == self.hover or l in self.off]
+		taken = []
+		for l in sorted(shown, key=lambda l: (l != self.hover, l not in (lo, hi), l not in self.off, l)):
+			t = str(l)
+			tw = fm.horizontalAdvance(t)
+			x = l * bw + bw / 2 - tw / 2
+			x = min(max(x, 0.0), self.width() - tw)
+			if any(x < b + 3 and x + tw > a - 3 for a, b in taken):
+				continue
+			taken.append((x, x + tw))
+			c = self.cut_color(l) if l in self.off else (theme.TEXT if l == self.hover else (band_c if lo <= l <= hi else theme.MUTED))
+			p.setPen(col(c, 240))
+			p.drawText(QPointF(x, h + 12), t)
 
 	def _paint_nerv(self, p):
 		auto, a5 = self.ws["autocorr"], self.ws["agree_top5"]
 		L = len(auto)
-		w, h = self.width(), self.height() - 16
+		w, h = self.width(), self.height() - self.FOOT
 		bw = w / L
 		top = max(max(auto), 1e-6)
 		lo, hi = self.band or [0, 0]
@@ -2271,10 +2386,11 @@ class WorkspaceChart(QWidget):
 		for l in range(L):
 			v = max(0.0, auto[l]) / top
 			inb = lo <= l <= hi
-			p.fillRect(QRectF(l * bw + 1, h - v * (h - 6), max(bw - 2, 1), v * (h - 6)), eva.col(theme.ACCENT if inb else theme.HANDLE, 235 if inb else 160))
+			self.draw_bar(p, l, bw, h, v, eva.col(theme.ACCENT if inb else theme.HANDLE, 235 if inb else 160))
 		p.setPen(eva.pen("#000000", 255, 1.0))
 		for y in range(3, int(h), 4):
 			p.drawLine(QPointF(0, y + 0.5), QPointF(w, y + 0.5))
+		self.draw_off(p, bw, h)
 		p.fillRect(QRectF(0, h, w, 1), eva.col(theme.ACCENT, 150))
 		eva.ruler(p, bw / 2, w, h, theme.ACCENT, bw, 5, 3.0, 120)
 		eva.brackets(p, band, theme.NEON, 200, 6.0, 1.2)
@@ -2283,16 +2399,8 @@ class WorkspaceChart(QWidget):
 		for i in range(L - 1):
 			p.drawLine(pts[i], pts[i + 1])
 		f = eva.font(11, 700)
-		p.setFont(f)
-		p.setPen(theme.qc(theme.MUTED))
-		p.drawText(QPointF(0, h + 12), "L0")
-		x_hi = max(lo * bw + 30, hi * bw - 10)
-		if w - 24 > x_hi + eva.text_w(f, f"L{hi}") + 4:
-			p.drawText(QPointF(w - 24, h + 12), f"L{L - 1}")
-		p.setPen(theme.qc(theme.NEON))
-		if lo * bw > eva.text_w(f, "L0") + 4:
-			p.drawText(QPointF(lo * bw, h + 12), f"L{lo}")
-		p.drawText(QPointF(x_hi, h + 12), f"L{hi}")
+		self.draw_foot(p, bw, h, f)
+		self.draw_hover(p, bw, h, eva.font(10, 600))
 
 	def paintEvent(self, e):
 		p = QPainter(self)
@@ -2313,7 +2421,7 @@ class WorkspaceChart(QWidget):
 		auto = self.ws["autocorr"]
 		a5 = self.ws["agree_top5"]
 		L = len(auto)
-		w, h = self.width(), self.height() - 16
+		w, h = self.width(), self.height() - self.FOOT
 		bw = w / L
 		top = max(max(auto), 1e-6)
 		lo, hi = self.band or [0, 0]
@@ -2323,35 +2431,87 @@ class WorkspaceChart(QWidget):
 		for l in range(L):
 			v = max(0.0, auto[l]) / top
 			inb = lo <= l <= hi
-			p.fillRect(QRectF(l * bw + 1, h - v * (h - 6), max(bw - 2, 1), v * (h - 6)), theme.qc(theme.ACCENT if inb else theme.MUTED, 200 if inb else 120))
+			self.draw_bar(p, l, bw, h, v, theme.qc(theme.ACCENT if inb else theme.MUTED, 200 if inb else 120))
+		self.draw_off(p, bw, h)
 		p.setPen(QPen(theme.qc(theme.COOL2, 220), 1.4))
 		pts = [QPointF(l * bw + bw / 2, h - a5[l] * (h - 6)) for l in range(L)]
 		for i in range(L - 1):
 			p.drawLine(pts[i], pts[i + 1])
-		p.setFont(theme.mono(7))
-		p.setPen(theme.qc(theme.MUTED))
-		fm = p.fontMetrics()
-		p.drawText(QPointF(0, h + 12), "L0")
-		x_hi = max(lo * bw + 30, hi * bw - 10)
-		if w - 24 > x_hi + fm.horizontalAdvance(f"L{hi}") + 4:
-			p.drawText(QPointF(w - 24, h + 12), f"L{L - 1}")
-		p.setPen(theme.qc(theme.ACCENT2))
-		if lo * bw > fm.horizontalAdvance("L0") + 4:
-			p.drawText(QPointF(lo * bw, h + 12), f"L{lo}")
-		p.drawText(QPointF(x_hi, h + 12), f"L{hi}")
+		self.draw_foot(p, bw, h, theme.mono(7))
+		self.draw_hover(p, bw, h, theme.mono(7))
 		p.end()
+
+	def paint_to(self, l):
+		if l is None or self.paint is None:
+			return
+		a = l if self.last is None else self.last
+		for k in range(min(a, l), max(a, l) + 1):
+			if self.paint:
+				self.off.add(k)
+			else:
+				self.off.discard(k)
+		self.last = l
+		self.update()
+
+	def mousePressEvent(self, e):
+		l = self.layer_at(e.position().x())
+		if e.button() != Qt.MouseButton.LeftButton or not self.live or l is None:
+			return super().mousePressEvent(e)
+		self.paint = l not in self.off
+		self.last = None
+		self.paint_to(l)
+		e.accept()
+
+	def mouseReleaseEvent(self, e):
+		if e.button() != Qt.MouseButton.LeftButton or self.paint is None:
+			return super().mouseReleaseEvent(e)
+		self.paint = None
+		self.last = None
+		self.cut.emit(sorted(self.off))
+		e.accept()
+
+	def leaveEvent(self, e):
+		self.hover = None
+		self.update()
+		super().leaveEvent(e)
+
+	def contextMenuEvent(self, e):
+		if not self.live or not self.ws:
+			return super().contextMenuEvent(e)
+		n = self.n()
+		lo, hi = self.band or [0, n - 1]
+		menu = QMenu(self)
+		menu.setFont(theme.ui(8))
+		menu_title(menu, "LAYERS THE LEVERS ACT ON")
+		picks = [("EVERY LAYER ON", set(), "the levers act on every layer they were built for (as without this panel)"), ("CUT EVERY LAYER OUTSIDE THE BAND", {l for l in range(n) if not lo <= l <= hi}, f"only L{lo}–L{hi} keep the levers"), ("INVERT", {l for l in range(n) if l not in self.off}, "the cut layers come back, the others are cut")]
+		for label, off, tip in picks:
+			a = menu.addAction(label)
+			a.setToolTip(tip)
+			a.setEnabled(off != self.off)
+			a.triggered.connect(lambda _c=False, o=off: (self.set_off(o), self.cut.emit(sorted(o))))
+		menu.setToolTipsVisible(True)
+		menu.exec(e.globalPos())
+		menu.deleteLater()
 
 	def mouseMoveEvent(self, e):
 		if not self.ws:
 			return
-		L = len(self.ws["autocorr"])
-		l = int(e.position().x() / max(self.width() / L, 1))
-		if 0 <= l < L:
-			ws = self.ws
-			band = self.band
-			where = (f"inside the workspace band L{band[0]}–L{band[1]}: the layers where the model holds concepts, levers act there" if band[0] <= l <= band[1] else (f"before the workspace band (L{band[0]}–L{band[1]}): still reading the words" if l < band[0] else f"after the workspace band (L{band[0]}–L{band[1]}): choosing the next words")) if band else ""
-			lever = "\nhighlighted: the hovered lever acts on this layer" if l in (self.hl or []) else ""
-			QToolTip.showText(e.globalPosition().toPoint(), f"LAYER {l}" + (f" · {where}" if where else "") + f"\nautocorr (abstract persistence) {ws['autocorr'][l]:+.3f}: how much the layer's reading stays the same from token to token\nagreement with the output: top-5 {ws['agree_top5'][l]:.2f} · top-1 {ws['agree_top1'][l]:.2f}\nresidual norm {ws['norm'][l]:.1f} · effective dimension {ws['eff_dim'][l]:.3f}" + lever, self)
+		l = self.layer_at(e.position().x())
+		if l != self.hover:
+			self.hover = l
+			self.update()
+		if self.paint is not None:
+			self.paint_to(l)
+			return
+		if l is None:
+			return
+		ws = self.ws
+		band = self.band
+		where = (f"inside the workspace band L{band[0]}–L{band[1]}: the layers where the model holds concepts, levers act there" if band[0] <= l <= band[1] else (f"before the workspace band (L{band[0]}–L{band[1]}): still reading the words" if l < band[0] else f"after the workspace band (L{band[0]}–L{band[1]}): choosing the next words")) if band else ""
+		lever = "\nhighlighted: the hovered lever acts on this layer" if l in (self.hl or []) else ""
+		cut = ("\nLEVERS CUT on this layer: they act everywhere else" if l in self.off else "") + (" (planned, not applied yet)" if (l in self.off) != (l in self.applied) else "")
+		how = "\nclick: cut / give back the levers on this layer · press and slide over several · right click: every layer on, band only, invert\nthe reading is never changed, only what the levers write" if self.live else ""
+		QToolTip.showText(e.globalPosition().toPoint(), f"LAYER {l}" + (f" · {where}" if where else "") + f"\nautocorr (abstract persistence) {ws['autocorr'][l]:+.3f}: how much the layer's reading stays the same from token to token\nagreement with the output: top-5 {ws['agree_top5'][l]:.2f} · top-1 {ws['agree_top1'][l]:.2f}\nresidual norm {ws['norm'][l]:.1f} · effective dimension {ws['eff_dim'][l]:.3f}" + lever + cut + how, self)
 
 
 class LensHeat(QWidget):

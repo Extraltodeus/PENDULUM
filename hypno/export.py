@@ -10,6 +10,7 @@ import config
 from engine.ggufio import gguf_module
 from engine.llamadist import exe, system
 from engine.stconvert import size_label
+from hypno.layerset import layer_text, with_layers
 from engine.runtime import LORA
 from persona import goals as GO
 
@@ -213,6 +214,8 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 	if tag and session.settings.get("export_mix_tag"):
 		name = with_mix(name, session.mix_state(), len({GO.base_id(t) for t in session.split_levers()[0]}) <= 1)
 	if tag:
+		name = with_layers(name, session.layers_off())
+	if tag:
 		name = tagged(name, model_tag(session.engine.info))
 	name = safe_name(name)
 	out_dir = os.path.join(config.EXPORTS_DIR, name)
@@ -221,6 +224,8 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 	active = session.active_vectors()
 	loras = dict(active.get(LORA) or {})
 	vectors = {l: v for l, v in active.items() if l != LORA}
+	if not vectors and not loras and session.layers_off() and any(session.split_levers()[0].values()):
+		raise ValueError(f"nothing to export: every layer the active levers act on is cut in WORKSPACE ({layer_text(session.layers_off())})")
 	if not vectors and not loras:
 		raise ValueError("no active lever: move at least one slider before exporting")
 	dose = float(dose)
@@ -244,6 +249,8 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 		"band": session.band,
 		"strengths": {k: v for k, v in session.strengths.items() if v},
 		**session.mix_state(),
+		"layers_off": session.layers_off(),
+		"layers_note": f"levers cut on {layer_text(session.layers_off())}: no vector on these layers in this export" + (" (the trained LoRA adapters are copied whole, they cannot be cut per layer)" if loras else "") if session.layers_off() else None,
 		"guard_scale": session.guard_scale,
 		"blame": dict(getattr(session, "blame", {}) or {}),
 		"dose": dose,
@@ -277,7 +284,7 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 		flags.append('--control-vector-scaled "' + ",".join(f"{c['file']}:{dose:g}" for c in cvecs) + '"')
 	if split_loras:
 		flags.append('--lora-scaled "' + ",".join(f"{lo['gguf']}:1" for lo in split_loras) + '"')
-	notes = ([f"levers baked into the model (dose {dose:g})"] if baked else []) + ([f"levers converted to a LoRA (dose {dose:g} included, approximation: see pendulum.json)"] if lora or split_loras else []) + (["one file per lever: remove a file from the line below, or change its number, to drop or dose that lever alone"] if split else [])
+	notes = ([f"levers cut on {layer_text(session.layers_off())} (WORKSPACE): nothing written for these layers"] if session.layers_off() else []) + ([f"levers baked into the model (dose {dose:g})"] if baked else []) + ([f"levers converted to a LoRA (dose {dose:g} included, approximation: see pendulum.json)"] if lora or split_loras else []) + (["one file per lever: remove a file from the line below, or change its number, to drop or dose that lever alone"] if split else [])
 	launcher(out_dir, session.engine.lib.dir, model, flags, notes, info["n_ctx"])
 	lm = lmstudio(out_dir, (cvec if not baked else None) or [os.path.join(out_dir, c["file"]) for c in cvecs], adapters, lora or split_loras, dose)
 	text = lmstudio_file(out_dir, lm)
