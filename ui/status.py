@@ -76,6 +76,8 @@ class StatusBox(QWidget):
 		root.addLayout(side)
 		self.side_bar = self.make_bar()
 		root.addWidget(self.side_bar)
+		self.keep(self.side_title)
+		self.keep(self.side_detail)
 		root.addStretch(1)
 		self.ticker = QTimer(self)
 		self.ticker.setInterval(1000)
@@ -119,13 +121,21 @@ class StatusBox(QWidget):
 		b.setTextVisible(False)
 		b.setFixedHeight(3)
 		b.setRange(0, 1000)
+		self.keep(b)
 		return b
+
+	def keep(self, w):
+		sp = w.sizePolicy()
+		sp.setRetainSizeWhenHidden(True)
+		w.setSizePolicy(sp)
 
 	def restyle(self):
 		for n in self.names + [self.title, self.side_title]:
 			n.setFont(theme.mono(7.5, True))
 		for s in self.subs + [self.detail, self.clock, self.side_detail]:
 			s.setFont(theme.mono(7.2))
+		for w in self.names + self.subs + [self.title, self.side_title, self.detail, self.clock, self.side_detail]:
+			w.setFixedHeight(QFontMetrics(w.font()).height() + 1)
 		self.bar.setStyleSheet(f"QProgressBar {{ background: {theme.LINE2}; border: none; }} QProgressBar::chunk {{ background: {theme.ACCENT}; }}")
 		self.side_bar.setStyleSheet(f"QProgressBar {{ background: {theme.LINE2}; border: none; }} QProgressBar::chunk {{ background: {theme.COOL}; }}")
 		self.key = None
