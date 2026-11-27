@@ -285,12 +285,14 @@ class Session:
 		if layers != want_all or not layers:
 			old = self.levers.pop(tid)
 			try:
-				if self.ensure_lever(tid, stop) is None:
-					self.levers[tid] = old
-					return False
-			except Stopped:
+				new = self.ensure_lever(tid, stop, gen=False)
+			except Exception:
 				self.levers[tid] = old
 				raise
+			if new is None:
+				self.levers[tid] = old
+				return False
+			self.keep_old(old, new)
 			return True
 		lever["layers"] = layers
 		w = LO.weights(lever.get("sep") or {}, layers, weight)
@@ -309,6 +311,16 @@ class Session:
 		lever["layout"] = want
 		self.judged.pop(tid, None)
 		return True
+
+	def keep_old(self, old, new):
+		new["dirs"].update(old.get("dirs") or {})
+		new["norm"].update(old.get("norm") or {})
+		LO.stash(old)
+		new["variants"] = {k: v for k, v in (old.get("variants") or {}).items() if k != new["layout"]}
+		if any(l in (old.get("dirs") or {}) for l in new["layers"]):
+			new["gain"], new["kl"] = LV.calibrate(self.probe, new)
+			for k in ("gen_mult", "gen_by"):
+				new.pop(k, None)
 
 	def lever_out(self, tid):
 		lever = self.levers[tid]
@@ -331,6 +343,7 @@ class Session:
 		job = Job(self.emit, len(ids) * 2)
 		self.log(f"lever layout: {LO.text(want)} · {len(ids)} lever(s) to place" + (" (once per lever, kept afterwards)" if ids else ""))
 		changed = []
+		judged, basis = dict(self.judged), self.guard_basis
 		try:
 			for tid in ids:
 				check(stop)
@@ -341,21 +354,23 @@ class Session:
 				for tid in [t for t in ids if t in active and "gen_mult" not in self.levers[t]]:
 					job.step(1.0)
 					self.calibrate_gen(tid, stop)
-		except Stopped:
+			self.judged, self.guard_basis = {}, None
+			if any(self.strengths.values()):
+				self.apply_levers()
+		except Exception:
 			self.levers.update(saved)
 			self.layout = prev
+			self.judged, self.guard_basis = judged, basis
+			self.resteer()
+			self.persist()
 			self.emit("loaded", self.snapshot())
 			raise
 		job.finish()
-		self.judged, self.guard_basis = {}, None
 		text = f"lever layout now {LO.text(want)}"
 		self.trace("layout", context=text, **want)
 		for tid in changed:
 			self.emit("lever", self.lever_out(tid))
-		if any(self.strengths.values()):
-			self.apply_levers()
-		else:
-			self.persist()
+		self.persist()
 		self.log(text, "ok")
 		self.emit("loaded", self.snapshot())
 		return want
@@ -1101,7 +1116,7 @@ class Session:
 		s = self.summaries.get(tag)
 		return {t["id"]: t["value"] for t in s["traits"]} if s else None
 
-	def ensure_lever(self, tid, stop=None):
+	def ensure_lever(self, tid, stop=None, gen=True):
 		if tid in self.levers:
 			if LO.key(self.layout) != self.levers[tid].get("layout", LO.key(LO.DEFAULT)):
 				self.lever_variant(tid, stop)
@@ -1133,7 +1148,7 @@ class Session:
 		lever["gain"], lever["kl"] = LV.calibrate(self.probe, lever)
 		self.levers[tid] = lever
 		self.judged.pop(tid, None)
-		if self.coh_settings()["calibrate"]:
+		if gen and self.coh_settings()["calibrate"]:
 			self.calibrate_gen(tid, stop)
 		self.resteer()
 		self.log(f"'{trait['name']}' lever: L{layers[0]}–L{layers[-1]}, gain {LV.effective_gain(lever, self.coh_settings()['calibrate']):.3f} · reads as: {' '.join(s.strip() for s in lever['reads_as'][:6])} ({time.time() - t:.1f} s)")
