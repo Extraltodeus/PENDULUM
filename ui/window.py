@@ -2017,8 +2017,19 @@ class MainWindow(Frameless, QMainWindow):
 		if any(self.applied.values()):
 			self.measure()
 
-	def measure(self, at=None):
-		return self.plan_add("measure", "measure the steered model (quick, informative)", lambda s: s.profile("current", quick=True, stop=self.worker.stop) if any(s.strengths.values()) else None, at=at)
+	def measure(self, at=None, auto=False):
+		return self.plan_add("measure", "measure the steered model (quick, informative)", lambda s: s.profile("current", quick=True, stop=self.worker.stop) if any(s.strengths.values()) else None, {"auto": True} if auto else None, at=at)
+
+	def drop_auto_measures(self):
+		plan = self.todo_plan
+		for i in [i for i in plan.pending() if i["kind"] == "measure" and i["params"].get("auto")]:
+			plan.remove(i["id"])
+		cur = plan.running()
+		if cur is None or cur["kind"] != "measure" or not cur["params"].get("auto"):
+			return
+		sup = self.worker.supersede(("measure",))
+		if sup:
+			self.superseded.add(sup)
 
 	def sync_pending(self):
 		self.lever_table.pending = self.apply_pending | self.calib_pending
@@ -2046,18 +2057,19 @@ class MainWindow(Frameless, QMainWindow):
 		todo = sorted(self.apply_pending, key=lambda t: self.lever_name(t))
 		label = "apply levers: " + ", ".join(f"{self.lever_name(t)} {snap.get(t, 0.0):+.2f}" for t in todo[:4]) + ("…" if len(todo) > 4 else "") if todo else "apply the lever settings"
 		run = lambda s, st=dict(snap): s.set_strengths(st, self.worker.stop)
-		it = self.todo_plan.mergeable("levers", ("chat",)) if at is None else None
+		self.drop_auto_measures()
+		it = self.todo_plan.mergeable("levers") if at is None else None
 		if it is not None:
 			it.update(label=label, run=run, params={"strengths": snap})
 			it.pop("held", None)
 		else:
-			it = self.todo_plan.add("levers", label, run, {"strengths": snap}, model=self.model_path(), at=self.todo_plan.before_chats() if at is None else at)
+			it = self.todo_plan.add("levers", label, run, {"strengths": snap}, model=self.model_path(), at=at)
 		delay = 0.0 if go else self.apply_delay()
 		it["hold_until"] = time.monotonic() + delay if delay > 0 else 0.0
 		if go and not (self.todo_plan.auto or self.todo_plan.going):
 			self.todo_plan.until = it["id"]
 		if self.prefs.get("auto_measure", True) and any(snap.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
-			self.measure(at=self.todo_plan.past_chats(it))
+			self.measure(at=self.todo_plan.past_chats(it), auto=True)
 		self.supersede_for(it, ("levers", "measure"))
 		self.plan_changed()
 		return it
