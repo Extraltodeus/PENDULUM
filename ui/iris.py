@@ -822,7 +822,7 @@ class IrisView(QWidget):
 
 	def _card(self, p, tr):
 		fmt = lambda v: "—" if v is None else f"{v:+.2f}"
-		rows = [("", f"+ {tr.get('plus') or '?'}   ↔   − {tr.get('minus') or '?'}", theme.TEXT)]
+		rows = [("", f"+ {tr.get('plus') or '?'}   ↔   − {tr.get('minus') or '?'}", theme.TEXT)] + ([("built from", tr["kind"], theme.MUTED)] if tr.get("kind") else [])
 		vb, vn = tr.get("v_base"), tr.get("v_now")
 		meas = f"base {fmt(vb)}" + (f"   now {fmt(vn)}   ({'▲' if vn - (vb or 0) >= 0 else '▼'}{abs(vn - (vb or 0)):.2f})" if vn is not None else "")
 		rows.append(("measured", meas if vb is not None or vn is not None else "not profiled yet", theme.TEXT))

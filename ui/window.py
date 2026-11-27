@@ -38,7 +38,7 @@ from ui.trace import TraceDialog
 from ui.sync import SyncBand, SyncGroup, SyncView
 from ui.iris import IrisView, demo_state
 from ui.wizard import Wizard
-from ui.widgets import PREF_DEFAULTS, menu_title, Breath, ChatPanel, FlowLayout, ConceptList, ExportDialog, HeaderBar, LensHeat, LensPicker, LeverTable, LogView, ModeSwitch, Panel, SettingsDialog, TrainDialog, TraitDialog, WorkspaceChart, button, set_tooltip_delay, tab_focus, toggle
+from ui.widgets import PREF_DEFAULTS, kind_label, menu_title, Breath, ChatPanel, FlowLayout, ConceptList, ExportDialog, HeaderBar, LensHeat, LensPicker, LeverTable, LogView, ModeSwitch, Panel, SettingsDialog, TrainDialog, TraitDialog, WorkspaceChart, button, set_tooltip_delay, tab_focus, toggle
 from lens.fit import Fitter
 from ui.worker import Planner, Relay, Worker
 
@@ -2829,7 +2829,8 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		by = self.ws_push_by.get(tid)
 		push, at = (by, "as applied") if by else (lv.get("shape") or {}, "at +1, not applied")
-		self.ws_chart.set_lever({"name": self.lever_name(tid), "push": push, "at": at, "sep": lv.get("sep") or {}, "layers": lv.get("layers") or []} if push or lv.get("sep") else None)
+		row = next((r for r in self.lever_rows(everything=True) if r["id"] == tid), {"id": tid})
+		self.ws_chart.set_lever({"name": self.lever_name(tid), "kind": kind_label(row), "push": push, "at": at, "sep": lv.get("sep") or {}, "layers": lv.get("layers") or []} if push or lv.get("sep") else None)
 
 	def use_unloaded(self, p):
 		p = p or {}
@@ -2872,7 +2873,7 @@ class MainWindow(Frameless, QMainWindow):
 			lex = t.get("lexicon") or {}
 			row = act[k] if act is not None and k < len(act) else None
 			peaks = sorted(int(l) for l in np.argsort(-np.abs(row))[:3]) if row is not None and len(row) else []
-			cards.append({"id": t["id"], "name": t["name"], "plus": t["plus"], "minus": t["minus"], "value": values.get(t["id"], 0.0), "base": basev.get(t["id"]), "lever": self.strengths.get(t["id"]) or None, "reads": lv.get("reads_as"), "reads_minus": lv.get("reads_as_minus"), "layers": lv.get("layers"), "gain": lv.get("gain"), "setting": self.strengths.get(t["id"], 0.0), "applied": self.applied.get(t["id"], 0.0) * scale, "v_base": base_all.get(t["id"]), "v_now": cur_all.get(t["id"]), "peaks": peaks, "lex_plus": lex.get("plus", [])[:24], "lex_minus": lex.get("minus", [])[:24], "concepts": [c["str"].strip() + (f"·{c['en']}" if c.get("en") else "") for c in concepts if c.get("trait") == k and abs(c.get("tv") or 0.0) >= 0.005][:14]})
+			cards.append({"id": t["id"], "name": t["name"], "plus": t["plus"], "minus": t["minus"], "value": values.get(t["id"], 0.0), "base": basev.get(t["id"]), "lever": self.strengths.get(t["id"]) or None, "reads": lv.get("reads_as"), "reads_minus": lv.get("reads_as_minus"), "layers": lv.get("layers"), "gain": lv.get("gain"), "setting": self.strengths.get(t["id"], 0.0), "applied": self.applied.get(t["id"], 0.0) * scale, "v_base": base_all.get(t["id"]), "v_now": cur_all.get(t["id"]), "peaks": peaks, "lex_plus": lex.get("plus", [])[:24], "lex_minus": lex.get("minus", [])[:24], "concepts": [c["str"].strip() + (f"·{c['en']}" if c.get("en") else "") for c in concepts if c.get("trait") == k and abs(c.get("tv") or 0.0) >= 0.005][:14], "kind": kind_label(t)})
 		st = {
 			"L": info["n_layer"],
 			"band": self.snap.get("band") or [int(info["n_layer"] * 0.33), int(info["n_layer"] * 0.88)],

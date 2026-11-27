@@ -1101,6 +1101,50 @@ class WindowButton(QPushButton):
 		p.end()
 
 
+KIND_W = 13
+
+
+def lever_kind(t):
+	if t.get("goal") or t.get("sub") or str(t.get("id", "")).startswith("goal_"):
+		return "goal"
+	return "images" if t.get("images_plus") or t.get("images_minus") else "words"
+
+
+def kind_tip(t):
+	k = lever_kind(t)
+	if k == "images":
+		return f"IMAGE lever: built from images ({len(t.get('images_plus') or [])} on the + side, {len(t.get('images_minus') or [])} on the − side), read by the model's vision"
+	if k == "goal":
+		return "GOAL lever: comes from a goal (GOALS window), trained (TRAIN) or placed by ALIGN"
+	return "WORDS lever: built from its two poles (names, descriptions, words) written as system prompts"
+
+
+def kind_label(t):
+	k = lever_kind(t)
+	if k == "images":
+		return f"images · {len(t.get('images_plus') or [])} + / {len(t.get('images_minus') or [])} −"
+	return "goal" if k == "goal" else "words"
+
+
+def draw_kind(p, kind, x, cy, color):
+	p.save()
+	p.setPen(QPen(color, 1.2))
+	p.setBrush(Qt.BrushStyle.NoBrush)
+	if kind == "words":
+		for k, w in enumerate((8.0, 8.0, 5.0)):
+			y = cy - 3 + k * 3
+			p.drawLine(QPointF(x, y), QPointF(x + w, y))
+	elif kind == "images":
+		p.drawRect(QRectF(x + 0.5, cy - 3.5, 8, 7))
+		p.drawLine(QPointF(x + 1.5, cy + 2.5), QPointF(x + 4, cy))
+		p.drawLine(QPointF(x + 4, cy), QPointF(x + 7.5, cy + 2.5))
+	else:
+		p.drawEllipse(QPointF(x + 4.5, cy), 4.0, 4.0)
+		p.setBrush(color)
+		p.drawEllipse(QPointF(x + 4.5, cy), 1.3, 1.3)
+	p.restore()
+
+
 class LeverTable(QWidget):
 	committed = Signal(str, float)
 	hovered = Signal(int)
@@ -1175,7 +1219,7 @@ class LeverTable(QWidget):
 		self.moving = self._grab = None
 		self.traits = traits
 		fm = QFontMetrics(theme.mono(8, True))
-		widest = max([fm.horizontalAdvance((("└ " if t.get("sub") else "") + t["name"]).upper()) + (14 if t.get("sub") else 4) for t in traits] or [0])
+		widest = max([fm.horizontalAdvance((("└ " if t.get("sub") else "") + t["name"]).upper()) + (14 if t.get("sub") else 4 + KIND_W) for t in traits] or [0])
 		self.name_w = int(max(self.NAME_W, min(self.NAME_MAX, widest + 10)))
 		self.setMinimumHeight(self.top + max(1, len(traits)) * self.row_h + 6)
 		self.updateGeometry()
@@ -1362,8 +1406,10 @@ class LeverTable(QWidget):
 				p.drawRect(QRectF(x_s0 - 5, y + 1.5, x_s1 - x_s0 + 10, self.row_h - 3))
 			p.setFont(theme.mono(8, hot))
 			p.setPen(theme.qc(theme.TEXT if hot else "#b9b6b0"))
-			name = p.fontMetrics().elidedText((("└ " if t.get("sub") else "") + t["name"]).upper(), Qt.TextElideMode.ElideRight, int(x_name - (14 if t.get("sub") else 4) - 6))
-			p.drawText(QPointF(14 if t.get("sub") else 4, cy + 4), name)
+			name = p.fontMetrics().elidedText((("└ " if t.get("sub") else "") + t["name"]).upper(), Qt.TextElideMode.ElideRight, int(x_name - (14 if t.get("sub") else 4 + KIND_W) - 6))
+			if not t.get("sub"):
+				draw_kind(p, lever_kind(t), 4, cy, theme.qc(theme.TEXT if hot else theme.MUTED, 230))
+			p.drawText(QPointF(14 if t.get("sub") else 4 + KIND_W, cy + 4), name)
 			if self.targeting(t):
 				self._target_plain(p, i, t, cy, x_s0, x_s1, mid, half, x_val, t_anim)
 			elif self.unplaced(t):
@@ -1721,9 +1767,10 @@ class LeverTable(QWidget):
 				p.drawText(QPointF(12, cy + 4.5), name)
 			else:
 				p.setFont(nf)
+				draw_kind(p, lever_kind(t), 5, cy, eva.col("#ffffff" if hot else (theme.PHOSPHOR if goal else theme.ACCENT2), 200))
 				p.setPen(theme.qc("#ffffff" if hot else (theme.PHOSPHOR if goal else "#d8d4cd")))
-				name = eva.elide(nf, t["name"].upper(), x_name - 8)
-				p.drawText(QPointF(5, cy + 5), name)
+				name = eva.elide(nf, t["name"].upper(), x_name - 8 - KIND_W)
+				p.drawText(QPointF(5 + KIND_W, cy + 5), name)
 			ty = cy + 4.5
 			if self.targeting(t):
 				self._target_nerv(p, i, t, cy, hot, x_s0, x_s1, mid, half, x_val, vf, t_anim, tslider_bg)
@@ -1992,6 +2039,11 @@ class LeverTable(QWidget):
 			self.setCursor(Qt.CursorShape.OpenHandCursor)
 		else:
 			self.unsetCursor()
+		tip = kind_tip(self.traits[i]) if 0 <= i < len(self.traits) and e.position().x() < 4 + KIND_W + 2 and not self.traits[i].get("sub") else ""
+		if tip != self.toolTip():
+			self.setToolTip(tip)
+			if not tip:
+				QToolTip.hideText()
 		if i != self.hover_row:
 			self.hover_row = i
 			self.hovered.emit(i)
@@ -2372,7 +2424,7 @@ class WorkspaceChart(QWidget):
 		lo, hi = self.band or [0, 0]
 		if self.lever and (self.lever_sep() or self.lever_push()):
 			sp, lp, ly = self.lever_sep(), self.lever_push(), self.lever_layers()
-			toks = [(self.lever["name"], theme.ACCENT2, 0)]
+			toks = [(self.lever["name"], theme.ACCENT2, 0)] + ([(self.lever["kind"].upper(), theme.MUTED, 2)] if self.lever.get("kind") else [])
 			if ly:
 				toks.append((f"acts on L{min(ly)}–L{max(ly)}", theme.TEXT, 0))
 			if sp:
