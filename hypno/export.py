@@ -11,6 +11,7 @@ from engine.ggufio import gguf_module
 from engine.llamadist import exe, system
 from engine.stconvert import size_label
 from engine.runtime import LORA
+from persona import goals as GO
 
 
 def safe_name(name):
@@ -189,17 +190,17 @@ def tagged(name, tag):
 MIX_TAGS = {"sum": "sum", "decoupled": "dec", "capped": "cap", "sum_clamped": "sumclamp", "dec_clamped": "decclamp"}
 
 
-def mix_suffix(mix, mult):
-	tag = MIX_TAGS.get(mix, mix or "")
+def mix_suffix(mix, mult, single=False):
+	tag = "" if single else MIX_TAGS.get(mix, mix or "")
 	v = round(float(mult), 2)
 	if abs(v - 1.0) < 1e-6:
 		return tag
 	num = f"{abs(v):g}".replace(".", "")
-	return f"{tag}_x{'m' if v < 0 else ''}{num}"
+	return "_".join(s for s in (tag, f"x{'m' if v < 0 else ''}{num}") if s)
 
 
-def with_mix(name, state):
-	suf = mix_suffix(state["mix"], state["mult"])
+def with_mix(name, state, single=False):
+	suf = mix_suffix(state["mix"], state["mult"], single)
 	name = (name or "").strip()
 	if not suf or name.lower().endswith("_" + suf.lower()) or name.lower() == suf.lower():
 		return name
@@ -210,7 +211,7 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 	baked = kind == "baked"
 	split = bool(split) and not baked
 	if tag and session.settings.get("export_mix_tag"):
-		name = with_mix(name, session.mix_state())
+		name = with_mix(name, session.mix_state(), len({GO.base_id(t) for t in session.split_levers()[0]}) <= 1)
 	if tag:
 		name = tagged(name, model_tag(session.engine.info))
 	name = safe_name(name)
