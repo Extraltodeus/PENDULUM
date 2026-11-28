@@ -33,6 +33,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `qlinear.py` | `QuantLinear` / `QuantEmbedding`: frozen weights kept quantized |
 | `stconvert.py` | Safetensors → GGUF conversion |
 | `mtmd.py` | Vision through llama.cpp `mtmd`, mmproj choice |
+| `images.py` | Image decoding with Pillow (`load_rgb`, `ImageError`), accepted extensions |
 | `chat.py` | Jinja chat template rendering |
 
 ## lens/ : Jacobian lens
@@ -57,7 +58,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `target.py` | TARGET mode solver (doses from target values) |
 | `goals.py` | Identity goals: questions, checks, dose search by reading |
 | `optimize.py` | Learned goal lever (twin distillation: vector, LoRA or both) |
-| `imagewords.py` | Image levers: words and directions read from images |
+| `imagewords.py` | Image levers: words and directions read from images; images + words (`is_mixed`, `blend`) |
 
 ## hypno/ : orchestration and files
 | File | Role |
@@ -95,6 +96,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`, export / import as .json) |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
+| `workfolder.py` | Startup dialog when the working folder cannot be reached |
 | `theme.py`, `eva.py` | Styles, accents, NERV drawing primitives |
 | `frame.py` | Frameless window helpers |
 | `splash.py`, `icon.py`, `qtlog.py` | Splash, drawn icon, Qt error log |
@@ -129,7 +131,9 @@ This file says where things live. It does not explain the logic: read the code f
 - **Lever layout**: `Session.layout` (per model, `state.json` `lever_layout`; new models take `settings` `lever_place` / `lever_weight`). Each lever stores every extracted layer's direction and keeps one calibrated variant per layout (`variants`); `Session.lever_variant` recalls it, or picks the layers (`place_layers`; AIM = `aim_search`: windows of the band pushed at the same KL and read on the quick profile, best `moved − 0.5 × others` kept in `lever["aim"]`, shared by both spreads; levers without words are read through their own direction in their replies, `direction_read`; an interrupted search resumes from `lever["aim_work"]`; only active levers are placed when the layout changes, the others at first use) and calibrates (old 7-layer levers are extracted again for BAND). `unit_vectors` scales by the active layers and `weights`. Changed through the TO DO `layout` operation (WORKSPACE switches); written in reply configs, traces, export manifest and name (`_band_sep`); presets get a note.
 - **Layer cut**: `Session.layer_off` (per model, `state.json`) is the WORKSPACE selection; `settings["layer_mask"]` follows the panel being shown (`MainWindow.sync_layer_mask`), `Session.layers_off()` is what applies. It reaches the vectors only through `MX.within(active, off)` (during `_apply_levers` / `lever_vectors`), so lens, read gains and calibration stay on every layer. Changed through the TO DO `layers` operation; written in reply configs, traces (`layers_off`), export manifest and name; presets only get a `note`. Trained LoRA adapters are not cut.
 - **Mix state**: `Session.mix_state()` (mode + STRENGTH ×) goes into `pendulum.json`, presets and the reply history; `MainWindow.use_mix_state` sets them back; `export.with_mix` adds `_sum_x2` to export names when `export_mix_tag` is on.
-- **Image levers**: an `images_*` entry is a file name in the lever's folder or an absolute path (images kept in place, `store_images(link=True)`).
+- **Image levers**: an `images_*` entry is a file name in the lever's folder or an absolute path (images kept in place, `store_images(link=True)`). `image_mix` (share of the images, 0 to 1) makes it an images + words lever (`Session.mixed_extract`); `image_auto` lists the fields filled from the images. A bad image raises `ImageError` and is skipped (`Session.read_image`).
+- **mtmd**: only `mtmd_bitmap_init` takes the images (raw RGB); the `mtmd_helper_bitmap_init_*` signatures change between llama.cpp builds and a wrong one reads garbage memory.
+- **Working folder**: never fall back to another folder silently (`config.DATA_DIR_ERROR` → `ui/workfolder.py`).
 - **Iris**: shows the active levers only (`MainWindow.iris_keep`), the default ones when none is active; its indices are those of `iris.state["traits"]`, not `snap["traits"]`.
 - **Waiting jobs**: a load emits `state_preview` (the saved sliders of that model, read from disk) right after the unload; a new lever gets a provisional row (`MainWindow.fresh`) until `add_trait` has run, and its `build` is planned with it.
 - **Keys**: `MainWindow.shortcut_key` holds the shortcuts; floating and extra windows forward their unhandled keys to it.

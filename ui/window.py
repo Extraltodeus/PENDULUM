@@ -2460,7 +2460,7 @@ class MainWindow(Frameless, QMainWindow):
 		try:
 			if not dlg.exec():
 				return None
-			if dlg.kind() == "images" and bool(self.ui.get("image_link", False)) != dlg.img_link.isChecked():
+			if dlg.kind() in ("images", "both") and bool(self.ui.get("image_link", False)) != dlg.img_link.isChecked():
 				self.ui["image_link"] = dlg.img_link.isChecked()
 				self.save_ui()
 			return dlg
@@ -2474,8 +2474,8 @@ class MainWindow(Frameless, QMainWindow):
 			from persona.traits import builtin_definitions, make_trait
 			row = make_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], taken={d["id"] for d in builtin_definitions()})
 			tid = row["id"]
-			self.fresh[tid] = dict(row, custom=True, lever_only=True, fresh=True, lexicon={}, images_plus=v.get("images_plus") or [], images_minus=v.get("images_minus") or [])
-			it = self.plan_add("add_trait", f"create the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt"), v.get("image_link", False)), {"build": True, "tid": tid})
+			self.fresh[tid] = dict(row, custom=True, lever_only=True, fresh=True, lexicon={}, images_plus=v.get("images_plus") or [], images_minus=v.get("images_minus") or [], image_mix=v.get("image_mix"))
+			it = self.plan_add("add_trait", f"create the lever {v['name']}", lambda s, v=v: s.add_trait(v["name"], v["seeds_plus"], v["seeds_minus"], v["plus"], v["minus"], v["desc_plus"], v["desc_minus"], v.get("images_plus"), v.get("images_minus"), v.get("poles_plus"), v.get("poles_minus"), v.get("image_prompt"), v.get("image_link", False), v.get("image_mix")), {"build": True, "tid": tid})
 			if self.snap.get("loaded") and tid not in self.inactive:
 				self.plan_add("build", f"build the lever {v['name']}", lambda s, i=tid: (s.calibrate_all([i], self.worker.stop), 1)[1], {"ids": [tid]}, at=self.todo_plan.index(it) + 1)
 

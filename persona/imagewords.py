@@ -13,6 +13,8 @@ PROMPT = "Look at this image. What feeling, mood and qualities does it convey?"
 WHERE = ("after", "image", "both")
 STOP = set(re.findall(r"[a-z]+", PROMPT.lower())) | {"image", "images", "picture", "pictures", "feelings", "emotion", "emotions", "emotional", "evoke", "evokes", "conveys", "conveyed", "describe", "described", "vibe", "vibes", "atmosphere", "based", "overall", "sense", "quality", "assistant", "user", "the", "and", "its", "with", "kind", "closely", "characteristics", "traits", "attributes", "depict", "depicts", "depicting", "depiction", "depicted", "imagery", "visuals", "visual", "conveying", "sensations"}
 POLE_WEIGHT = 3.0
+SHARE = 0.5
+WORD_KEYS = ("seeds_plus", "seeds_minus", "plus", "minus")
 MAX_TOKENS = 1024
 CHUNK = 64
 POOL = 400
@@ -36,6 +38,32 @@ def pole_paths(trait, pole):
 
 def has_images(trait):
 	return bool(trait.get("images_plus") or trait.get("images_minus"))
+
+
+def is_mixed(trait):
+	return has_images(trait) and trait.get("image_mix") is not None
+
+
+def share_of(value):
+	return round(max(0.0, min(1.0, float(value))), 2)
+
+
+def blend(images, words, share):
+	dirs, sep, norm = {}, {}, {}
+	for l in sorted(set(images["dirs"]) & set(words["dirs"])):
+		d = share * images["dirs"][l] + (1 - share) * words["dirs"][l]
+		nn = float(np.linalg.norm(d))
+		dirs[l] = (d / nn).astype(np.float32) if nn > 1e-8 else np.zeros_like(d, dtype=np.float32)
+		sep[l] = share * images["sep"][l] + (1 - share) * words["sep"][l]
+		norm[l] = share * images["norm"][l] + (1 - share) * words["norm"][l]
+	samples = {p: list(images["samples"].get(p) or []) + list(words["samples"].get(p) or []) for p in ("plus", "minus")}
+	return {"dirs": dirs, "sep": sep, "norm": norm, "samples": samples}
+
+
+def agreement(images, words, band):
+	lo, hi = band
+	cos = [float(images["dirs"][l] @ words["dirs"][l]) for l in images["dirs"] if l in words["dirs"] and lo <= l <= hi]
+	return float(np.mean(cos)) if cos else 0.0
 
 
 def prompt_of(trait):

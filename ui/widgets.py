@@ -21,6 +21,7 @@ from hypno.lorakeys import STYLES as LORA_STYLES, example_key
 from persona.coherence import EXTRA_DEFAULTS, threshold
 from persona.coherence import PROMPTS as COH_PROMPTS
 from persona import layout as LO
+from persona.imagewords import SHARE, WORD_KEYS
 from persona.target import HARD as DOSE_HARD
 from ui import eva, evahud, theme
 from ui.frame import EdgeFilter, Frameless
@@ -1122,11 +1123,20 @@ KIND_W = 13
 def lever_kind(t):
 	if t.get("goal") or t.get("sub") or str(t.get("id", "")).startswith("goal_"):
 		return "goal"
-	return "images" if t.get("images_plus") or t.get("images_minus") else "words"
+	if not (t.get("images_plus") or t.get("images_minus")):
+		return "words"
+	return "images" if t.get("image_mix") is None else "both"
+
+
+def mix_text(t):
+	share = float(t["image_mix"])
+	return f"{share:.0%} images + {1 - share:.0%} words"
 
 
 def kind_tip(t):
 	k = lever_kind(t)
+	if k == "both":
+		return f"IMAGES + WORDS lever: {mix_text(t)} ({len(t.get('images_plus') or [])} images on the + side, {len(t.get('images_minus') or [])} on the − side), one direction from each, mixed layer by layer"
 	if k == "images":
 		return f"IMAGE lever: built from images ({len(t.get('images_plus') or [])} on the + side, {len(t.get('images_minus') or [])} on the − side), read by the model's vision"
 	if k == "goal":
@@ -1136,6 +1146,8 @@ def kind_tip(t):
 
 def kind_label(t):
 	k = lever_kind(t)
+	if k == "both":
+		return f"{mix_text(t)} · {len(t.get('images_plus') or [])} + / {len(t.get('images_minus') or [])} −"
 	if k == "images":
 		return f"images · {len(t.get('images_plus') or [])} + / {len(t.get('images_minus') or [])} −"
 	return "goal" if k == "goal" else "words"
@@ -1149,6 +1161,10 @@ def draw_kind(p, kind, x, cy, color):
 		for k, w in enumerate((8.0, 8.0, 5.0)):
 			y = cy - 3 + k * 3
 			p.drawLine(QPointF(x, y), QPointF(x + w, y))
+	elif kind == "both":
+		p.drawRect(QRectF(x + 0.5, cy - 3.5, 8, 7))
+		for k, w in enumerate((4.0, 3.0)):
+			p.drawLine(QPointF(x + 2.5, cy - 1 + k * 2.5), QPointF(x + 2.5 + w, cy - 1 + k * 2.5))
 	elif kind == "images":
 		p.drawRect(QRectF(x + 0.5, cy - 3.5, 8, 7))
 		p.drawLine(QPointF(x + 1.5, cy + 2.5), QPointF(x + 4, cy))
@@ -4969,6 +4985,10 @@ def _caption(text):
 	return l
 
 
+def split_words(text):
+	return list(dict.fromkeys(w.strip() for w in text.split(",") if w.strip()))
+
+
 POLE_ROLE = Qt.ItemDataRole.UserRole + 1
 BAD_ROLE = Qt.ItemDataRole.UserRole + 2
 
@@ -5042,6 +5062,8 @@ class ImageList(QListWidget):
 				pm = QPixmap.fromImage(QImage(rgb, w, h, 3 * w, QImage.Format.Format_RGB888).copy())
 			except ImageError as exc:
 				bad = str(exc)
+				pm = QPixmap(self.THUMB, self.THUMB)
+				pm.fill(QColor(0, 0, 0, 0))
 		return pm, bad
 
 	def add(self, paths, poles=()):
@@ -5092,6 +5114,10 @@ class ImageList(QListWidget):
 
 
 class TraitDialog(EvaDialog):
+	IMAGE_NOTES = {
+		"images": "click an image to make it a POLE: the lever leans on it most (every image counts, poles included)\nthe model only looks at them, no text is written · one side only: compared with no image",
+		"both": "click an image to make it a POLE: the images part leans on it most (every image counts, poles included)\nthe images part only looks at them, the words part is taken from short replies, as in a WORDS lever",
+	}
 	MODES = {"new": ("New lever", "CREATE"), "edit": ("Edit lever", "SAVE"), "duplicate": ("Duplicate lever", "CREATE")}
 
 	def __init__(self, parent=None, trait=None, mode="new", vision=None):
@@ -5110,7 +5136,7 @@ class TraitDialog(EvaDialog):
 			t["name"] = f"{t['name']} copy"
 		self.fields = {}
 		self._trait = t
-		self.switch = SegSwitch((("words", "WORDS", "a lever made from words: name, poles, words and characters"), ("images", "IMAGES", "a lever made from images: the model looks at them (no text is written) and the lever is what sets the + images apart from the − ones")))
+		self.switch = SegSwitch((("words", "WORDS", "a lever made from words: name, poles, words and characters"), ("images", "IMAGES", "a lever made from images: the model looks at them (no text is written) and the lever is what sets the + images apart from the − ones"), ("both", "IMAGES + WORDS", "a lever made from both: one direction read from the images, one from the words, mixed in the share you choose")))
 		self.switch.set_value("words")
 		self.switch.picked.connect(self._page)
 		lay.addWidget(self.switch)
@@ -5145,10 +5171,11 @@ class TraitDialog(EvaDialog):
 			page.addWidget(_note("words are optional: without words on both sides the lever steers but is not measured (no MEASURED value, no TARGET)"))
 		page.addStretch(1)
 		if mode == "edit" and t and not t.get("custom", True):
-			self.switch.buttons["images"].setEnabled(False)
-			self.switch.buttons["images"].setToolTip("images are for custom levers: DUPLICATE this default lever to make one")
-		if t.get("images_plus") or t.get("images_minus"):
-			self._page("images")
+			for k in ("images", "both"):
+				self.switch.buttons[k].setEnabled(False)
+				self.switch.buttons[k].setToolTip("images are for custom levers: DUPLICATE this default lever to make one")
+		if lever_kind(t) in ("images", "both"):
+			self._page(lever_kind(t))
 		if mode == "edit":
 			lay.addWidget(_note("saving rebuilds the lever: it goes back to 0 and is extracted again right after (with a model loaded)"))
 		elif mode == "new":
@@ -5198,6 +5225,9 @@ class TraitDialog(EvaDialog):
 		v.addWidget(self.img_prompt)
 		self.img_lists = {}
 		self.img_caps = {}
+		self.mix_fields = {}
+		self.mix_boxes = [self._mix_share()]
+		v.addWidget(self.mix_boxes[0])
 		for pole, cap in (("plus", "PLUS IMAGES"), ("minus", "MINUS IMAGES")):
 			row = QHBoxLayout()
 			self.img_caps[pole] = self._caption(cap, "images of this side: drop them in, click one to make it a POLE")
@@ -5212,10 +5242,13 @@ class TraitDialog(EvaDialog):
 			row.addWidget(add)
 			row.addWidget(clr)
 			v.addLayout(row)
+			self.mix_boxes.append(self._mix_words(pole))
+			v.addWidget(self.mix_boxes[-1])
 			v.addWidget(lst, 1)
 			lst.add(self._trait.get(f"images_{pole}") or [], self._trait.get(f"poles_{pole}") or [])
 			self.img_lists[pole] = lst
-		v.addWidget(_note("click an image to make it a POLE: the lever leans on it most (every image counts, poles included)\nthe model only looks at them, no text is written · one side only: compared with no image"))
+		self.img_note = _note(self.IMAGE_NOTES["images"])
+		v.addWidget(self.img_note)
 		self.img_link = tab_focus(QCheckBox("use paths (no copy)"))
 		self.img_link.setFont(theme.mono(8))
 		self.img_link.setChecked(bool(vision.get("link")))
@@ -5224,6 +5257,49 @@ class TraitDialog(EvaDialog):
 		self.img_total = _note("")
 		v.addWidget(self.img_total)
 		self._count_images()
+		return w
+
+	def _mix_share(self):
+		w = QWidget()
+		row = QHBoxLayout(w)
+		row.setContentsMargins(0, 4, 0, 0)
+		tip = "how much of the lever comes from the images, the rest comes from the words\n100: the same direction as an IMAGES lever · 0: the same direction as a WORDS lever (no character)\nwheel when focused: ±5"
+		row.addWidget(self._caption("SHARE OF THE IMAGES", tip))
+		self.share = guard_wheel(QSpinBox())
+		self.share.setRange(0, 100)
+		self.share.setSingleStep(5)
+		self.share.setSuffix(" %")
+		self.share.setFont(theme.mono(9))
+		self.share.setFixedWidth(80)
+		self.share.setToolTip(tip)
+		row.addWidget(self.share)
+		self.share_note = _note("")
+		row.addWidget(self.share_note, 1)
+		self.share.valueChanged.connect(lambda n: self.share_note.setText("  images only" if n == 100 else "  words only" if n == 0 else f"  {n} % images + {100 - n} % words"))
+		mix = self._trait.get("image_mix")
+		self.share.setValue(int(round(100 * (SHARE if mix is None else float(mix)))))
+		w.setVisible(False)
+		return w
+
+	def _mix_words(self, pole):
+		t, kind = self._trait, lever_kind(self._trait)
+		auto = {"words": [], "both": t.get("image_auto") or []}.get(kind, WORD_KEYS)
+		w = QWidget()
+		row = QHBoxLayout(w)
+		row.setContentsMargins(0, 0, 0, 0)
+		sign = "+" if pole == "plus" else "−"
+		for key, label, stretch, tip in ((pole, "POLE", 1, f"one or two words for the {sign} side\nempty: the first of its words"), (f"seeds_{pole}", "WORDS", 3, f"comma separated words of the {sign} side: they build the words part of the lever and measure it\nempty: the words the lens reads in the images of both sides")):
+			val = t.get(key) or ""
+			text = ", ".join(val) if isinstance(val, list) else str(val)
+			e = QLineEdit("" if key in auto else text)
+			e.setFont(theme.mono(9))
+			e.setPlaceholderText(text if key in auto and text else "auto if empty" if key == pole else "read in the images if empty")
+			e.setToolTip(tip + (f"\nread so far: {text}" if key in auto and text else ""))
+			hscroll(e)
+			row.addWidget(self._caption(label, tip))
+			row.addWidget(e, stretch)
+			self.mix_fields[key] = e
+		w.setVisible(False)
 		return w
 
 	def _count_images(self):
@@ -5242,7 +5318,10 @@ class TraitDialog(EvaDialog):
 
 	def _page(self, key):
 		self.words_page.setVisible(key == "words")
-		self.images_page.setVisible(key == "images")
+		self.images_page.setVisible(key in ("images", "both"))
+		for w in self.mix_boxes:
+			w.setVisible(key == "both")
+		self.img_note.setText(self.IMAGE_NOTES["both" if key == "both" else "images"])
 		self.switch.set_value(key)
 
 	def kind(self):
@@ -5250,8 +5329,10 @@ class TraitDialog(EvaDialog):
 
 	def _ok(self):
 		v = self.data()
-		if self.kind() == "images":
+		if self.kind() in ("images", "both"):
 			missing = (["name"] if not v["name"] else []) + (["images on at least one side"] if not (v["images_plus"] or v["images_minus"]) else [])
+			if self.kind() == "both" and not missing:
+				missing = [f"a pole or words on the {sign} side (it has no image to read them from)" for p, sign in (("plus", "+"), ("minus", "−")) if not (v[f"images_{p}"] or v[p] or v[f"seeds_{p}"])]
 		else:
 			missing = [label.lower() for key, label, _p, _t in TRAIT_FIELDS if key in self.needed and not v[key]]
 		if missing:
@@ -5260,10 +5341,14 @@ class TraitDialog(EvaDialog):
 		self.accept()
 
 	def data(self):
-		if self.kind() == "images":
+		if self.kind() in ("images", "both"):
 			v = {k: "" for k in self.fields}
 			v["name"] = self.img_name.text().strip()
 			v["seeds_plus"], v["seeds_minus"] = [], []
+			if self.kind() == "both":
+				v["image_mix"] = self.share.value() / 100
+				for k, e in self.mix_fields.items():
+					v[k] = split_words(e.text()) if k.startswith("seeds") else e.text().strip()
 			for pole in ("plus", "minus"):
 				v[f"images_{pole}"] = self.img_lists[pole].paths()
 				v[f"poles_{pole}"] = self.img_lists[pole].poles()
@@ -5272,7 +5357,7 @@ class TraitDialog(EvaDialog):
 			return v
 		v = {k: e.text().strip() for k, e in self.fields.items()}
 		for k in ("seeds_plus", "seeds_minus"):
-			v[k] = list(dict.fromkeys(w.strip() for w in v[k].split(",") if w.strip()))
+			v[k] = split_words(v[k])
 		for pole in ("plus", "minus"):
 			v[f"images_{pole}"], v[f"poles_{pole}"] = [], []
 		return v

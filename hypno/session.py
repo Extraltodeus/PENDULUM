@@ -833,11 +833,11 @@ class Session:
 
 	def trait_rows(self):
 		lex = self.lexicons or {}
-		return [{"id": d["id"], "name": d["name"], "plus": d["plus"], "minus": d["minus"], "custom": d.get("custom", False), "edited": d.get("edited", False), "seeds_plus": d.get("seeds_plus", []), "seeds_minus": d.get("seeds_minus", []), "desc_plus": d.get("desc_plus", ""), "desc_minus": d.get("desc_minus", ""), "images_plus": IW.image_paths(d, "plus"), "images_minus": IW.image_paths(d, "minus"), "poles_plus": IW.pole_paths(d, "plus"), "poles_minus": IW.pole_paths(d, "minus"), "image_prompt": IW.prompt_of(d), "lexicon": {p: lex[d["id"]][p]["strs"][:24] for p in ("plus", "minus")} if d["id"] in lex else {}} for d in self.trait_defs()]
+		return [{"id": d["id"], "name": d["name"], "plus": d["plus"], "minus": d["minus"], "custom": d.get("custom", False), "edited": d.get("edited", False), "seeds_plus": d.get("seeds_plus", []), "seeds_minus": d.get("seeds_minus", []), "desc_plus": d.get("desc_plus", ""), "desc_minus": d.get("desc_minus", ""), "images_plus": IW.image_paths(d, "plus"), "images_minus": IW.image_paths(d, "minus"), "poles_plus": IW.pole_paths(d, "plus"), "poles_minus": IW.pole_paths(d, "minus"), "image_prompt": IW.prompt_of(d), "image_mix": d.get("image_mix"), "image_auto": list(d.get("image_auto") or []), "lexicon": {p: lex[d["id"]][p]["strs"][:24] for p in ("plus", "minus")} if d["id"] in lex else {}} for d in self.trait_defs()]
 
 	def extra_rows(self):
 		measured = {d["id"] for d in self.trait_defs()}
-		return [{"id": d["id"], "name": d["name"], "plus": d["plus"], "minus": d["minus"], "custom": True, "lever_only": True, "from_goal": d.get("from_goal", ""), "no_lexicon": bool(d.get("seeds_plus") and d.get("seeds_minus")), "seeds_plus": d.get("seeds_plus", []), "seeds_minus": d.get("seeds_minus", []), "desc_plus": d.get("desc_plus", ""), "desc_minus": d.get("desc_minus", ""), "images_plus": IW.image_paths(d, "plus"), "images_minus": IW.image_paths(d, "minus"), "poles_plus": IW.pole_paths(d, "plus"), "poles_minus": IW.pole_paths(d, "minus"), "image_prompt": IW.prompt_of(d), "lexicon": {}} for d in self.defs if d.get("custom") and d["id"] not in measured]
+		return [{"id": d["id"], "name": d["name"], "plus": d["plus"], "minus": d["minus"], "custom": True, "lever_only": True, "from_goal": d.get("from_goal", ""), "no_lexicon": bool(d.get("seeds_plus") and d.get("seeds_minus")), "seeds_plus": d.get("seeds_plus", []), "seeds_minus": d.get("seeds_minus", []), "desc_plus": d.get("desc_plus", ""), "desc_minus": d.get("desc_minus", ""), "images_plus": IW.image_paths(d, "plus"), "images_minus": IW.image_paths(d, "minus"), "poles_plus": IW.pole_paths(d, "plus"), "poles_minus": IW.pole_paths(d, "minus"), "image_prompt": IW.prompt_of(d), "image_mix": d.get("image_mix"), "image_auto": list(d.get("image_auto") or []), "lexicon": {}} for d in self.defs if d.get("custom") and d["id"] not in measured]
 
 	def snapshot(self):
 		if not self.engine or not self.engine.loaded:
@@ -1308,7 +1308,9 @@ class Session:
 		t = time.time()
 		self.engine.set_steering(None)
 		progress = lambda p: self.emit("progress", {"task": f"lever:{tid}", "value": p})
-		if IW.has_images(trait):
+		if IW.is_mixed(trait):
+			ex = self.mixed_extract(trait, stop, progress)
+		elif IW.has_images(trait):
 			ex = self.image_extract(trait, stop, progress)
 		else:
 			ex = LV.extract(self.engine, trait, self.band, stop=stop, on_progress=progress, prompts=trait.get("prompts"))
@@ -1569,7 +1571,20 @@ class Session:
 			self.strengths = prev
 			raise
 
-	def image_extract(self, trait, stop=None, on_progress=None):
+	def mixed_extract(self, trait, stop, progress):
+		share = IW.share_of(trait["image_mix"])
+		if share >= 1:
+			return self.image_extract(trait, stop, progress)
+		half = 0.5 if share > 0 else 0.0
+		images = self.image_extract(trait, stop, lambda p: progress(p * half), half) if half else None
+		words = LV.extract(self.engine, trait, self.band, stop=stop, on_progress=lambda p: progress(half + p * (1 - half)), prompts=trait.get("prompts"))
+		if words is None or images is None:
+			return words
+		cos = IW.agreement(images, words, self.band)
+		self.log(f"'{trait['name']}': {share:.0%} images + {1 - share:.0%} words, the two directions agree at {cos:+.2f} (1 = same, 0 = unrelated)" + (": they pull in opposite ways, check which side the images and the words are on" if cos < 0 else ""), "warn" if cos < 0 else "info")
+		return IW.blend(images, words, share)
+
+	def image_extract(self, trait, stop=None, on_progress=None, span=1.0):
 		mm = self.mmproj()
 		if not mm:
 			raise RuntimeError(f"'{trait['name']}' is made from images: this model has no mmproj*.gguf next to it to see them")
@@ -1584,7 +1599,7 @@ class Session:
 
 		def read(path):
 			at[0] += 1
-			self.emit("progress", {"task": f"lever:{trait['id']}", "value": (at[0] - 1) / (len(where) + 1), "text": IW.counter(at[0], len(where), where[path][0], path)})
+			self.emit("progress", {"task": f"lever:{trait['id']}", "value": span * (at[0] - 1) / (len(where) + 1), "text": IW.counter(at[0], len(where), where[path][0], path)})
 			agg = self.image_cache.get(self.image_key(path, layers, tag)) if os.path.isfile(path) else None
 			if agg is None:
 				agg = self.saved_read(saved, where[path], path, layers, tag)
@@ -2261,12 +2276,12 @@ class Session:
 		self.log(f"recalibrating {len(ids)} lever(s) with the current judge…")
 		self.calibrate_all(ids, stop)
 
-	def add_trait(self, name, seeds_plus, seeds_minus, plus="", minus="", desc_plus="", desc_minus="", images_plus=None, images_minus=None, poles_plus=None, poles_minus=None, image_prompt=None, image_link=False):
+	def add_trait(self, name, seeds_plus, seeds_minus, plus="", minus="", desc_plus="", desc_minus="", images_plus=None, images_minus=None, poles_plus=None, poles_minus=None, image_prompt=None, image_link=False, image_mix=None):
 		t = make_trait(name, seeds_plus, seeds_minus, plus, minus, taken={d["id"] for d in builtin_definitions()})
 		for k, v in (("desc_plus", desc_plus), ("desc_minus", desc_minus)):
 			if (v or "").strip():
 				t[k] = v.strip()
-		self.set_images(t, {"images_plus": images_plus, "images_minus": images_minus, "poles_plus": poles_plus, "poles_minus": poles_minus, "image_prompt": image_prompt, "image_link": image_link})
+		self.set_images(t, {"images_plus": images_plus, "images_minus": images_minus, "poles_plus": poles_plus, "poles_minus": poles_minus, "image_prompt": image_prompt, "image_link": image_link, "image_mix": image_mix, "seeds_plus": seeds_plus, "seeds_minus": seeds_minus, "plus": plus, "minus": minus})
 		self.levers.pop(t["id"], None)
 		self.strengths.pop(t["id"], None)
 		custom = [c for c in load_custom() if c["id"] != t["id"]] + [t]
@@ -2374,7 +2389,7 @@ class Session:
 		for k in ("system_plus", "system_minus", "prompts"):
 			if src.get(k):
 				t[k] = list(src[k]) if isinstance(src[k], list) else src[k]
-		self.set_images(t, values if values and ("images_plus" in values or "images_minus" in values) else {**{f"images_{p}": IW.image_paths(src, p) for p in ("plus", "minus")}, **{f"poles_{p}": IW.pole_paths(src, p) for p in ("plus", "minus")}, "image_prompt": src.get("image_prompt"), "image_link": True})
+		self.set_images(t, values if values and ("images_plus" in values or "images_minus" in values) else {**{f"images_{p}": IW.image_paths(src, p) for p in ("plus", "minus")}, **{f"poles_{p}": IW.pole_paths(src, p) for p in ("plus", "minus")}, "image_prompt": src.get("image_prompt"), "image_mix": src.get("image_mix"), "image_link": True, **{k: src.get(k) for k in IW.WORD_KEYS if k not in (src.get("image_auto") or [])}})
 		save_custom([c for c in load_custom() if c["id"] != t["id"]] + [t])
 		self.reload_traits()
 		self.log(f"lever '{src['name']}' duplicated as '{t['name']}'")
@@ -2398,18 +2413,36 @@ class Session:
 					t.pop(key, None)
 		if touched and values.get("image_prompt") is not None:
 			t["image_prompt"] = str(values["image_prompt"]).strip()
+		if touched:
+			t.pop("image_auto", None)
+			t.pop("image_mix", None)
 		if not IW.has_images(t):
 			t.pop("image_prompt", None)
-		if touched and IW.has_images(t):
-			self.image_seeds(t)
+			return
+		if not touched:
+			return
+		if values.get("image_mix") is None:
+			self.image_seeds(t, {})
+			return
+		t["image_mix"] = IW.share_of(values["image_mix"])
+		self.image_seeds(t, {k: values[k] for k in IW.WORD_KEYS if values.get(k)})
+		t["image_auto"] = [k for k in IW.WORD_KEYS if not values.get(k)]
 
-	def image_seeds(self, t):
+	def image_seeds(self, t, typed):
 		for k in ("desc_plus", "desc_minus", "system_plus", "system_minus", "prompts"):
 			t.pop(k, None)
+		t.update(typed)
+		if not all(k in typed for k in ("seeds_plus", "seeds_minus")) and not self.image_seed_words(t, typed):
+			return
+		for pole, blank in (("plus", t["name"]), ("minus", "not " + t["name"])):
+			if pole not in typed:
+				t[pole] = t[f"seeds_{pole}"][0] if t[f"seeds_{pole}"] else blank
+
+	def image_seed_words(self, t, typed):
 		words = {"plus": [], "minus": []}
 		if not all(os.path.isfile(p) for pole in ("plus", "minus") for p in IW.image_paths(t, pole)):
 			self.log(f"'{t['name']}': some of its images are gone, its words are kept as they were", "warn")
-			return
+			return False
 		if self.mmproj() and self.readout is not None:
 			try:
 				words = self.image_words(IW.image_paths(t, "plus"), IW.image_paths(t, "minus"), "after", prompt=IW.prompt_of(t))
@@ -2419,9 +2452,10 @@ class Session:
 				self.save_image_reads(t, IW.extract_layers(self.band or (0, self.engine.n_layer - 1), self.engine.n_layer))
 		else:
 			self.log(f"'{t['name']}': no model that sees is loaded, its images give no words yet: it steers without being measured", "warn")
-		t["seeds_plus"], t["seeds_minus"] = list(words.get("plus") or []), list(words.get("minus") or [])
-		t["plus"] = t["seeds_plus"][0] if t["seeds_plus"] else t["name"]
-		t["minus"] = t["seeds_minus"][0] if t["seeds_minus"] else "not " + t["name"]
+		for pole in ("plus", "minus"):
+			if f"seeds_{pole}" not in typed:
+				t[f"seeds_{pole}"] = list(words.get(pole) or [])
+		return True
 
 	def delete_trait(self, tid):
 		custom = load_custom()
