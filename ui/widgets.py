@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QButtonGroup, QChe
 import config
 from audio.bank import SOUNDS
 from engine.gpus import FLASH, KV_TYPES, LOAD_DEFAULTS, SPLIT_MODES
+from engine.images import EXT as IMAGE_EXT, ImageError, load_rgb
 from lens.fit import GGUF_ARCHS, hf_repo, slug
 from lens.fit import plan as fit_plan
 from hypno.lorakeys import STYLES as LORA_STYLES, example_key
@@ -4969,31 +4970,33 @@ def _caption(text):
 
 
 POLE_ROLE = Qt.ItemDataRole.UserRole + 1
+BAD_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 class ImageDelegate(QStyledItemDelegate):
 	def paint(self, p, opt, index):
 		super().paint(p, opt, index)
-		if not index.data(POLE_ROLE):
+		bad = index.data(BAD_ROLE)
+		if not bad and not index.data(POLE_ROLE):
 			return
+		color, text = (theme.ERR, "UNREADABLE") if bad else (theme.ACCENT, "POLE")
 		r = QRectF(opt.rect).adjusted(1.5, 1.5, -1.5, -1.5)
 		p.save()
-		p.setPen(QPen(QColor(theme.ACCENT), 2))
+		p.setPen(QPen(QColor(color), 2))
 		p.setBrush(Qt.BrushStyle.NoBrush)
 		p.drawRect(r)
 		f = theme.mono(6.5, True)
 		fm = QFontMetrics(f)
-		tag = QRectF(r.left(), r.bottom() - fm.height() - 1, fm.horizontalAdvance("POLE") + 8, fm.height() + 1)
-		p.fillRect(tag, QColor(theme.ACCENT))
+		tag = QRectF(r.left(), r.bottom() - fm.height() - 1, fm.horizontalAdvance(text) + 8, fm.height() + 1)
+		p.fillRect(tag, QColor(color))
 		p.setFont(f)
 		p.setPen(QColor(theme.ON_ACCENT))
-		p.drawText(tag, Qt.AlignmentFlag.AlignCenter, "POLE")
+		p.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
 		p.restore()
 
 
 class ImageList(QListWidget):
 	changed = Signal()
-	EXT = (".png", ".jpg", ".jpeg", ".bmp", ".gif")
 	THUMB = 84
 
 	def __init__(self, parent=None):
@@ -5019,29 +5022,47 @@ class ImageList(QListWidget):
 	def poles(self):
 		return [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count()) if self.item(i).data(POLE_ROLE)]
 
+	def bad(self):
+		return [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count()) if self.item(i).data(BAD_ROLE)]
+
+	def tip(self, it):
+		bad = it.data(BAD_ROLE)
+		it.setToolTip(it.data(Qt.ItemDataRole.UserRole) + (f"\nUNREADABLE, skipped: {bad}" if bad else "\nPOLE: the lever leans on it most" if it.data(POLE_ROLE) else ""))
+
 	def toggle_pole(self, it):
 		it.setData(POLE_ROLE, not it.data(POLE_ROLE))
-		it.setToolTip(it.data(Qt.ItemDataRole.UserRole) + ("\nPOLE: the lever leans on it most" if it.data(POLE_ROLE) else ""))
+		self.tip(it)
 		self.changed.emit()
+
+	def thumb(self, path):
+		pm, bad = QPixmap(path), ""
+		if pm.isNull():
+			try:
+				w, h, rgb = load_rgb(path)
+				pm = QPixmap.fromImage(QImage(rgb, w, h, 3 * w, QImage.Format.Format_RGB888).copy())
+			except ImageError as exc:
+				bad = str(exc)
+		return pm, bad
 
 	def add(self, paths, poles=()):
 		have = set(self.paths())
 		marked = {os.path.normcase(os.path.normpath(p)) for p in poles}
 		for p in paths:
 			p = os.path.normpath(p)
-			if not p.lower().endswith(self.EXT) or p in have or not os.path.isfile(p):
+			if not p.lower().endswith(IMAGE_EXT) or p in have or not os.path.isfile(p):
 				continue
-			pm = QPixmap(p)
+			pm, bad = self.thumb(p)
 			icon = QIcon(pm.scaled(self.THUMB, self.THUMB, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)) if not pm.isNull() else QIcon()
 			it = QListWidgetItem(icon, "")
 			it.setData(Qt.ItemDataRole.UserRole, p)
 			it.setData(POLE_ROLE, os.path.normcase(p) in marked)
-			it.setToolTip(p + ("\nPOLE: the lever leans on it most" if it.data(POLE_ROLE) else ""))
+			it.setData(BAD_ROLE, bad)
+			self.tip(it)
 			self.addItem(it)
 			have.add(p)
 
 	def browse(self):
-		files, _f = QFileDialog.getOpenFileNames(self, "Images", "", "Images (*.png *.jpg *.jpeg *.bmp *.gif)")
+		files, _f = QFileDialog.getOpenFileNames(self, "Images", "", "Images (" + " ".join(f"*{e}" for e in IMAGE_EXT) + ")")
 		self.add(files)
 
 	def dragEnterEvent(self, e):
@@ -5215,8 +5236,9 @@ class TraitDialog(EvaDialog):
 			self.img_caps[pole].setText(label + (f" · {n[pole]}" + (f" · {poles} POLE{'S' if poles > 1 else ''}" if poles else "") if n[pole] else " · NONE"))
 			self.img_caps[pole].setStyleSheet(f"color: {theme.TEXT if n[pole] else theme.MUTED}; padding-top: 4px;")
 		total = n["plus"] + n["minus"]
+		bad = sum(len(lst.bad()) for lst in self.img_lists.values())
 		uneven = n["plus"] and n["minus"] and n["plus"] != n["minus"]
-		self.img_total.setText(f"{total} image{'s' if total != 1 else ''} to read: {n['plus']} on the + side, {n['minus']} on the − side" + (" · both sides weigh the same whatever their sizes" if uneven else "") if total else "no image yet")
+		self.img_total.setText(f"{total} image{'s' if total != 1 else ''} to read: {n['plus']} on the + side, {n['minus']} on the − side" + (" · both sides weigh the same whatever their sizes" if uneven else "") + (f" · {bad} unreadable (red), skipped" if bad else "") if total else "no image yet")
 
 	def _page(self, key):
 		self.words_page.setVisible(key == "words")

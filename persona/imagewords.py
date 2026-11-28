@@ -47,6 +47,11 @@ def counter(i, n, pole, path):
 	return f"image {i}/{n} · {'+' if pole == 'plus' else '−'} side · {os.path.basename(path)}"
 
 
+def need_side(pole, paths, used):
+	if paths and not used:
+		raise RuntimeError(f"none of the {len(paths)} image(s) of the {'+' if pole == 'plus' else '−'} side could be read")
+
+
 def read_tag(prompt, cap):
 	return f"{cap}|{prompt}"
 
@@ -133,6 +138,7 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 	counts = {"plus": 0, "minus": 0}
 	total = len(plus) + len(minus) + 1
 	done, span = 0, []
+	used = {"plus": [], "minus": []}
 
 	def add(pole, agg, w=1.0):
 		w = w / max(1, agg["n"])
@@ -145,11 +151,14 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 		for path in paths:
 			check(stop)
 			agg = read(path)
-			span.append(agg["n"])
-			add(pole, agg, (weights or {}).get(path, 1.0))
+			if agg is not None:
+				span.append(agg["n"])
+				add(pole, agg, (weights or {}).get(path, 1.0))
+				used[pole].append(path)
 			done += 1
 			if on_progress:
 				on_progress(done / total)
+		need_side(pole, paths, used[pole])
 	empty = [p for p in ("plus", "minus") if not counts[p]]
 	if empty:
 		check(stop)
@@ -174,7 +183,7 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 		sep[l] = float(np.linalg.norm(diff) / max(mean_norm[l], 1e-6))
 		nn = float(np.linalg.norm(diff))
 		dirs[l] = (diff / nn).astype(np.float32) if nn > 1e-8 else np.zeros(engine.n_embd, dtype=np.float32)
-	return {"dirs": dirs, "sep": sep, "norm": mean_norm, "samples": {p: [os.path.basename(x) for x in paths] for p, paths in (("plus", plus), ("minus", minus)) if paths}}
+	return {"dirs": dirs, "sep": sep, "norm": mean_norm, "samples": {p: [os.path.basename(x) for x in paths] for p, paths in used.items() if paths}}
 
 
 def rows_of(spans, where):

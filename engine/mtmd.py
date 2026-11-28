@@ -1,8 +1,9 @@
 import ctypes
 import os
 import re
-from ctypes import POINTER, byref, c_bool, c_char_p, c_int, c_int32, c_size_t, c_ubyte, c_void_p
+from ctypes import POINTER, byref, c_bool, c_char_p, c_int, c_int32, c_size_t, c_ubyte, c_uint32, c_void_p
 
+from engine.images import ImageError, load_rgb
 from engine.llamadist import lib_file, system
 
 CHUNK_TEXT, CHUNK_IMAGE = 0, 1
@@ -17,17 +18,13 @@ class InputText(ctypes.Structure):
 	_fields_ = [("text", c_char_p), ("text_len", c_size_t), ("add_special", c_bool), ("parse_special", c_bool)]
 
 
-class BitmapWrapper(ctypes.Structure):
-	_fields_ = [("bitmap", c_void_p), ("video_ctx", c_void_p)]
-
-
 SIGNATURES = {
 	"mtmd_context_params_default": (Params,),
 	"mtmd_default_marker": (c_char_p,),
 	"mtmd_init_from_file": (c_void_p, c_char_p, c_void_p, Params),
 	"mtmd_free": (None, c_void_p),
 	"mtmd_support_vision": (c_bool, c_void_p),
-	"mtmd_helper_bitmap_init_from_file": (BitmapWrapper, c_void_p, c_char_p, c_bool),
+	"mtmd_bitmap_init": (c_void_p, c_uint32, c_uint32, c_char_p),
 	"mtmd_bitmap_free": (None, c_void_p),
 	"mtmd_input_chunks_init": (c_void_p,),
 	"mtmd_input_chunks_size": (c_size_t, c_void_p),
@@ -95,18 +92,19 @@ class Vision:
 
 	def read(self, image, prompt, layers):
 		e = self.engine
-		bw = self.lib.mtmd_helper_bitmap_init_from_file(self.ctx, os.path.abspath(image).encode("utf-8"), False)
-		if not bw.bitmap:
-			raise RuntimeError(f"could not read the image {os.path.basename(image)}")
+		w, h, rgb = load_rgb(image)
+		bitmap = self.lib.mtmd_bitmap_init(w, h, rgb)
+		if not bitmap:
+			raise ImageError(f"llama.cpp refused it ({w}×{h})")
 		chunks = self.lib.mtmd_input_chunks_init()
 		try:
 			text = e.template.render([{"role": "user", "content": self.marker + ("\n" + prompt if prompt else "")}], add_generation_prompt=True)
 			raw = text.encode("utf-8")
 			it = InputText(raw, len(raw), True, True)
-			bitmaps = (c_void_p * 1)(bw.bitmap)
+			bitmaps = (c_void_p * 1)(bitmap)
 			rc = self.lib.mtmd_tokenize(self.ctx, chunks, byref(it), bitmaps, 1)
 			if rc != 0:
-				raise RuntimeError(f"mtmd_tokenize failed ({rc})")
+				raise ImageError(f"mtmd_tokenize failed ({rc}, {w}×{h})")
 			spans, at = [], 0
 			for i in range(self.lib.mtmd_input_chunks_size(chunks)):
 				ch = self.lib.mtmd_input_chunks_get(chunks, i)
@@ -123,8 +121,8 @@ class Vision:
 				e.set_capture(None)
 				e.reset()
 			if rc != 0:
-				raise RuntimeError(f"decoding the image failed ({rc}): {e._last_error()}")
+				raise ImageError(f"decoding failed ({rc}, {w}×{h}): {e._last_error()}")
 			return caps, spans
 		finally:
 			self.lib.mtmd_input_chunks_free(chunks)
-			self.lib.mtmd_bitmap_free(bw.bitmap)
+			self.lib.mtmd_bitmap_free(bitmap)

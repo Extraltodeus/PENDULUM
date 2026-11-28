@@ -26,6 +26,7 @@ from lens.match import best, lens_vram, score as lens_score
 from lens.readout import Readout, selfcheck
 from lens.vocab import masks
 from lens.workspace import analyze, detect_band
+from engine.images import ImageError
 from engine.mtmd import Vision, pick_mmproj
 from persona import imagewords as IW
 from persona import levers as LV
@@ -58,6 +59,7 @@ def _jsonable(x):
 
 PROFILE_MODES = ("write", "read", "read_write")
 LEVER_TYPES = ("words", "images", "goals")
+IMAGE_ROOM = 256
 OVERCOUNT = 1.5
 SEED_LOCK = 42
 READ_GAIN_DEFAULT = 1.6
@@ -136,6 +138,7 @@ class Session:
 		self.layer_off = []
 		self.layout = dict(LO.DEFAULT)
 		self.image_cache = {}
+		self.image_room = IMAGE_ROOM
 		self.live_lens = LiveLens(self)
 		self.probe = None
 		self.coh = None
@@ -1576,10 +1579,8 @@ class Session:
 		tag = IW.read_tag(prompt, cap)
 		saved = IW.load_reads(self.image_reads_path(trait["id"]))
 		where = {p: (pole, os.path.basename(p)) for pole, paths in (("plus", plus), ("minus", minus)) for p in paths}
-		missing = [p for p in plus + minus if not os.path.isfile(p) and not self.saved_read(saved, where[p], p, layers, tag)]
-		if missing:
-			raise RuntimeError(f"'{trait['name']}': {len(missing)} image(s) missing in {os.path.dirname(missing[0])}, never read on this model")
-		vis, hits, at = [None], [0], [0]
+		self.image_room = max(IMAGE_ROOM, len(plus) + len(minus))
+		vis, hits, at, bad = [None], [0], [0], []
 
 		def read(path):
 			at[0] += 1
@@ -1587,14 +1588,17 @@ class Session:
 			agg = self.image_cache.get(self.image_key(path, layers, tag)) if os.path.isfile(path) else None
 			if agg is None:
 				agg = self.saved_read(saved, where[path], path, layers, tag)
-				if agg is not None and os.path.isfile(path):
-					self.keep_image(path, layers, agg, tag)
 			if agg is not None:
+				if os.path.isfile(path):
+					self.keep_image(path, layers, agg, tag)
 				hits[0] += 1
 				return agg
 			if vis[0] is None:
 				vis[0] = Vision(self.engine, mm, cap)
-			caps, spans = vis[0].read(path, prompt, layers)
+			got = self.read_image(vis[0], path, prompt, layers, bad)
+			if got is None:
+				return None
+			caps, spans = got
 			agg = IW.aggregate(caps, IW.rows_of(spans, "after"), layers)
 			self.keep_image(path, layers, agg, tag)
 			return agg
@@ -1605,10 +1609,20 @@ class Session:
 		finally:
 			if vis[0] is not None:
 				vis[0].close()
-		self.save_image_reads(trait, layers, saved)
-		n = len(plus) + len(minus)
+			self.save_image_reads(trait, layers, saved)
+		n = len(plus) + len(minus) - len(bad)
+		if bad:
+			self.log(f"'{trait['name']}': {len(bad)} of its {n + len(bad)} images skipped (named above), it is built from the {n} others", "warn")
 		self.log(f"'{trait['name']}' from images: " + (f"{n - hits[0]} read through {os.path.basename(mm)}" if n > hits[0] else "nothing to read again") + (f", {hits[0]} reused from earlier readings" if hits[0] else ""))
 		return ex
+
+	def read_image(self, vis, path, prompt, layers, bad):
+		try:
+			return vis.read(path, prompt, layers)
+		except ImageError as exc:
+			bad.append(path)
+			self.log(f"image skipped: {path} ({exc})", "warn")
+		return None
 
 	def image_reads_path(self, tid):
 		return os.path.join(self.state_dir(), "image_reads", f"{tid}.npz")
@@ -1653,9 +1667,11 @@ class Session:
 		return ((self.info or {}).get("path", ""), os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns, tuple(layers), tag)
 
 	def keep_image(self, path, layers, agg, tag):
-		if len(self.image_cache) >= 256:
-			self.image_cache.clear()
-		self.image_cache[self.image_key(path, layers, tag)] = agg
+		key = self.image_key(path, layers, tag)
+		self.image_cache.pop(key, None)
+		self.image_cache[key] = agg
+		while len(self.image_cache) > self.image_room:
+			self.image_cache.pop(next(iter(self.image_cache)))
 
 	def mmproj(self):
 		return pick_mmproj((self.info or {}).get("path", ""), self.settings.get("mmproj")) if self.engine is not None and self.engine.loaded else ""
@@ -1690,14 +1706,20 @@ class Session:
 		self.engine.set_steering(None)
 		self.log(f"reading {len(plus)} + {len(minus)} images through {os.path.basename(mm)} (lens on L{lo}–L{hi}, {where} tokens)")
 		vis = Vision(self.engine, mm, cap)
-		profiles, tops = {}, {}
+		profiles, tops, bad = {}, {}, []
+		self.image_room = max(IMAGE_ROOM, len(plus) + len(minus))
 		try:
 			for pole, paths in (("plus", plus), ("minus", minus)):
-				acc = None
+				acc, used = None, []
 				for path in paths:
 					check(stop)
 					self.emit("progress", {"task": "image_words", "value": done / total, "text": IW.counter(done + 1, total - 1, pole, path)})
-					caps, spans = vis.read(path, prompt, sorted(set(layers) | set(wide)))
+					done += 1
+					got = self.read_image(vis, path, prompt, sorted(set(layers) | set(wide)), bad)
+					if got is None:
+						continue
+					caps, spans = got
+					used.append(path)
 					self.keep_image(path, wide, IW.aggregate(caps, IW.rows_of(spans, "after"), wide), tag)
 					if where == "both":
 						p = (IW.profile(self.readout, caps, IW.rows_of(spans, "image"), layers) + IW.profile(self.readout, caps, IW.rows_of(spans, "after"), layers)) / 2
@@ -1705,9 +1727,9 @@ class Session:
 						p = IW.profile(self.readout, caps, IW.rows_of(spans, where), layers)
 					tops.setdefault(pole, []).append({"image": os.path.basename(path), "tokens": sum(n for k, _a, n in spans if k == "image"), "top": IW.top_tokens(p, self.strings, mask)})
 					acc = p if acc is None else acc + p
-					done += 1
 					self.emit("progress", {"task": "image_words", "value": done / total})
-				profiles[pole] = acc / len(paths) if acc is not None else None
+				IW.need_side(pole, paths, used)
+				profiles[pole] = acc / len(used) if used else None
 			if profiles["plus"] is None or profiles["minus"] is None:
 				check(stop)
 				toks = self.engine.chat_tokens([{"role": "user", "content": prompt}])
@@ -2391,9 +2413,10 @@ class Session:
 		if self.mmproj() and self.readout is not None:
 			try:
 				words = self.image_words(IW.image_paths(t, "plus"), IW.image_paths(t, "minus"), "after", prompt=IW.prompt_of(t))
-				self.save_image_reads(t, IW.extract_layers(self.band or (0, self.engine.n_layer - 1), self.engine.n_layer))
 			except Exception as exc:
 				self.log(f"'{t['name']}': the words of its images could not be read ({exc}): it steers without being measured", "warn")
+			finally:
+				self.save_image_reads(t, IW.extract_layers(self.band or (0, self.engine.n_layer - 1), self.engine.n_layer))
 		else:
 			self.log(f"'{t['name']}': no model that sees is loaded, its images give no words yet: it steers without being measured", "warn")
 		t["seeds_plus"], t["seeds_minus"] = list(words.get("plus") or []), list(words.get("minus") or [])
