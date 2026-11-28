@@ -2398,6 +2398,9 @@ class Session:
 			save_overrides(ov)
 			t = {**base, **e}
 		else:
+			now, wanted = IW.kind_of(t), IW.kind_of(values)
+			if values.get("images_plus") is not None and wanted not in IW.EDITS[now]:
+				raise RuntimeError(f"'{t['name']}' is now made from {IW.KIND_NAMES[now]}: saving it as {IW.KIND_NAMES[wanted]} would erase a part of it, so nothing was changed (open EDIT again)")
 			img = bool(values.get("images_plus") or values.get("images_minus"))
 			for k in ("name", "plus", "minus", "desc_plus", "desc_minus"):
 				if values.get(k) is not None and (k == "name" or not img):
@@ -2434,7 +2437,7 @@ class Session:
 		return t
 
 	def set_images(self, t, values):
-		touched = False
+		touched, auto = False, IW.auto_keys(t)
 		for pole in ("plus", "minus"):
 			k = f"images_{pole}"
 			if values.get(k) is None:
@@ -2460,24 +2463,29 @@ class Session:
 		if not touched:
 			return
 		if values.get("image_mix") is None:
-			self.image_seeds(t, {})
+			for k in ("desc_plus", "desc_minus", "system_plus", "system_minus", "prompts"):
+				t.pop(k, None)
+			self.image_seeds(t, {}, auto)
 			return
 		t["image_mix"] = IW.share_of(values["image_mix"])
-		self.image_seeds(t, {k: values[k] for k in IW.WORD_KEYS if values.get(k)})
+		for k in ("desc_plus", "desc_minus"):
+			if values.get(k) is not None:
+				t[k] = str(values[k]).strip()
+		self.image_seeds(t, {k: values[k] for k in IW.WORD_KEYS if values.get(k)}, auto)
 		t["image_auto"] = [k for k in IW.WORD_KEYS if not values.get(k)]
 
-	def image_seeds(self, t, typed):
-		for k in ("desc_plus", "desc_minus", "system_plus", "system_minus", "prompts"):
-			t.pop(k, None)
+	def image_seeds(self, t, typed, auto):
 		t.update(typed)
-		if not all(k in typed for k in ("seeds_plus", "seeds_minus")) and not self.image_seed_words(t, typed):
+		if not all(k in typed for k in ("seeds_plus", "seeds_minus")) and not self.image_seed_words(t, typed, auto):
 			return
 		for pole, blank in (("plus", t["name"]), ("minus", "not " + t["name"])):
 			if pole not in typed:
 				t[pole] = t[f"seeds_{pole}"][0] if t[f"seeds_{pole}"] else blank
 
-	def image_seed_words(self, t, typed):
-		words = {"plus": [], "minus": []}
+	def image_seed_words(self, t, typed, auto):
+		words = None
+		kept = [k for k in ("seeds_plus", "seeds_minus") if k in auto and k not in typed and t.get(k)]
+		end = "the words read earlier are kept" if kept else "it steers without being measured unless both sides have words"
 		if not all(os.path.isfile(p) for pole in ("plus", "minus") for p in IW.image_paths(t, pole)):
 			self.log(f"'{t['name']}': some of its images are gone, its words are kept as they were", "warn")
 			return False
@@ -2485,14 +2493,15 @@ class Session:
 			try:
 				words = self.image_words(IW.image_paths(t, "plus"), IW.image_paths(t, "minus"), "after", prompt=IW.prompt_of(t))
 			except Exception as exc:
-				self.log(f"'{t['name']}': the words of its images could not be read ({exc}): it steers without being measured", "warn")
+				self.log(f"'{t['name']}': the words of its images could not be read ({exc}): {end}", "warn")
 			finally:
 				self.save_image_reads(t, IW.extract_layers(self.band or (0, self.engine.n_layer - 1), self.engine.n_layer))
 		else:
-			self.log(f"'{t['name']}': no model that sees is loaded, its images give no words yet: it steers without being measured", "warn")
+			self.log(f"'{t['name']}': no model that sees is loaded, its images give no words yet: {end}", "warn")
 		for pole in ("plus", "minus"):
-			if f"seeds_{pole}" not in typed:
-				t[f"seeds_{pole}"] = list(words.get(pole) or [])
+			k = f"seeds_{pole}"
+			if k not in typed and (words is not None or k not in kept):
+				t[k] = list((words or {}).get(pole) or [])
 		return True
 
 	def delete_trait(self, tid):

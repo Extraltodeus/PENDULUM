@@ -22,7 +22,7 @@ from hypno.lorakeys import STYLES as LORA_STYLES, example_key
 from persona.coherence import EXTRA_DEFAULTS, threshold
 from persona.coherence import PROMPTS as COH_PROMPTS
 from persona import layout as LO
-from persona.imagewords import SHARE, WORD_KEYS
+from persona.imagewords import EDITS, SHARE, auto_keys
 from persona.target import HARD as DOSE_HARD
 from ui import eva, evahud, theme
 from ui.frame import EdgeFilter, Frameless
@@ -5214,6 +5214,11 @@ class TraitDialog(EvaDialog):
 		"images": "click an image to make it a POLE: the lever leans on it most (every image counts, poles included)\nthe model only looks at them, no text is written · one side only: compared with no image",
 		"both": "click an image to make it a POLE: the images part leans on it most (every image counts, poles included)\nthe images part only looks at them, the words part is taken from short replies, as in a WORDS lever",
 	}
+	LOCKED = {
+		"words": "it would drop the images of this lever: IMAGES + WORDS adds words and keeps them\nto make a separate lever from words only: DUPLICATE this one",
+		"images": "it would drop the words and characters of this lever: IMAGES + WORDS adds images and keeps them\nto make a separate lever from images only: DUPLICATE this one",
+		"both": "it would drop a part of this lever\nfor one part only, use SHARE OF THE IMAGES: 100 % = images only, 0 % = words only (nothing is lost)\nto make a separate lever: DUPLICATE this one",
+	}
 	MODES = {"new": ("New lever", "CREATE"), "edit": ("Edit lever", "SAVE"), "duplicate": ("Duplicate lever", "CREATE")}
 
 	def __init__(self, parent=None, trait=None, mode="new", vision=None):
@@ -5223,7 +5228,7 @@ class TraitDialog(EvaDialog):
 		self.setWindowTitle(title)
 		self.setStyleSheet(theme.STYLE)
 		self.setMinimumWidth(520)
-		self.resize(760, 700)
+		self.resize(760, 760)
 		lay = QVBoxLayout(self)
 		lay.setSpacing(3)
 		lay.addWidget(DialogTitle(title.upper(), (trait or {}).get("name", "") if mode != "new" else ""))
@@ -5258,6 +5263,9 @@ class TraitDialog(EvaDialog):
 			page.addWidget(l)
 			page.addWidget(e)
 			self.fields[key] = e
+		for key, e in {**self.mix_fields, "name": self.img_name}.items():
+			self.fields[key].textEdited.connect(e.setText)
+			e.textEdited.connect(self.fields[key].setText)
 		self.needed = ("name",) if t.get("lever_only") and not t.get("no_lexicon") else NEEDED
 		if t.get("no_lexicon"):
 			page.addWidget(_note("not measured on this model: none of the words of one side is a single token for it\nadd more words (or English ones) to have the lens measure it; it steers either way", theme.WARN))
@@ -5270,6 +5278,12 @@ class TraitDialog(EvaDialog):
 			for k in ("images", "both"):
 				self.switch.buttons[k].setEnabled(False)
 				self.switch.buttons[k].setToolTip("images are for custom levers: DUPLICATE this default lever to make one")
+		elif mode == "edit" and t:
+			kind = lever_kind(t)
+			for k, b in self.switch.buttons.items():
+				if k not in EDITS[kind]:
+					b.setEnabled(False)
+					b.setToolTip(self.LOCKED["both" if kind == "both" else k])
 		if lever_kind(t) in ("images", "both"):
 			self._page(lever_kind(t))
 		if mode == "edit":
@@ -5359,7 +5373,7 @@ class TraitDialog(EvaDialog):
 		w = QWidget()
 		row = QHBoxLayout(w)
 		row.setContentsMargins(0, 4, 0, 0)
-		tip = "how much of the lever comes from the images, the rest comes from the words\n100: the same direction as an IMAGES lever · 0: the same direction as a WORDS lever (no character)\nwheel when focused: ±5"
+		tip = "how much of the lever comes from the images, the rest comes from the words\n100: the same direction as an IMAGES lever · 0: the same direction as a WORDS lever with the same words and characters\nwheel when focused: ±5"
 		row.addWidget(self._caption("SHARE OF THE IMAGES", tip))
 		self.share = guard_wheel(QSpinBox())
 		self.share.setRange(0, 100)
@@ -5378,11 +5392,13 @@ class TraitDialog(EvaDialog):
 		return w
 
 	def _mix_words(self, pole):
-		t, kind = self._trait, lever_kind(self._trait)
-		auto = {"words": [], "both": t.get("image_auto") or []}.get(kind, WORD_KEYS)
+		t, auto = self._trait, auto_keys(self._trait)
 		w = QWidget()
-		row = QHBoxLayout(w)
-		row.setContentsMargins(0, 0, 0, 0)
+		box = QVBoxLayout(w)
+		box.setContentsMargins(0, 0, 0, 0)
+		box.setSpacing(3)
+		row = QHBoxLayout()
+		box.addLayout(row)
 		sign = "+" if pole == "plus" else "−"
 		for key, label, stretch, tip in ((pole, "POLE", 1, f"one or two words for the {sign} side\nempty: the first of its words"), (f"seeds_{pole}", "WORDS", 3, f"comma separated words of the {sign} side: they build the words part of the lever and measure it\nempty: the words the lens reads in the images of both sides")):
 			val = t.get(key) or ""
@@ -5395,6 +5411,17 @@ class TraitDialog(EvaDialog):
 			row.addWidget(self._caption(label, tip))
 			row.addWidget(e, stretch)
 			self.mix_fields[key] = e
+		tip = f"who the model plays at the {sign} side: the words part is then taken from replies written in this character\nempty: built from the pole and its words"
+		e = QLineEdit(str(t.get(f"desc_{pole}") or ""))
+		e.setFont(theme.mono(9))
+		e.setPlaceholderText("optional")
+		e.setToolTip(tip)
+		hscroll(e)
+		row = QHBoxLayout()
+		row.addWidget(self._caption("CHARACTER", tip))
+		row.addWidget(e, 1)
+		box.addLayout(row)
+		self.mix_fields[f"desc_{pole}"] = e
 		w.setVisible(False)
 		return w
 

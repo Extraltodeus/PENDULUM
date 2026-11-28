@@ -15,6 +15,8 @@ STOP = set(re.findall(r"[a-z]+", PROMPT.lower())) | {"image", "images", "picture
 POLE_WEIGHT = 3.0
 SHARE = 0.5
 WORD_KEYS = ("seeds_plus", "seeds_minus", "plus", "minus")
+EDITS = {"words": ("words", "both"), "images": ("images", "both"), "both": ("both",)}
+KIND_NAMES = {"words": "words", "images": "images", "both": "images + words"}
 MAX_TOKENS = 1024
 CHUNK = 64
 POOL = 400
@@ -42,6 +44,14 @@ def has_images(trait):
 
 def is_mixed(trait):
 	return has_images(trait) and trait.get("image_mix") is not None
+
+
+def kind_of(trait):
+	return "both" if is_mixed(trait) else "images" if has_images(trait) else "words"
+
+
+def auto_keys(trait):
+	return {"words": [], "images": list(WORD_KEYS), "both": list(trait.get("image_auto") or [])}[kind_of(trait)]
 
 
 def share_of(value):
