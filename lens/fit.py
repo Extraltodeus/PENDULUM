@@ -13,6 +13,19 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 GGUF_ARCHS = {"llama", "mistral", "qwen2", "qwen2moe", "qwen3", "qwen3moe", "gemma2", "gemma3", "gemma4", "phi3", "falcon", "stablelm", "starcoder2", "nemotron", "gpt2", "bloom", "deci", "gpt-oss", "lfm2"}
 
 
+OWN_ARCHS = {"qwen35"}
+QUANT = "as in the GGUF"
+SAME = ("source", "gguf_file", "dtype", "source_layers")
+
+
+def precisions(arch, gguf):
+	return ["bf16"] + ([] if gguf and arch in OWN_ARCHS else ["nf4"]) + ([QUANT] if gguf else [])
+
+
+def own_loader(arch, gguf, dtype):
+	return bool(gguf) and (arch in OWN_ARCHS or dtype == QUANT)
+
+
 def fits_dir():
 	return os.path.join(config.DATA_DIR, "fits")
 
@@ -63,21 +76,22 @@ def _spp(model, gpu, dim_batch):
 
 def plan(model, gpus, dtype, devices):
 	params = int(model.get("n_params") or 0)
-	weights = params * (0.62 if dtype == "nf4" else 2.0)
+	weights = int(model.get("weights_bytes") or 0) if dtype == QUANT else params * (0.62 if dtype == "nf4" else 2.0)
+	slow = 2.0 if dtype == QUANT or model.get("arch") in OWN_ARCHS else 1.0
 	sel = [g for i, g in enumerate(gpus) if i in devices]
 	need = weights + 3.2 * 2**30
 	batch = lambda i: 4 if gpus[i]["total"] >= 15 * 2**30 else 2
 	if not sel:
 		return {"mode": "none", "note": "select at least one GPU"}
 	if len(sel) > 1 and all(need <= g["total"] - 1.0 * 2**30 for g in sel):
-		spp = 1.0 / sum(1.0 / _spp(model, gpus[i], batch(i)) for i in devices)
+		spp = slow / sum(1.0 / _spp(model, gpus[i], batch(i)) for i in devices)
 		return {"mode": "data", "devices": [f"cuda:{i}" for i in devices], "dim_batch": [batch(i) for i in devices], "spp": spp, "note": f"one model copy per GPU (~{need / 2**30:.0f} GB each), prompts split between them"}
 	if len(sel) == 1 and need <= sel[0]["total"] - 1.0 * 2**30:
 		i = devices[0]
-		return {"mode": "single", "devices": [f"cuda:{i}"], "dim_batch": [batch(i)], "spp": _spp(model, gpus[i], batch(i)), "note": f"~{need / 2**30:.0f} GB on CUDA{i}"}
+		return {"mode": "single", "devices": [f"cuda:{i}"], "dim_batch": [batch(i)], "spp": slow * _spp(model, gpus[i], batch(i)), "note": f"~{need / 2**30:.0f} GB on CUDA{i}"}
 	if need <= sum(g["total"] for g in sel) - 1.5 * 2**30 * len(sel):
-		return {"mode": "split", "devices": ["auto"], "visible": ",".join(str(i) for i in devices), "dim_batch": [2], "spp": _spp(model, {"total": 0}, 2) * 1.3, "note": f"model split across the GPUs (~{need / 2**30:.0f} GB), slower"}
-	return {"mode": "none", "note": f"needs ~{need / 2**30:.0f} GB of VRAM: try nf4 or both GPUs"}
+		return {"mode": "split", "devices": ["auto"], "visible": ",".join(str(i) for i in devices), "dim_batch": [2], "spp": slow * _spp(model, {"total": 0}, 2) * 1.3, "note": f"model split across the GPUs (~{need / 2**30:.0f} GB), slower"}
+	return {"mode": "none", "note": f"needs ~{need / 2**30:.0f} GB of VRAM: try a lighter precision or both GPUs"}
 
 
 class Fitter:
@@ -119,7 +133,9 @@ class Fitter:
 	def _run(self, params):
 		try:
 			job = os.path.join(fits_dir(), params["name"])
-			os.makedirs(job, exist_ok=True)
+			old = _read(os.path.join(job, "params.json"), {}) or {}
+			if any(n.startswith("ckpt") for n in (os.listdir(job) if os.path.isdir(job) else ())) and any(old.get(k) != params.get(k) for k in SAME):
+				raise RuntimeError(f"'{params['name']}' already holds a training of {old.get('gguf_file') or old.get('source') or 'another model'} ({old.get('dtype', '?')}) with other options: choose another NAME, resuming it would mix two lenses")
 			_write(os.path.join(job, "params.json"), params)
 			prompts = corpus(params["n_prompts"])
 			devices = params["devices"]
@@ -141,6 +157,8 @@ class Fitter:
 				cmd = [self._python(), "-X", "utf8", WORKER, "--source", params["source"], "--device", dev, "--dtype", params["dtype"], "--prompts", sp, "--checkpoint", os.path.join(job, f"ckpt{i}.pt"), "--out", os.path.join(job, f"part{i}.pt"), "--dim-batch", str(params["dim_batch"][i]), "--max-seq-len", str(params.get("max_seq_len", 128))]
 				if params.get("gguf_file"):
 					cmd += ["--gguf-file", params["gguf_file"]]
+				if params.get("own"):
+					cmd += ["--own", "--llama-dir", params["llama_dir"]]
 				if params.get("source_layers"):
 					cmd += ["--source-layers", ",".join(str(int(l)) for l in params["source_layers"])]
 				proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", cwd=config.ROOT, env=env, creationflags=CREATE_NO_WINDOW)
@@ -199,6 +217,8 @@ class Fitter:
 			elif kind == "ready":
 				w["state"] = "fitting"
 				self.state["phase"] = "fitting"
+			elif kind == "batch" and ev.get("prompt_s"):
+				w["prompt_s"] = ev["prompt_s"]
 			elif kind in ("progress", "resume"):
 				w["state"] = "fitting"
 				w["done"], w["total"] = ev["done"], ev["total"]
@@ -216,7 +236,11 @@ class Fitter:
 		etas = []
 		for w in ws:
 			h = w.get("hist") or []
-			if w["done"] >= w["total"] or len(h) < 2 or h[-1][0] <= h[0][0]:
+			if w["done"] >= w["total"]:
+				continue
+			if len(h) < 2 or h[-1][0] <= h[0][0]:
+				if w.get("prompt_s"):
+					etas.append((w["total"] - w["done"]) * w["prompt_s"])
 				continue
 			rate = (h[-1][0] - h[0][0]) / max(h[-1][1] - h[0][1], 1e-3)
 			etas.append((w["total"] - w["done"]) / rate)

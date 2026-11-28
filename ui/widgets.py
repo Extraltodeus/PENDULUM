@@ -15,7 +15,7 @@ import config
 from audio.bank import SOUNDS
 from engine.gpus import FLASH, KV_TYPES, LOAD_DEFAULTS, SPLIT_MODES
 from engine.images import EXT as IMAGE_EXT, ImageError, load_rgb
-from lens.fit import GGUF_ARCHS, hf_repo, slug
+from lens.fit import GGUF_ARCHS, OWN_ARCHS, QUANT, hf_repo, own_loader, precisions, slug
 from lens.fit import plan as fit_plan
 from hypno.lorakeys import STYLES as LORA_STYLES, example_key
 from persona.coherence import EXTRA_DEFAULTS, threshold
@@ -4185,7 +4185,7 @@ class TrainDialog(EvaDialog):
 	start = Signal(object, bool)
 	stop = Signal()
 
-	def __init__(self, model, gpus, state, loaded, parent=None, band=None):
+	def __init__(self, model, gpus, state, loaded, parent=None, band=None, others=()):
 		super().__init__(parent)
 		self.setWindowTitle("Train a lens")
 		self.band = list(band) if band else None
@@ -4202,19 +4202,40 @@ class TrainDialog(EvaDialog):
 		info.setStyleSheet(f"color: {theme.MUTED};")
 		info.setWordWrap(True)
 		lay.addWidget(info)
-		self.src_gguf = QRadioButton("this GGUF, dequantized by transformers (lens of this exact finetune)")
+		self.src_gguf = QRadioButton("this GGUF (lens of this exact finetune)")
+		self.src_other = QRadioButton("another model of the same architecture:")
 		self.src_hf = QRadioButton("Hugging Face weights:")
-		for r in (self.src_gguf, self.src_hf):
+		for r in (self.src_gguf, self.src_other, self.src_hf):
 			tab_focus(r)
 			r.setFont(theme.mono(8))
 		grp = QButtonGroup(self)
 		grp.addButton(self.src_gguf)
+		grp.addButton(self.src_other)
 		grp.addButton(self.src_hf)
-		ok_gguf = model.get("arch") in GGUF_ARCHS
+		ok_gguf = model.get("arch") in GGUF_ARCHS or model.get("arch") in OWN_ARCHS
+		others = [m for m in others if (m.get("kind") == "dir" if m.get("convert") else ok_gguf)]
 		ram = int(model.get("n_params") or 0) * 4 / 2**30
 		self.src_gguf.setEnabled(ok_gguf)
-		self.src_gguf.setToolTip(f"needs ~{ram:.0f} GB of RAM while loading" if ok_gguf else f"transformers cannot load '{model.get('arch')}' GGUF files: use the Hugging Face weights of the base model")
+		self.src_gguf.setToolTip(f"needs ~{ram:.0f} GB of RAM while loading" if model.get("arch") in GGUF_ARCHS else "read straight from the GGUF, no safetensors needed" if ok_gguf else f"'{model.get('arch')}' GGUF files cannot be loaded for training: use the Hugging Face weights of the base model")
 		lay.addWidget(self.src_gguf)
+		row = QHBoxLayout()
+		row.addWidget(self.src_other)
+		self.other = guard_wheel(QComboBox())
+		self.other.setFont(theme.mono(8))
+		self.other.setMinimumContentsLength(24)
+		self.other.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+		for m in others:
+			self.other.addItem((m.get("label") or m.get("name") or m["file"] if m.get("convert") else m["file"]) + (" · safetensors" if m.get("convert") else ""), m)
+			self.other.setItemData(self.other.count() - 1, m["path"], Qt.ItemDataRole.ToolTipRole)
+		self.other.setToolTip("same architecture, number of layers and width as this model: the lens is fitted on its weights, then used for this model\na lens of another finetune reads this one less exactly than its own would\na single safetensors file shows up here once LOAD has converted it")
+		full_tip(self.other)
+		for w in (self.src_other, self.other):
+			w.setEnabled(bool(others))
+		if not others:
+			self.src_other.setToolTip("no other model of the same architecture, layers and width in your model folders")
+		self.other.currentIndexChanged.connect(lambda _i: self.src_other.setChecked(True))
+		row.addWidget(self.other, 1)
+		lay.addLayout(row)
 		row = QHBoxLayout()
 		row.addWidget(self.src_hf)
 		self.repo = QLineEdit(hf_repo(model))
@@ -4234,8 +4255,7 @@ class TrainDialog(EvaDialog):
 		self.prompts.setValue(100)
 		self.prompts.setToolTip("prompts averaged into the lens (Neuronpedia: 100 to 1000)")
 		self.dtype = guard_wheel(QComboBox())
-		self.dtype.addItems(["bf16", "nf4"])
-		self.dtype.setToolTip("bf16: exact weights · nf4: 4-bit, ~3x less VRAM, slightly noisier lens")
+		self.dtype.setToolTip(f"bf16: exact weights\nnf4: 4-bit, ~3x less VRAM, slightly noisier lens\n{QUANT}: the weights stay quantized as in the file and are unpacked on the fly: the least VRAM, a little slower, the exact weights of the GGUF")
 		for label, wdg, stretch in (("NAME", self.name, 3), ("PROMPTS", self.prompts, 1), ("PRECISION", self.dtype, 1)):
 			l = QLabel(label)
 			theme.tag_font(l, 7.5)
@@ -4287,8 +4307,11 @@ class TrainDialog(EvaDialog):
 		btns.addWidget(close)
 		btns.addWidget(self.b_start)
 		lay.addLayout(btns)
+		self.auto_name = self.name.text()
+		self._precisions()
 		self.dtype.currentTextChanged.connect(self._replan)
-		self.src_gguf.toggled.connect(self._replan)
+		for sig in (self.src_gguf.toggled, self.src_other.toggled, self.src_hf.toggled, self.other.currentIndexChanged):
+			sig.connect(self._source_changed)
 		self.prompts.valueChanged.connect(self._replan)
 		self._replan()
 		self.set_state(state)
@@ -4305,20 +4328,51 @@ class TrainDialog(EvaDialog):
 
 	def _band_name(self, on):
 		name = self.name.text().strip()
+		auto = name == self.auto_name
 		if on and not name.endswith("-band"):
 			self.name.setText(name + "-band")
 		elif not on and name.endswith("-band"):
 			self.name.setText(name[:-5])
+		if auto:
+			self.auto_name = self.name.text()
+
+	def _source(self):
+		if self.src_gguf.isChecked():
+			return self.model
+		return self.other.currentData() if self.src_other.isChecked() else None
+
+	def _gguf(self):
+		m = self._source()
+		return m is not None and not m.get("convert")
+
+	def _precisions(self):
+		want = self.dtype.currentText()
+		items = precisions(self.model.get("arch"), self._gguf())
+		self.dtype.blockSignals(True)
+		self.dtype.clear()
+		self.dtype.addItems(items)
+		self.dtype.setCurrentText(want if want in items else QUANT if QUANT in items and self.model.get("arch") in OWN_ARCHS else "bf16")
+		self.dtype.blockSignals(False)
+
+	def _source_changed(self, *_a):
+		self._precisions()
+		if self.name.text().strip() == self.auto_name:
+			m = self._source() or self.model
+			name = slug(m.get("name") or "lens") if m.get("convert") else slug(os.path.splitext(m.get("file", "lens"))[0])
+			self.auto_name = name + ("-band" if self.band_only.isChecked() else "")
+			self.name.setText(self.auto_name)
+		self._replan()
 
 	def _replan(self, *_a):
-		self.plan = fit_plan(self.model, self.gpus, self.dtype.currentText(), self._devices())
+		self.plan = fit_plan(dict(self.model, weights_bytes=(self._source() or self.model).get("weights_bytes")), self.gpus, self.dtype.currentText(), self._devices())
 		ok = self.plan["mode"] != "none"
 		n = self.prompts.value()
 		eta = f" · rough estimate {_clock(self.plan['spp'] * n + 90)} for {n} prompts" if ok and self.plan.get("spp") else ""
-		if self.dtype.currentText() == "bf16" and self.plan["mode"] in ("split", "none"):
-			alt = fit_plan(self.model, self.gpus, "nf4", self._devices())
+		light = self.dtype.itemText(self.dtype.count() - 1)
+		if self.dtype.currentText() == "bf16" and light != "bf16" and self.plan["mode"] in ("split", "none"):
+			alt = fit_plan(dict(self.model, weights_bytes=(self._source() or self.model).get("weights_bytes")), self.gpus, light, self._devices())
 			if alt["mode"] in ("data", "single"):
-				eta += f"\nnf4 would fit on each GPU: ~{_clock(alt['spp'] * n + 90)}"
+				eta += f"\n{light} would fit on each GPU: ~{_clock(alt['spp'] * n + 90)}"
 		self.plan_label.setText(("PLAN  " if ok else "CANNOT RUN  ") + self.plan["note"] + eta)
 		self.plan_label.setStyleSheet(f"color: {theme.TEXT if ok else theme.WARN};")
 		self.b_start.setEnabled(ok and not getattr(self, "busy", False))
@@ -4326,12 +4380,12 @@ class TrainDialog(EvaDialog):
 	def _start(self):
 		if self.plan["mode"] == "none":
 			return
-		gguf = self.src_gguf.isChecked()
-		src = os.path.dirname(self.model["path"]) if gguf else self.repo.text().strip()
+		m, gguf = self._source(), self._gguf()
+		src = os.path.dirname(m["path"]) if gguf else m["path"] if m is not None else self.repo.text().strip()
 		if not src:
 			self.plan_label.setText("give a Hugging Face repo id or a local folder")
 			return
-		params = {"name": self.name.text().strip() or "lens", "source": src, "gguf_file": os.path.basename(self.model["path"]) if gguf else "", "model_id": os.path.splitext(self.model["file"])[0] if gguf else src, "n_prompts": int(self.prompts.value()), "dtype": self.dtype.currentText(), "devices": self.plan["devices"], "dim_batch": self.plan["dim_batch"], "visible": self.plan.get("visible", ""), "max_seq_len": 128, "model_path": self.model["path"]}
+		params = {"name": self.name.text().strip() or "lens", "source": src, "gguf_file": os.path.basename(m["path"]) if gguf else "", "model_id": os.path.splitext(m["file"])[0] if gguf else m.get("name") or src if m is not None else src, "own": own_loader(self.model.get("arch"), gguf, self.dtype.currentText()), "borrowed": self.src_other.isChecked(), "n_prompts": int(self.prompts.value()), "dtype": self.dtype.currentText(), "devices": self.plan["devices"], "dim_batch": self.plan["dim_batch"], "visible": self.plan.get("visible", ""), "max_seq_len": 128, "model_path": self.model["path"]}
 		if self.band and self.band_only.isChecked():
 			params["source_layers"] = list(range(int(self.band[0]), int(self.band[1]) + 1))
 		self.start.emit(params, self.unload.isChecked() and self.unload.isVisible())

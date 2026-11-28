@@ -32,6 +32,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `torchload.py` | Trainable torch copy of a GGUF (bf16 or quantized), training VRAM plan |
 | `qlinear.py` | `QuantLinear` / `QuantEmbedding`: frozen weights kept quantized |
 | `stconvert.py` | Safetensors → GGUF conversion |
+| `deltarule.py` | Qwen3.5 linear attention in closed form (`solve_triangular` instead of transformers' loop), set by `speed_up` on every torch copy |
 | `mtmd.py` | Vision through llama.cpp `mtmd`, mmproj choice |
 | `images.py` | Image decoding with Pillow (`load_rgb`, `ImageError`), accepted extensions |
 | `chat.py` | Jinja chat template rendering |
@@ -40,11 +41,11 @@ This file says where things live. It does not explain the logic: read the code f
 | File | Role |
 |---|---|
 | `lens.py` | Lens index (local, HF cache, Hub), download, `Lens`, logit-lens fallback |
-| `match.py` | Lens ↔ model matching by name and shape (pure Python) |
+| `match.py` | Lens ↔ model matching by name and shape, model families (`family`: arch, layers without MTP, width) (pure Python) |
 | `readout.py` | `Readout`: W_U + final norm, J transport, per-layer logits, `selfcheck()` |
 | `vocab.py` | Word token masks, single-token variants |
 | `workspace.py` | Per-layer metrics, `detect_band()` |
-| `fit.py`, `fit_worker.py` | Lens training in a subprocess |
+| `fit.py`, `fit_worker.py` | Lens training in a subprocess: transformers, or `torchload` + llama.cpp tokens (`own_loader`: Qwen3.5, or weights kept quantized) |
 
 ## persona/ : traits, levers, judge
 | File | Role |

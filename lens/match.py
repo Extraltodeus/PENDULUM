@@ -62,6 +62,16 @@ def model_layers(model):
 	return int(model.get("n_layer") or 0) - int(model.get("n_nextn") or 0)
 
 
+def family(model):
+	L, d = model_layers(model), int(model.get("n_embd") or 0)
+	return f"{model['arch']}:{L}:{d}" if model.get("arch") and L and d else ""
+
+
+def relatives(model, models):
+	fam = family(model)
+	return [m for m in models if fam and m.get("path") and m["path"] != model.get("path") and not m.get("error") and family(m) == fam]
+
+
 def compat(entry, model):
 	L, d = model_layers(model), int(model.get("n_embd") or 0)
 	if not L or not d:

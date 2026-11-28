@@ -210,6 +210,16 @@ class Engine:
 			return ""
 		return self.piece(int(tid), special=True)
 
+	def load_vocab(self, path):
+		self.unload()
+		mp = self.lib.llama_model_default_params()
+		mp.vocab_only = True
+		mp.n_gpu_layers = 0
+		self.model = self.lib.llama_model_load_from_file(os.path.abspath(path).encode("utf-8"), mp)
+		if not self.model:
+			raise RuntimeError(f"vocabulary not read: {self._last_error()}")
+		self.vocab = self.lib.llama_model_get_vocab(self.model)
+
 	def unload(self):
 		self._want = frozenset()
 		if self._batch is not None:

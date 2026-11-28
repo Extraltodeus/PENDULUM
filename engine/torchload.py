@@ -7,6 +7,7 @@ import re
 import numpy as np
 import torch
 
+from engine.deltarule import speed_up
 from engine.dequant import KERNELS, dequant_rows
 from engine.ggufio import GGUFFile, gguf_module
 from engine.qlinear import CHUNK as QCHUNK, QuantLinear, quantizable, quantize, raw_tensor
@@ -390,6 +391,7 @@ def _checkpointing(model, first):
 
 def _place(model, max_memory, train=None):
 	import accelerate
+	speed_up(model)
 	model.eval()
 	for prm in model.parameters():
 		prm.requires_grad_(False)

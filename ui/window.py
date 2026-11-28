@@ -13,7 +13,7 @@ from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QKeySequen
 from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QSplitter, QToolTip, QVBoxLayout, QWidget
 
 import config
-from lens.match import best, file_entry, lens_vram, rank
+from lens.match import best, file_entry, lens_vram, rank, relatives
 from hypno.layerset import layer_text
 from persona import layout as LO
 from persona import goals as GO
@@ -1709,7 +1709,7 @@ class MainWindow(Frameless, QMainWindow):
 		if self.train_dlg is not None:
 			self.train_dlg.close()
 		same = self.snap.get("loaded") and (self.snap.get("info") or {}).get("path") == m.get("path")
-		self.train_dlg = TrainDialog(dict(m, label=m.get("label") or m.get("file")), self.gpus, self.fit_state, bool(self.snap.get("loaded")), self, band=self.snap.get("band") if same else None)
+		self.train_dlg = TrainDialog(dict(m, label=m.get("label") or m.get("file")), self.gpus, self.fit_state, bool(self.snap.get("loaded")), self, band=self.snap.get("band") if same else None, others=relatives(m, self.catalog))
 		self.train_dlg.start.connect(self.start_fit)
 		self.train_dlg.stop.connect(self.fitter.stop)
 		self.train_dlg.show()
@@ -1724,6 +1724,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def launch_fit(self, params):
 		try:
+			params = dict(params, llama_dir=self.llama_dir)
 			self.fitter.start(params)
 			self.log.add(f"lens fit started: {params['name']} · {params['n_prompts']} prompts · {params['dtype']} · {', '.join(params['devices'])}")
 		except Exception as exc:
@@ -1738,12 +1739,26 @@ class MainWindow(Frameless, QMainWindow):
 		if state != prev:
 			if state == "done":
 				self.log.add(f"lens trained → {st.get('lens_path')}", "ok")
+				self.keep_borrowed_lens(st)
 				self.worker.light("catalog", lambda s: s.catalog())
 			elif state == "error":
 				self.log.add(f"lens fit failed: {st.get('error')}", "error")
 			elif state == "stopped":
 				self.log.add("lens fit stopped (checkpoints kept: START with the same name resumes)", "warn")
 		self.update_hud()
+
+	def keep_borrowed_lens(self, st):
+		p = st.get("params") or {}
+		path, target = st.get("lens_path"), p.get("model_path")
+		if not p.get("borrowed") or not path or not target:
+			return
+		name, choices = os.path.basename(target), self.ui.setdefault("lens_choice", {})
+		if choices.get(target):
+			self.log.add(f"{name} keeps the lens you chose for it (the new one is in its LENS list)")
+			return
+		choices[target] = "file:" + path.replace("\\", "/")
+		self.save_ui()
+		self.log.add(f"{name} uses it from its next load: it was fitted on {p.get('model_id')}, so it reads {name} less exactly than its own lens would", "warn")
 
 	def set_lens_index(self, entries):
 		self.lens_index = entries or []
