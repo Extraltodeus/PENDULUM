@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import shutil
@@ -10,6 +11,35 @@ WORKDIR_PATH = os.path.join(ROOT, "workdir.json")
 DATA_ENV = os.environ.get("PENDULUM_DATA_DIR") or ""
 CARRY_FILES = ("settings.json", "ui.json", "goals.json", "custom_traits.json", "trait_overrides.json")
 WRITE_LOCK = threading.RLock()
+
+
+def swap(tmp, path, tries=40):
+	for n in range(tries):
+		try:
+			os.replace(tmp, path)
+			return
+		except PermissionError:
+			if n == tries - 1:
+				raise
+			time.sleep(0.025 * (1 + n // 8))
+
+
+@contextlib.contextmanager
+def writing(path, mode="w", **kw):
+	os.makedirs(os.path.dirname(path), exist_ok=True)
+	tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+	try:
+		with open(tmp, mode, **({} if "b" in mode else {"encoding": "utf-8"}), **kw) as f:
+			yield f
+		swap(tmp, path)
+	finally:
+		if os.path.exists(tmp):
+			os.remove(tmp)
+
+
+def write_json(path, data, **kw):
+	with writing(path) as f:
+		json.dump(data, f, ensure_ascii=False, **kw)
 
 
 def norm_dir(path):
@@ -38,10 +68,7 @@ def _read_boot():
 
 
 def _write_boot(data):
-	tmp = WORKDIR_PATH + ".tmp"
-	with open(tmp, "w", encoding="utf-8") as f:
-		json.dump(data, f, ensure_ascii=False, indent=1)
-	os.replace(tmp, WORKDIR_PATH)
+	write_json(WORKDIR_PATH, data, indent=1)
 
 
 def load_workdir():
@@ -147,39 +174,53 @@ DEFAULTS = {
 }
 
 
-def load_settings():
-	data = {}
+def read_settings(tries=10):
 	with WRITE_LOCK:
-		if os.path.exists(SETTINGS_PATH):
+		for n in range(tries):
 			try:
 				with open(SETTINGS_PATH, encoding="utf-8") as f:
 					data = json.load(f)
-			except Exception:
-				data = {}
+				if not isinstance(data, dict):
+					raise ValueError("settings.json: unexpected content")
+				return data
+			except FileNotFoundError:
+				return {}
+			except PermissionError:
+				if n == tries - 1:
+					raise
+				time.sleep(0.025)
+
+
+def with_defaults(data):
 	merged = {**DEFAULTS, **data}
 	merged["sampling"] = {**DEFAULTS["sampling"], **(data.get("sampling") or {})}
 	merged["coherence"] = {**DEFAULTS["coherence"], **(data.get("coherence") or {})}
 	return merged
 
 
-def swap(tmp, path, tries=40):
-	for n in range(tries):
-		try:
-			os.replace(tmp, path)
-			return
-		except PermissionError:
-			if n == tries - 1:
-				raise
-			time.sleep(0.025 * (1 + n // 8))
+def load_settings():
+	try:
+		return with_defaults(read_settings())
+	except (OSError, ValueError):
+		return with_defaults({})
 
 
 def save_settings(settings):
-	os.makedirs(DATA_DIR, exist_ok=True)
 	with WRITE_LOCK:
-		tmp = f"{SETTINGS_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
-		with open(tmp, "w", encoding="utf-8") as f:
-			json.dump(settings, f, ensure_ascii=False, indent=1)
-		swap(tmp, SETTINGS_PATH)
+		write_json(SETTINGS_PATH, settings, indent=1)
+
+
+def change_settings(values, known=None):
+	with WRITE_LOCK:
+		try:
+			settings = with_defaults(read_settings())
+		except (OSError, ValueError):
+			if known is None:
+				raise
+			settings = dict(known)
+		settings.update(values(settings) if callable(values) else values)
+		save_settings(settings)
+		return settings
 
 
 def setup_env():

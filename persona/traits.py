@@ -34,11 +34,7 @@ def load_overrides():
 
 
 def save_overrides(ov):
-	os.makedirs(config.DATA_DIR, exist_ok=True)
-	tmp = config.TRAIT_OVERRIDES_PATH + ".tmp"
-	with open(tmp, "w", encoding="utf-8") as f:
-		json.dump({"edited": ov.get("edited") or {}, "hidden": ov.get("hidden") or []}, f, ensure_ascii=False, indent=1)
-	os.replace(tmp, config.TRAIT_OVERRIDES_PATH)
+	config.write_json(config.TRAIT_OVERRIDES_PATH, {"edited": ov.get("edited") or {}, "hidden": ov.get("hidden") or []}, indent=1)
 
 
 def edited_fields(base, values):
@@ -90,11 +86,7 @@ def load_custom():
 
 
 def save_custom(traits):
-	os.makedirs(config.DATA_DIR, exist_ok=True)
-	tmp = config.CUSTOM_TRAITS_PATH + ".tmp"
-	with open(tmp, "w", encoding="utf-8") as f:
-		json.dump([{k: v for k, v in t.items() if k != "custom"} for t in traits], f, ensure_ascii=False, indent=1)
-	os.replace(tmp, config.CUSTOM_TRAITS_PATH)
+	config.write_json(config.CUSTOM_TRAITS_PATH, [{k: v for k, v in t.items() if k != "custom"} for t in traits], indent=1)
 
 
 RESERVED = {"con", "prn", "aux", "nul"} | {f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)}
@@ -214,6 +206,9 @@ class TraitScorer:
 		return self.score_selected(lp[:, self.all])
 
 	def score_selected(self, sel):
+		if not self.ids:
+			none = torch.zeros((0, sel.shape[0]), device=sel.device)
+			return none, none
 		z = torch.logsumexp(sel.float()[:, None, :] + self.M[None], dim=-1)
 		a, b = z[:, 0::2], z[:, 1::2]
 		return (a - b).T, torch.logaddexp(a, b).T

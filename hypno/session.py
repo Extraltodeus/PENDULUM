@@ -1,8 +1,9 @@
+import contextlib
 import gc
 import hashlib
 import json
 import os
-import re
+import threading
 import time
 
 import numpy as np
@@ -17,6 +18,7 @@ from engine.runtime import LORA, Engine
 from engine import stconvert, torchload
 from hypno import catalog
 from hypno import history as HI
+from hypno import modelkey as MK
 from hypno import presets as PS
 from hypno.export import write_lora
 from hypno.layerset import layer_text
@@ -38,11 +40,6 @@ from persona import optimize as OPT
 from persona import profile as PR
 from persona import target as TG
 from persona.traits import TraitScorer, build_lexicons, builtin_definitions, edited_fields, hidden_definitions, load_definitions, load_overrides, make_trait, load_custom, save_custom, save_overrides, signature
-
-def _key(path):
-	st = os.stat(path)
-	stem = re.sub(r"[^\w.\-]+", "_", os.path.splitext(os.path.basename(path))[0])[:80]
-	return f"{stem}_{st.st_size}"
 
 
 def _jsonable(x):
@@ -139,6 +136,8 @@ class Session:
 		self.layout = dict(LO.DEFAULT)
 		self.image_cache = {}
 		self.image_room = IMAGE_ROOM
+		self.profile_dir = ""
+		self.persist_lock = threading.Lock()
 		self.live_lens = LiveLens(self)
 		self.probe = None
 		self.coh = None
@@ -175,8 +174,11 @@ class Session:
 		return d
 
 	def set_setting(self, key, value):
-		self.settings = {**self.settings, key: value}
-		config.save_settings(self.settings)
+		self.change_settings({key: value})
+
+	def change_settings(self, values):
+		with config.WRITE_LOCK:
+			self.settings = config.change_settings(values, self.settings)
 
 	def ensure_engine(self):
 		if self.engine is None:
@@ -206,9 +208,8 @@ class Session:
 
 	def update_settings(self, values, light=False):
 		before = (self.model_dirs(), [list(self.settings.get(k) or []) for k in ("lens_repos", "lens_dirs")], self.coh_settings(), self.mix_settings())
-		self.settings = {**self.settings, **values}
+		self.change_settings(values)
 		self.sampling = dict(self.settings["sampling"])
-		config.save_settings(self.settings)
 		want = self.settings.get("llama_dir") or ""
 		if want and not find_bin(want, 1):
 			self.log(f"no {lib_file('llama')} in {want}: the llama.cpp folder found automatically is used instead", "warn")
@@ -688,14 +689,13 @@ class Session:
 		return {**(self.settings.get("load") or {}), **per}
 
 	def set_load_options(self, path, options, per_model=True):
-		allm = dict(self.settings.get("load_models") or {})
-		if per_model:
-			allm[os.path.basename(path)] = dict(options)
-			self.settings = {**self.settings, "load_models": allm}
-		else:
-			allm.pop(os.path.basename(path), None)
-			self.settings = {**self.settings, "load": dict(options), "load_models": allm}
-		config.save_settings(self.settings)
+		name = os.path.basename(path)
+
+		def change(st):
+			others = {k: v for k, v in (st.get("load_models") or {}).items() if k != name}
+			return {"load_models": {**others, name: dict(options)}} if per_model else {"load_models": others, "load": dict(options)}
+
+		self.change_settings(change)
 
 	def unload(self):
 		self.free_torch()
@@ -775,6 +775,7 @@ class Session:
 		self.log(f"loading weights (ngl={plan.get('n_gpu_layers')}, split={plan.get('tensor_split') or 'auto'}, ctx={plan.get('n_ctx')})")
 		self.info = self.engine.load(path, plan, on_progress=on_progress, cancel=cancel)
 		self.plan = plan
+		self.claim_profile(path)
 		self.log(f"{self.info['name']} · {self.info['arch']} · {self.info['n_layer']} layers · d={self.info['n_embd']} · {self.info['quant']} · {self.info['load_seconds']} s")
 		self.strings = self.engine.vocab_strings()
 		self.word, self.english = masks(self.strings)
@@ -820,6 +821,9 @@ class Session:
 		return self.info
 
 	def _axis_best(self):
+		if not self.scorer.ids:
+			self.axis_best = (np.zeros(self.readout.n_vocab, dtype=np.int16), np.zeros(self.readout.n_vocab, dtype=np.float32))
+			return
 		axes = self.scorer.axis_scores(self.lexicons, self.english)
 		stack = torch.stack([axes[t] for t in self.scorer.ids])
 		best = stack.abs().argmax(0)
@@ -867,30 +871,41 @@ class Session:
 			**self.push_info(),
 		})
 
+	def claim_profile(self, path):
+		self.profile_dir, adopted = MK.claim(path)
+		if not adopted:
+			return
+		name, size = os.path.basename(path).lower(), os.path.getsize(path)
+		twins = [p for p in catalog.gguf_files(self.model_dirs()) if os.path.basename(p).lower() == name and not config.same_dir(p, path) and os.path.getsize(p) == size and MK.fingerprint(p) != MK.fingerprint(path)]
+		if twins:
+			self.log(f"this saved profile was shared with {len(twins)} other model(s) of the same name and size ({', '.join(twins)}): it now belongs to this one and the others start their own. Its levers may come from another of them: CALIBRATE them again if in doubt", "warn")
+
 	def state_dir(self):
-		return os.path.join(config.PROFILES_DIR, _key(self.info["path"]))
+		return self.profile_dir
 
 	def persist(self):
 		if not self.info:
 			return
+		with self.persist_lock:
+			self.write_state()
+
+	def write_state(self):
 		d = self.state_dir()
-		os.makedirs(d, exist_ok=True)
 		state = {"version": LV.VERSION, "history": self.history[-40:], "lens": self.lens.name, "workspace": self.workspace, "band": self.band, "reference": {k: v for k, v in (self.reference or {}).items() if k != "pmean"}, "summaries": self.summaries, "strengths": self.strengths, "system_prompt": self.system_prompt, "targets": self.targets, "jcols": self.jcols, "read_gains": self.read_gains, "read_mix": self.read_mix, "judged": {t: [float(v[0]), float(v[1])] for t, v in self.judged.items()}, "layer_off": list(self.layer_off), "lever_layout": dict(self.layout), "levers": {tid: {k: v for k, v in lv.items() if k not in ("dirs",)} for tid, lv in self.levers.items()}}
-		tmp = os.path.join(d, "state.json.tmp")
-		with open(tmp, "w", encoding="utf-8") as f:
-			json.dump(_jsonable(state), f, ensure_ascii=False, default=lambda o: None)
-		os.replace(tmp, os.path.join(d, "state.json"))
 		arrays = {f"{tid}__{l}": v for tid, lv in self.levers.items() for l, v in (lv.get("dirs") or {}).items()}
-		if arrays:
-			np.savez_compressed(os.path.join(d, "levers.tmp.npz"), **arrays)
-			os.replace(os.path.join(d, "levers.tmp.npz"), os.path.join(d, "levers.npz"))
+		levers = config.writing(os.path.join(d, "levers.npz"), "wb") if arrays else contextlib.nullcontext()
+		with levers as npz, config.writing(os.path.join(d, "state.json")) as f:
+			if arrays:
+				np.savez_compressed(npz, **arrays)
+			json.dump(_jsonable(state), f, ensure_ascii=False, default=lambda o: None)
 		if self.reference is not None and isinstance(self.reference.get("pmean"), torch.Tensor):
-			torch.save(self.reference["pmean"].half().cpu(), os.path.join(d, "ref_pmean.pt"))
+			with config.writing(os.path.join(d, "ref_pmean.pt"), "wb") as f:
+				torch.save(self.reference["pmean"].half().cpu(), f)
 
 	def peek_state(self, path):
 		empty = {"path": path, "strengths": {}, "targets": {}}
 		try:
-			with open(os.path.join(config.PROFILES_DIR, _key(path), "state.json"), encoding="utf-8") as f:
+			with open(os.path.join(config.PROFILES_DIR, MK.resolve(path), "state.json"), encoding="utf-8") as f:
 				state = json.load(f)
 		except (OSError, ValueError):
 			return empty
@@ -1047,7 +1062,7 @@ class Session:
 		best_t, best_v = self.axis_best
 		for c in summ["concepts"]:
 			c["trait"] = int(best_t[c["id"]])
-			c["tid"] = self.scorer.ids[c["trait"]]
+			c["tid"] = self.scorer.ids[c["trait"]] if self.scorer.ids else ""
 			c["tv"] = float(best_v[c["id"]])
 		self.translate(summ["concepts"])
 		summ["strengths"] = dict(self.strengths)
@@ -1360,11 +1375,7 @@ class Session:
 	def save_judge_test(self, key, cal):
 		d = self.judge_tests()
 		d[key] = _jsonable(cal)
-		os.makedirs(config.CACHE_DIR, exist_ok=True)
-		path = os.path.join(config.CACHE_DIR, "judge_selftest.json")
-		with open(path + ".tmp", "w", encoding="utf-8") as f:
-			json.dump(d, f, ensure_ascii=False)
-		os.replace(path + ".tmp", path)
+		config.write_json(os.path.join(config.CACHE_DIR, "judge_selftest.json"), d)
 
 	def ensure_judge(self):
 		path = self.coh_settings()["judge"]
@@ -3035,10 +3046,8 @@ class Session:
 
 	def keep_pairs(self, goal, key, picked, pairs):
 		try:
-			os.makedirs(self.state_dir(), exist_ok=True)
-			tmp = self.teach_path(goal) + ".tmp"
-			torch.save({"key": key, "picked": bool(picked), "pairs": pairs}, tmp)
-			os.replace(tmp, self.teach_path(goal))
+			with config.writing(self.teach_path(goal), "wb") as f:
+				torch.save({"key": key, "picked": bool(picked), "pairs": pairs}, f)
 		except Exception as exc:
 			self.log(f"teaching answers not kept for the next training: {exc}", "warn")
 

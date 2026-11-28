@@ -69,6 +69,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `livelens.py` | `LiveLens`: what the lens grid needs per token (top 10 per layer, English by cosine, projection on unmeasured levers) |
 | `lorakeys.py` | LoRA layer name styles (pure Python) |
 | `catalog.py` | Model scan (GGUF and safetensors sources) |
+| `modelkey.py` | Which profile folder belongs to which model file: name + size, plus a content fingerprint when two models share them (`model.json` in the folder) |
 | `presets.py` | Presets files |
 | `layerset.py` | Layer lists as text (`L3–L5, L9`) and the export suffix (`_L3-5_9off`) |
 | `history.py` | Chat reply log |
@@ -121,7 +122,8 @@ This file says where things live. It does not explain the logic: read the code f
 - **GIL**: UI and engine share the interpreter; heavy Python in the UI slows generation.
 - **No OpenGL surface in the window**: the iris is rendered off screen, then drawn as raster.
 - **Threads**: event payloads are shared with the engine thread, `deepcopy` on reception.
-- **Persistence**: atomic writes (tmp then `os.replace`); `np.load` inside a `with`. `settings.json`, `ui.json` and the TO DO file go through `config.swap` (retry while Windows holds the file); settings reads and writes share `config.WRITE_LOCK` (UI and engine threads both write it).
+- **Persistence**: every save goes through `config.writing` / `config.write_json` (own tmp file, then `config.swap`, which retries while Windows holds the file); `np.load` inside a `with`. Settings are changed only through `config.change_settings` (`Session.change_settings`, `MainWindow.keep_setting`): read, change and write under `config.WRITE_LOCK`, from what is on disk. `Session.persist` has its own lock.
+- **No measurable lever**: `TraitScorer.ids` can be empty; `profile.grid` and `_axis_best` handle it.
 - **`levers.VERSION`**: bump it when the extraction algorithm changes.
 - **Sliders**: they carry the user's intent, events never rewrite them; `applied` is informative.
 - **Lenses**: same shape does not mean valid; only name matches are picked automatically.

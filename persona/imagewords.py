@@ -129,7 +129,6 @@ def aggregate(caps, rows, layers):
 def save_reads(path, entries):
 	if not entries:
 		return
-	os.makedirs(os.path.dirname(path), exist_ok=True)
 	arrays, meta = {}, []
 	for i, e in enumerate(entries):
 		layers = sorted(e["agg"]["sums"])
@@ -137,10 +136,8 @@ def save_reads(path, entries):
 		arrays[f"n{i}"] = np.array([e["agg"]["norms"][l] for l in layers], dtype=np.float64)
 		meta.append({"pole": e["pole"], "name": e["name"], "size": e["size"], "mtime": e["mtime"], "rows": e["agg"]["n"], "layers": layers, "tag": e.get("tag", "")})
 	arrays["meta"] = np.array(json.dumps(meta))
-	tmp = path + ".tmp"
-	with open(tmp, "wb") as f:
+	with config.writing(path, "wb") as f:
 		np.savez_compressed(f, **arrays)
-	os.replace(tmp, path)
 
 
 def load_reads(path):

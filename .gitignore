@@ -13,6 +13,7 @@ fourre_tout/
 PLAN.md
 workdir.json
 workdir.json.tmp
+workdir.json.*.tmp
 assets/
 *.lnk
 start.bat

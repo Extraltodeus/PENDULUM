@@ -1816,10 +1816,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def add_folder(self, d):
 		def job(s, d=d):
-			dirs = list(s.settings.get("model_dirs") or [])
-			if d not in dirs:
-				s.settings = dict(s.settings, model_dirs=dirs + [d])
-				config.save_settings(s.settings)
+			s.change_settings(lambda st: {"model_dirs": list(dict.fromkeys(list(st.get("model_dirs") or []) + [d]))})
 			return s.catalog()
 
 		self.worker.light("catalog", job)
@@ -2030,10 +2027,14 @@ class MainWindow(Frameless, QMainWindow):
 		notes.append(f"strength ×{v['all']:.2f}")
 		return notes
 
+	def keep_setting(self, key, value):
+		try:
+			config.change_settings({key: value})
+		except (OSError, ValueError) as exc:
+			self.log.add(f"setting '{key}' not saved: settings.json cannot be read or written ({exc})", "error")
+
 	def set_lever_mult(self, values):
-		st = config.load_settings()
-		st["lever_mult"] = dict(values)
-		config.save_settings(st)
+		self.keep_setting("lever_mult", dict(values))
 		self.worker.light("settings", lambda s, v=dict(values): s.update_settings({"lever_mult": v}, light=True))
 		self.levers_info()
 
@@ -2047,10 +2048,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def add_lens_folder(self, d):
 		def job(s, d=d):
-			dirs = list(s.settings.get("lens_dirs") or [])
-			if d not in dirs:
-				s.settings = dict(s.settings, lens_dirs=dirs + [d])
-				config.save_settings(s.settings)
+			s.change_settings(lambda st: {"lens_dirs": list(dict.fromkeys(list(st.get("lens_dirs") or []) + [d]))})
 			return s.catalog()
 
 		self.reopen_lens = True
@@ -2701,9 +2699,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def optimize_goal(self, v):
 		opts = dict(v.get("options") or {})
-		st = config.load_settings()
-		st["optimize"] = opts
-		config.save_settings(st)
+		self.keep_setting("optimize", opts)
 		self.plan_add("goal_optimize", f"TRAIN the goal {v.get('name') or v['id']}", lambda s, g=v["id"], o=opts: s.optimize_goal(g, o, self.worker.stop), {"goal": v["id"], "carrier": opts.get("carrier") or "vector"}, units=max(0.1, int(opts.get("steps") or 100) / 100))
 
 	def save_goal(self, v):
@@ -2780,15 +2776,11 @@ class MainWindow(Frameless, QMainWindow):
 			self.prefetch_plans()
 
 	def set_goal_compare(self, on):
-		st = config.load_settings()
-		st["goal_compare"] = bool(on)
-		config.save_settings(st)
+		self.keep_setting("goal_compare", bool(on))
 		self.worker.light("prefs", lambda s, on=bool(on): s.set_setting("goal_compare", on))
 
 	def set_goal_read(self, opts):
-		st = config.load_settings()
-		st["goal_read"] = dict(opts)
-		config.save_settings(st)
+		self.keep_setting("goal_read", dict(opts))
 		self.worker.light("prefs", lambda s, o=dict(opts): s.set_setting("goal_read", o))
 
 	def open_goals(self, gid=""):

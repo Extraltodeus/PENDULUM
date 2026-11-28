@@ -26,11 +26,7 @@ def _read(path, default=None):
 
 
 def _write(path, data):
-	os.makedirs(os.path.dirname(path), exist_ok=True)
-	tmp = path + ".tmp"
-	with open(tmp, "w", encoding="utf-8") as f:
-		json.dump(data, f, ensure_ascii=False)
-	os.replace(tmp, path)
+	config.write_json(path, data)
 
 
 def slug(text):

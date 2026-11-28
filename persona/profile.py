@@ -140,9 +140,14 @@ def forced(engine, readout, scorer, band, word_mask, prompts, answers, system=No
 	return {"speak": speak.result(), "read": read.result(), "responses": responses, "system": system or ""}
 
 
+def grid(rows):
+	a = np.asarray(rows, dtype=np.float64)
+	return a if a.ndim == 2 else np.zeros((0, 1))
+
+
 def band_scores(acc, ref, band):
 	lo, hi = band
-	return (np.asarray(acc["odds"]) - np.asarray(ref["odds"]))[:, lo:hi + 1].mean(1)
+	return (grid(acc["odds"]) - grid(ref["odds"]))[:, lo:hi + 1].sum(1) / (hi + 1 - lo)
 
 
 def shifted(now, plain, base, ref, factor=1.0):
@@ -170,14 +175,14 @@ def lexical(texts, lexicons, ids):
 
 def summarize(prof, ref, band, ids, lexicons, word_mask, strings, scale=2.5, top_concepts=200):
 	lo, hi = band
-	sp = np.asarray(prof["speak"]["odds"])
-	rd = np.asarray(prof["read"]["odds"])
-	rf = np.asarray(ref["odds"])
+	sp = grid(prof["speak"]["odds"])
+	rd = grid(prof["read"]["odds"])
+	rf = grid(ref["odds"])
 	delta = sp - rf
 	delta_read = rd - rf
-	sal = np.asarray(prof["speak"]["sal"]) - np.asarray(ref["sal"])
+	sal = grid(prof["speak"]["sal"]) - grid(ref["sal"])
 	inband = slice(lo, hi + 1)
-	scores = delta[:, inband].mean(1)
+	scores = band_scores(prof["speak"], ref, band)
 	traits = []
 	for k, tid in enumerate(ids):
 		row = delta[k, inband]

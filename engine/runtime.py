@@ -277,9 +277,7 @@ class Engine:
 			except Exception:
 				pass
 		self._vocab_strings = [self.piece(i, True) for i in range(self.n_vocab)]
-		os.makedirs(os.path.dirname(cache), exist_ok=True)
-		with open(cache, "w", encoding="utf-8") as f:
-			json.dump(self._vocab_strings, f, ensure_ascii=False)
+		config.write_json(cache, self._vocab_strings)
 		return self._vocab_strings
 
 	def is_eog(self, tid):

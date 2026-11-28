@@ -94,11 +94,7 @@ def load():
 
 
 def save(goals):
-	os.makedirs(config.DATA_DIR, exist_ok=True)
-	tmp = config.GOALS_PATH + ".tmp"
-	with open(tmp, "w", encoding="utf-8") as f:
-		json.dump(goals, f, ensure_ascii=False, indent=1)
-	os.replace(tmp, config.GOALS_PATH)
+	config.write_json(config.GOALS_PATH, goals, indent=1)
 
 
 def split_qa(line):

@@ -19,12 +19,8 @@ def path_for(name):
 
 
 def save(data):
-	os.makedirs(folder(), exist_ok=True)
 	path = path_for(data["name"])
-	tmp = path + ".tmp"
-	with open(tmp, "w", encoding="utf-8") as f:
-		json.dump(data, f, ensure_ascii=False, indent=1)
-	os.replace(tmp, path)
+	config.write_json(path, data, indent=1)
 	return path
 
 

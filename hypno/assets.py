@@ -4,6 +4,7 @@ import os
 import re
 
 import config
+from hypno import modelkey as MK
 
 GROUPS = (
 	("states", "MODEL STATES", "levers, profile and goal training of each model (profiles/)"),
@@ -18,6 +19,7 @@ GROUPS = (
 STATE_FILES = (
 	(re.compile(r"^state\.json$"), "lever settings, profile, targets and options of this model"),
 	(re.compile(r"^levers\.npz$"), "built lever directions"),
+	(re.compile(r"^model\.json$"), "the model file this folder belongs to"),
 	(re.compile(r"^image_reads$"), "what this model saw in the images of the image levers (rebuilds them without the images)"),
 	(re.compile(r"^ref_pmean\.pt$"), "neutral reference of the profile"),
 	(re.compile(r"^teach_.+\.pt$"), "goal training answers (TRAIN reuses them when nothing changed)"),
@@ -70,9 +72,13 @@ def listing(folder):
 		return []
 
 
-def model_key(path, size):
-	stem = re.sub(r"[^\w.\-]+", "_", os.path.splitext(os.path.basename(path))[0])[:80]
-	return f"{stem}_{size}"
+def model_of(folder, models, named):
+	own = MK.owner(folder)
+	same = [m for m in models if m.get("path") and own.get("path") and config.same_dir(m["path"], own["path"])]
+	if same:
+		return same[0]
+	twins = named.get(os.path.basename(folder)) or []
+	return twins[0] if len(twins) == 1 and not own else None
 
 
 def state_note(name):
@@ -97,22 +103,26 @@ def lora_info(path, model, state, goals):
 
 
 def states(models, loaded):
-	known = {model_key(m["path"], m.get("size") or 0): m for m in models if m.get("path")}
+	models = list(models)
+	named = {}
+	for m in models:
+		if m.get("path"):
+			named.setdefault(MK.base_key(m["path"], m.get("size") or 0), []).append(m)
 	goals = {"goal_" + g["id"]: g.get("name") or g["id"] for g in read_json(config.GOALS_PATH, []) if isinstance(g, dict) and g.get("id")}
-	live = model_key(loaded, os.path.getsize(loaded)) if loaded and os.path.isfile(loaded) else ""
+	live = MK.resolve(loaded) if loaded and os.path.isfile(loaded) else ""
 	out = []
 	for d in listing(config.PROFILES_DIR):
 		if not os.path.isdir(d):
 			continue
 		key = os.path.basename(d)
-		m = known.get(key)
+		m = model_of(d, models, named)
 		use = "the loaded model's state" if key == live else ""
 		kids = [entry(f, note=state_note(os.path.basename(f)), in_use=use if not os.path.basename(f).startswith("teach_") else "") for f in listing(d)]
 		state = read_json(os.path.join(d, "state.json"), {}) if any(LORA_FILE.match(os.path.basename(k["path"])) for k in kids) else {}
 		for k in kids:
 			if LORA_FILE.match(os.path.basename(k["path"])):
 				k["lora"] = lora_info(k["path"], m or {}, state, goals)
-		out.append(entry(d, os.path.basename(m["path"]) if m else key, "" if m else "model not found in your model folders", use, kids))
+		out.append(entry(d, os.path.basename(m["path"]) if m else key, "" if m else "several models have this name and size, or none was found in your model folders", use, kids))
 	return out
 
 

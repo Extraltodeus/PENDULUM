@@ -23,9 +23,7 @@ def _load_cache():
 
 
 def _save_cache(cache):
-	os.makedirs(config.CACHE_DIR, exist_ok=True)
-	with open(_cache_path(), "w", encoding="utf-8") as f:
-		json.dump(cache, f, ensure_ascii=False)
+	config.write_json(_cache_path(), cache)
 
 
 def gguf_files(dirs):
