@@ -120,3 +120,24 @@ def best(index, model):
 		if r["score"] > 0 and r["compat"] is not False:
 			return r["entry"]
 	return None
+
+
+def own_lens(entry, model):
+	name = (entry.get("model_id") or "").replace("\\", "/").rstrip("/").split("/")[-1]
+	return bool(name) and name.lower() in (os.path.splitext(model.get("file") or "")[0].lower(), (model.get("file") or "").lower())
+
+
+def shared_lens(index, model, links):
+	key = (links or {}).get(family(model)) or ""
+	if key.startswith("file:"):
+		e = file_entry(key[5:]) if os.path.isfile(key[5:]) else None
+	else:
+		e = next((x for x in index or [] if key and x.get("key") == key), None)
+	return dict(e, shared=True) if e is not None and compat(e, model) is not False else None
+
+
+def choose(index, model, links=None):
+	own = [e for e in index or [] if own_lens(e, model) and compat(e, model) is not False]
+	if own:
+		return max(own, key=lambda e: e.get("n_prompts") or 0)
+	return shared_lens(index, model, links) or best(index, model)

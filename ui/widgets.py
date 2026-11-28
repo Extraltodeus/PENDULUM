@@ -2017,6 +2017,9 @@ class LeverTable(QWidget):
 			carrier = {"lora": f"LoRA rank {info.get('rank') or '?'}", "both": f"vector + LoRA rank {info.get('rank') or '?'}"}.get(info.get("carrier"), "vector")
 			cl = info.get("closed")
 			rows.append(("lever", f"trained {carrier} · L{info['layers'][0]}–L{info['layers'][-1]}" + (f" · closes {cl:.0%} of the gap to the character" if cl is not None else ""), theme.TEXT))
+			if info.get("transferred"):
+				moved = info["transferred"]
+				rows.append(("from", f"{moved['from']} · {moved['how']}" + (f" · closed {moved['closed']:.0%} there" if moved.get("closed") is not None else ""), theme.WARN))
 			if info.get("carrier") == "both":
 				rows.append(("", "this slider doses the vector part · the LoRA part has its own slider just below", theme.DIM))
 		elif info.get("layers"):
@@ -3716,7 +3719,7 @@ class LensField(QPushButton):
 			return ("AUTO · " if self.mode == "auto" else "") + "logit lens (J = I)", theme.MUTED, ""
 		e = self.entry or {}
 		where = {"hub": "↓ hub", "cached": "cached", "local": "local", "file": "file"}.get(e.get("source"), "")
-		return ("AUTO · " if self.mode == "auto" else "") + e.get("label", e.get("base", "?")), theme.TEXT, where
+		return ("FAMILY · " if self.mode == "auto" and e.get("shared") else "AUTO · " if self.mode == "auto" else "") + e.get("label", e.get("base", "?")), theme.TEXT, where
 
 	def paint_nerv(self, p, keyed):
 		p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -4054,7 +4057,7 @@ def _human(n):
 class LensPicker(EvaDialog):
 	train = Signal()
 
-	def __init__(self, model, rows, current, parent=None, start_dir=""):
+	def __init__(self, model, rows, current, parent=None, start_dir="", kin=(), shared=None):
 		super().__init__(parent)
 		self.start_dir = start_dir if start_dir and os.path.isdir(start_dir) else ""
 		self.setWindowTitle("Lens")
@@ -4124,6 +4127,13 @@ class LensPicker(EvaDialog):
 				self.items.append(it)
 				if current and e.get("key") == current.get("key"):
 					self.tree.setCurrentItem(it)
+		self.family = tab_focus(QCheckBox(f"for the whole family: this model and {len(kin)} other{'s' if len(kin) != 1 else ''} with the same architecture, layers and width" if kin else "for the whole family: no other model with the same architecture, layers and width"))
+		self.family.setFont(theme.mono(8))
+		self.family.setEnabled(bool(kin) or shared is not None)
+		self.family.setToolTip("checked: USE SELECTED or BROWSE sets this lens for all of them, AUTO stops sharing one\na model keeps the lens you chose for it, or the one trained on it\na lens fitted on another finetune reads the others less exactly than their own would: the log says so at each load\nchanging a model's lens builds its levers again; what was saved with the previous lens comes back with it" + ("\n\n" + "\n".join(m.get("file", "") for m in kin) if kin else ""))
+		lay.addWidget(self.family)
+		if shared is not None:
+			lay.addWidget(_note(f"shared by the family now: {shared.get('label') or shared.get('base')}", theme.ACCENT2))
 		row = QHBoxLayout()
 		b_file = button("BROWSE .pt…", "use a lens file from disk")
 		b_dir = button("ADD A FOLDER…", "remember a folder of lenses: every .pt under it joins this list, now and at each start\n(⚙ settings → LENSES lists the folders)")
@@ -4147,6 +4157,9 @@ class LensPicker(EvaDialog):
 		b_use.clicked.connect(lambda: self._use(self.tree.currentItem()))
 		b_file.clicked.connect(self._browse)
 		b_train.clicked.connect(lambda: (self.train.emit(), self.reject()))
+
+	def whole_family(self):
+		return self.family.isEnabled() and self.family.isChecked()
 
 	def _done(self, choice):
 		self.choice = choice

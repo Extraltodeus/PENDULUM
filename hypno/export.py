@@ -259,6 +259,7 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 		"coherence_kl": session.coherence_kl,
 		"control_vector": os.path.basename(cvec) if cvec else None,
 		"lora_adapters": adapters,
+		"transferred": {k: lv["transferred"] for k, lv in session.levers.items() if lv.get("transferred") and any(v and key in (k, k + ":lora") for key, v in session.strengths.items())} or None,
 		"lora": lora,
 		"split": {"mix": session.mix_settings()["mode"], "control_vectors": cvecs, "loras": split_loras} if split else None,
 		"levers": {tid: {"layers": lv["layers"], "gain": lv["gain"], "kind": lv.get("kind", "persona"), "carrier": lv.get("carrier", "vector"), "reads_as": lv.get("reads_as", []), "weights": {str(l): round(float(w), 4) for l, w in (lv.get("weights") or {}).items()} or None} for tid, lv in session.levers.items() if session.strengths.get(tid)},

@@ -4,12 +4,12 @@ import time
 
 from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QPen, QTextCursor
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTextBrowser, QVBoxLayout, QWidget
 
 from persona import goals as GO
 from persona import optimize as OPT
 from ui import eva, theme
-from ui.widgets import EvaDialog, Panel, button, guard_wheel
+from ui.widgets import EvaDialog, Panel, button, full_tip, guard_wheel
 
 PLACEHOLDERS = {"who": "e.g. Bart, a grumpy old sailor who has sailed every sea", "want": "e.g. to find the treasure of his sunken ship", "me": "e.g. his cabin boy, whom he teases but protects"}
 WEIGHTS = (("auto", "auto", "the fastest way that fits in the free VRAM, from the sizes of the model and estimated step times"), ("bf16", "bf16", "always a full bf16 copy: fastest steps, the most VRAM (gradient checkpointing or layers in RAM if needed)"), ("quant", "quantized", "the frozen weights stay quantized as in the GGUF and are unpacked on the fly: about 2.4 times slower steps, close to the GGUF size in VRAM"))
@@ -273,6 +273,8 @@ class GoalsDialog(EvaDialog):
 	check = Signal(object)
 	align = Signal(object)
 	optimize = Signal(object)
+	reuse_wanted = Signal(object)
+	reuse = Signal(str, str, object)
 	delete = Signal(str)
 	stop = Signal()
 	as_lever = Signal(str)
@@ -354,6 +356,8 @@ class GoalsDialog(EvaDialog):
 		self.b_align.clicked.connect(lambda: self._run(self.align))
 		self.b_optimize = button("TRAIN", "train a goal lever so that the bare model answers like the model prompted with your character, then check it (a few minutes)", accent=True)
 		self.b_optimize.clicked.connect(self._optimize)
+		self.b_reuse = button("REUSE A TRAINING…", "use what TRAIN made for this goal on another model of the same architecture (same layers and width)\nits LoRA or vector is copied here as it is, then measured on the loaded model: it may work less well than there\nthe other model keeps its own")
+		self.b_reuse.clicked.connect(self._reuse)
 		self.b_as_lever = button("AS A LEVER", AS_LEVER_TIP)
 		self.b_as_lever.clicked.connect(self._as_lever)
 		self.twins = {}
@@ -390,7 +394,16 @@ class GoalsDialog(EvaDialog):
 			self.o_weights.addItem(label, key)
 			self.o_weights.setItemData(self.o_weights.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
 		self.o_weights.setToolTip("how the trainable copy of the model holds its weights:\nauto = the fastest way that fits in the free VRAM (default)\nbf16 = full bf16 copy: fastest steps, needs the most VRAM\nquantized = frozen weights kept quantized as in the GGUF and unpacked on the fly: about 2.4 times slower steps, but close to the GGUF size in VRAM (the llama.cpp copy can often stay loaded)\nthe result is the same, only speed and memory change")
-		for w in (self.o_layers, self.o_steps, self.o_lam, self.o_samples, self.o_carrier, self.o_weights):
+		self.o_source = guard_wheel(QComboBox())
+		self.o_source.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+		self.o_source.setMinimumContentsLength(14)
+		self.o_source.addItem("this model", "")
+		self.o_source.setToolTip("whose weights TRAIN works on: this model, or another one with the same architecture, layers and width\nthe answers to learn still come from the loaded model, and the result is measured on it\na safetensors model is converted to GGUF first (once)")
+		full_tip(self.o_source)
+		self.o_source.setEnabled(False)
+		self.want_source = ""
+		self.o_source.activated.connect(lambda _i: setattr(self, "want_source", self.o_source.currentData() or ""))
+		for w in (self.o_layers, self.o_steps, self.o_lam, self.o_samples, self.o_carrier, self.o_weights, self.o_source):
 			w.setFont(theme.mono(8))
 		self.compare = QCheckBox("compare with the bare model")
 		self.compare.setFont(theme.mono(8))
@@ -440,7 +453,7 @@ class GoalsDialog(EvaDialog):
 		self.add_box.set_info("three ways to turn this goal into a lever")
 		trio = QHBoxLayout()
 		trio.setSpacing(12)
-		train = ((("CARRIER", self.o_carrier), ("STEPS", self.o_steps)), (("LAYERS", self.o_layers), ("ANSWERS", self.o_samples)), (("WEIGHTS", self.o_weights), ("PRESERVATION", self.o_lam)))
+		train = ((("CARRIER", self.o_carrier), ("STEPS", self.o_steps)), (("LAYERS", self.o_layers), ("ANSWERS", self.o_samples)), (("WEIGHTS", self.o_weights), ("PRESERVATION", self.o_lam)), (("TRAIN ON", self.o_source),))
 		align = ((("ALIGN BY", self.r_align), ("REACH", self.r_reach)), (("HALVINGS", self.r_step), ("JUDGED", self.r_verify)))
 		self.caps = {}
 		for i, (b, text, rows, stretch) in enumerate(((self.b_optimize, TRAIN_CAP, train, 5), (self.b_align, ALIGN_CAP, align, 4), (self.b_as_lever, AS_LEVER_CAP, (), 3))):
@@ -470,6 +483,8 @@ class GoalsDialog(EvaDialog):
 			form.setColumnStretch(1, 3)
 			form.setColumnStretch(3, 2)
 			col.addLayout(form)
+			if b is self.b_optimize:
+				col.addWidget(self.b_reuse)
 			col.addStretch(1)
 			trio.addLayout(col, stretch)
 		tall = max(b.sizeHint().height() for b in self.caps)
@@ -656,7 +671,7 @@ class GoalsDialog(EvaDialog):
 			self.o_layers.setCurrentText(OPT.LAYER_DEFAULT.get(self.o_carrier.currentData() or "lora", "early"))
 
 	def options(self):
-		return {"layers": self.o_layers.currentText(), "layers_auto": self.layers_auto, "steps": int(self.o_steps.value()), "lam": round(float(self.o_lam.value()), 3), "samples": int(self.o_samples.value()), "draws": int(self.o_samples.value()) + 1, "carrier": self.o_carrier.currentData() or "vector", "weights": self.o_weights.currentData() or "auto"}
+		return {"source": self.o_source.currentData() or "", "layers": self.o_layers.currentText(), "layers_auto": self.layers_auto, "steps": int(self.o_steps.value()), "lam": round(float(self.o_lam.value()), 3), "samples": int(self.o_samples.value()), "draws": int(self.o_samples.value()) + 1, "carrier": self.o_carrier.currentData() or "vector", "weights": self.o_weights.currentData() or "auto"}
 
 	def set_options(self, opts):
 		if not opts:
@@ -670,6 +685,8 @@ class GoalsDialog(EvaDialog):
 			self.o_layers.setCurrentText(opts["layers"])
 		else:
 			self._carrier_changed()
+		self.want_source = opts.get("source") or ""
+		self.o_source.setCurrentIndex(max(0, self.o_source.findData(self.want_source)))
 		for key, w in (("steps", self.o_steps), ("lam", self.o_lam), ("samples", self.o_samples)):
 			if opts.get(key) is not None:
 				w.setValue(opts[key])
@@ -794,6 +811,53 @@ class GoalsDialog(EvaDialog):
 		self.b_as_lever.setToolTip(f"its lever is {twin} in LEVERS" if twin else AS_LEVER_TIP)
 		self.caps[self.b_as_lever].setText(f"already a lever: {twin} in LEVERS" if twin else AS_LEVER_CAP)
 
+	def set_sources(self, models):
+		want = self.want_source
+		self.o_source.clear()
+		self.o_source.addItem("this model", "")
+		for m in models:
+			self.o_source.addItem((m.get("name") or m["file"] if m.get("convert") else m["file"]) + (" · safetensors" if m.get("convert") else ""), m["path"])
+			self.o_source.setItemData(self.o_source.count() - 1, m["path"], Qt.ItemDataRole.ToolTipRole)
+		self.o_source.setCurrentIndex(max(0, self.o_source.findData(want)))
+		self.o_source.setEnabled(self.o_source.count() > 1)
+
+	def _reuse(self):
+		v = self.values()
+		if not self.valid(v):
+			return
+		if self.dirty(v):
+			self.saved.emit(v)
+		self.current = v["id"]
+		self._select(self.current)
+		self.set_status("looking for trainings of this goal on other models…", theme.ACCENT2)
+		self.reuse_wanted.emit(v)
+
+	def show_offers(self, res):
+		if res["goal"] != self.current:
+			return
+		if not res["offers"]:
+			self.set_status("no training of this goal on another model with the same architecture, layers and width", theme.WARN)
+			return
+		self.set_status("")
+		menu = QMenu(self)
+		menu.setToolTipsVisible(True)
+		for o in res["offers"]:
+			act = menu.addAction(f"{o['model']}  ·  " + {"lora": f"LoRA rank {o['rank']}", "both": f"vector + LoRA rank {o['rank']}"}.get(o["carrier"], "vector") + (f"  ·  closes {o['closed']:.0%} there" if o.get("closed") is not None else "") + ("  ·  other goal text" if o["stale"] else ""))
+			act.setEnabled(not o["stale"])
+			act.setToolTip("made for another text of this goal: train it again there, or TRAIN it here" if o["stale"] else o["folder"])
+			act.triggered.connect(lambda _c=False, o=o: self._use_offer(res, o))
+		menu.popup(self.b_reuse.mapToGlobal(self.b_reuse.rect().bottomLeft()))
+
+	def _use_offer(self, res, offer):
+		if res["own"]:
+			box = QMessageBox(QMessageBox.Icon.Question, "Reuse a training", f"This model already has a trained lever for '{res['name']}'.\n\nReplace it with the one of {offer['model']}? TRAIN can make it again (the answers it learns from are kept).", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+			box.setStyleSheet(theme.STYLE)
+			box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+			if box.exec() != QMessageBox.StandardButton.Yes:
+				return
+		self.set_status(f"reusing the training of {offer['model']}: measured on this model…", theme.ACCENT2)
+		self.reuse.emit(res["goal"], res["name"], offer)
+
 	def set_twins(self, twins):
 		self.twins = dict(twins or {})
 		self._enable()
@@ -916,7 +980,10 @@ class GoalsDialog(EvaDialog):
 		t = p.get("trained") or {}
 		closed = p.get("closed")
 		carrier = {"lora": f"LoRA rank {t.get('rank')}", "both": f"vector + LoRA rank {t.get('rank')}"}.get(t.get("carrier"), "vector")
+		moved = p.get("transferred") or {}
 		parts = [f"TRAINED  {carrier} on L{p['layers'][0]}–L{p['layers'][-1]}", f"{t.get('steps', '?')} steps in {t.get('seconds', 0):.0f} s"]
+		if moved:
+			parts.append(f"{moved['from']}: {moved['how']}" + (f", closed {moved['closed']:.0%} there" if moved.get("closed") is not None else ""))
 		if t.get("teacher_match") is not None:
 			parts.append(f"teaching answers {t['teacher_match']:.0%} on target")
 		if closed is not None:

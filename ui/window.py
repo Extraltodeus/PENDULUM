@@ -13,7 +13,7 @@ from PySide6.QtGui import QCursor, QDesktopServices, QGuiApplication, QKeySequen
 from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QSplitter, QToolTip, QVBoxLayout, QWidget
 
 import config
-from lens.match import best, file_entry, lens_vram, rank, relatives
+from lens.match import choose, family, file_entry, lens_vram, own_lens, rank, relatives, shared_lens
 from hypno.layerset import layer_text
 from persona import layout as LO
 from persona import goals as GO
@@ -57,10 +57,10 @@ TRACE_LINKS = (
 UNDO_MAX = 60
 PROFILE_TIP = "measure the personality\nwith levers set: a quick measure of the steered model (6 prompts, informative: a chat sent meanwhile goes first)\nwithout levers: the full baseline profile\nShift+click: the full profile of the steered model · right-click: every choice"
 SKIP_JUDGE = ("levers", "judge", "exempt", "apply_settings", "active", "mix", "layers", "layout")
-STAGE_OF = {"build": "LEVERS", "mix": "LEVERS", "layers": "LEVERS", "layout": "LEVERS", "levers_as_set": "LEVERS", "align": "LEVERS", "load": "MODEL", "unload": "MODEL", "map": "WORKSPACE", "profile": "PROFILE", "measure": "PROFILE", "read_scale": "PROFILE", "levers": "LEVERS", "calibrate": "LEVERS", "add_trait": "LEVERS", "chat": "DIALOGUE", "goal_check": "PROFILE", "goal_align": "LEVERS", "goal_optimize": "LEVERS", "goal_save": "LEVERS", "goal_delete": "LEVERS", "recalibrate": "LEVERS", "trait_edit": "LEVERS", "load_options": "MODEL", "exempt": "LEVERS", "goal_as_lever": "LEVERS", "active": "LEVERS", "judge": "LEVERS"}
-JOB_LABELS = {"build": "build the new lever", "mix": "change how the levers are mixed", "layers": "choose the layers the levers act on", "layout": "change where and how the levers act", "levers_as_set": "apply the levers as set (judgement skipped)", "judge": "judge the changed levers", "rebuild": "rebuild the lever list", "drop": "drop an outdated goal lever", "apply_settings": "apply the new settings to the levers", "load": "load a model", "unload": "unload the model", "catalog": "scan models and lenses", "catalog_refresh": "scan the model folders again", "plan": "plan the VRAM placement", "map": "re-map the workspace band", "profile": "full personality profile", "measure": "measure the steered model (quick profile)", "read_scale": "measure the reading scale of new levers (READ + WRITE)", "levers": "apply the lever settings", "calibrate": "calibrate levers", "recalibrate": "recalibrate levers", "add_trait": "build a new lever", "trait_edit": "save a lever", "load_options": "save the load options", "system": "set the system prompt", "chat": "reply in the dialogue", "export": "export", "goal_optimize": "TRAIN a goal", "goal_check": "check a goal", "goal_align": "align on a goal", "goal_save": "save a goal", "goal_delete": "delete a goal", "prefs": "save a setting", "settings": "apply the settings", "reset_chat": "clear the dialogue", "image_words": "read images for lever words", "rewind_chat": "take back the last message", "chat_pick": "use the reply shown in the dialogue", "align": "align the levers on the targets", "preset_save": "save a preset", "preset_load": "load a preset", "exempt": "change a guard exemption", "goal_as_lever": "make a lever from a goal", "active": "set the active levers", "shot": "screenshot"}
-READY_AFTER = {"build": "LEVER READY", "mix": "LEVERS MIXED", "layers": "LEVERS APPLIED", "layout": "LEVERS PLACED", "levers_as_set": "LEVERS APPLIED", "judge": "LEVERS JUDGED", "align": "TARGETS ALIGNED", "load": "MODEL LOADED", "levers": "LEVERS APPLIED", "calibrate": "LEVERS CALIBRATED", "recalibrate": "LEVERS CALIBRATED", "exempt": "LEVERS APPLIED", "profile": "PROFILE MEASURED", "map": "WORKSPACE MAPPED", "settings": "SETTINGS APPLIED", "add_trait": "NEW LEVER BUILT", "trait_edit": "LEVERS UPDATED", "goal_align": "GOAL ALIGNED", "goal_optimize": "GOAL TRAINED", "active": "ACTIVE LEVERS SET", "apply_settings": "LEVERS APPLIED"}
-TITLES = {"build": "BUILDING THE LEVER", "mix": "MIXING THE LEVERS", "layers": "CUTTING LAYERS", "layout": "PLACING THE LEVERS", "levers_as_set": "APPLYING LEVERS AS SET", "judge": "JUDGING THE LEVERS", "guard": "CHECKING COHERENCE", "rebuild": "REBUILDING THE LEVER LIST", "drop": "DROPPING A GOAL LEVER", "apply_settings": "APPLYING THE SETTINGS", "load": "LOADING", "convert": "CONVERTING TO GGUF", "lens download": "DOWNLOADING THE LENS", "workspace": "MAPPING THE WORKSPACE", "profile": "PROFILING THE PERSONALITY", "map": "MAPPING THE WORKSPACE", "measure": "MEASURING THE STEERED MODEL", "read_scale": "SCALING THE READING", "levers": "APPLYING LEVERS", "calibrate": "CALIBRATING LEVERS", "add_trait": "BUILDING THE NEW LEVER", "chat": "GENERATING", "plan": "PLANNING", "catalog": "SCANNING MODELS AND LENSES", "catalog_refresh": "SCANNING THE MODEL FOLDERS", "export": "EXPORTING", "unload": "UNLOADING", "reset_chat": "CLEARING THE DIALOGUE", "image_words": "READING THE IMAGES", "rewind_chat": "TAKING BACK THE LAST MESSAGE", "chat_pick": "KEEPING THE REPLY SHOWN", "align": "ALIGNING ON THE TARGETS", "preset_save": "SAVING THE PRESET", "preset_load": "LOADING THE PRESET", "system": "SETTING THE SYSTEM PROMPT", "fit": "TRAINING A LENS", "goal_check": "CHECKING THE GOAL", "goal_align": "ALIGNING ON THE GOAL", "goal_optimize": "TRAINING THE GOAL LEVER", "goal_save": "SAVING THE GOAL", "goal_delete": "DELETING THE GOAL", "recalibrate": "RECALIBRATING LEVERS", "trait_edit": "EDITING LEVERS", "prefs": "SAVING SETTINGS", "settings": "APPLYING THE SETTINGS", "load_options": "SAVING LOAD OPTIONS", "exempt": "APPLYING LEVERS", "goal_as_lever": "MAKING A LEVER FROM THE GOAL", "active": "SETTING THE ACTIVE LEVERS"}
+STAGE_OF = {"build": "LEVERS", "mix": "LEVERS", "layers": "LEVERS", "layout": "LEVERS", "levers_as_set": "LEVERS", "align": "LEVERS", "load": "MODEL", "unload": "MODEL", "map": "WORKSPACE", "profile": "PROFILE", "measure": "PROFILE", "read_scale": "PROFILE", "levers": "LEVERS", "calibrate": "LEVERS", "add_trait": "LEVERS", "chat": "DIALOGUE", "goal_check": "PROFILE", "goal_align": "LEVERS", "goal_optimize": "LEVERS", "goal_reuse": "LEVERS", "goal_save": "LEVERS", "goal_delete": "LEVERS", "recalibrate": "LEVERS", "trait_edit": "LEVERS", "load_options": "MODEL", "exempt": "LEVERS", "goal_as_lever": "LEVERS", "active": "LEVERS", "judge": "LEVERS"}
+JOB_LABELS = {"build": "build the new lever", "mix": "change how the levers are mixed", "layers": "choose the layers the levers act on", "layout": "change where and how the levers act", "levers_as_set": "apply the levers as set (judgement skipped)", "judge": "judge the changed levers", "rebuild": "rebuild the lever list", "drop": "drop an outdated goal lever", "apply_settings": "apply the new settings to the levers", "load": "load a model", "unload": "unload the model", "catalog": "scan models and lenses", "catalog_refresh": "scan the model folders again", "plan": "plan the VRAM placement", "map": "re-map the workspace band", "profile": "full personality profile", "measure": "measure the steered model (quick profile)", "read_scale": "measure the reading scale of new levers (READ + WRITE)", "levers": "apply the lever settings", "calibrate": "calibrate levers", "recalibrate": "recalibrate levers", "add_trait": "build a new lever", "trait_edit": "save a lever", "load_options": "save the load options", "system": "set the system prompt", "chat": "reply in the dialogue", "export": "export", "goal_optimize": "TRAIN a goal", "goal_check": "check a goal", "goal_align": "align on a goal", "goal_reuse": "reuse a training on a goal", "goal_save": "save a goal", "goal_delete": "delete a goal", "prefs": "save a setting", "settings": "apply the settings", "reset_chat": "clear the dialogue", "image_words": "read images for lever words", "rewind_chat": "take back the last message", "chat_pick": "use the reply shown in the dialogue", "align": "align the levers on the targets", "preset_save": "save a preset", "preset_load": "load a preset", "exempt": "change a guard exemption", "goal_as_lever": "make a lever from a goal", "active": "set the active levers", "shot": "screenshot"}
+READY_AFTER = {"build": "LEVER READY", "mix": "LEVERS MIXED", "layers": "LEVERS APPLIED", "layout": "LEVERS PLACED", "levers_as_set": "LEVERS APPLIED", "judge": "LEVERS JUDGED", "align": "TARGETS ALIGNED", "load": "MODEL LOADED", "levers": "LEVERS APPLIED", "calibrate": "LEVERS CALIBRATED", "recalibrate": "LEVERS CALIBRATED", "exempt": "LEVERS APPLIED", "profile": "PROFILE MEASURED", "map": "WORKSPACE MAPPED", "settings": "SETTINGS APPLIED", "add_trait": "NEW LEVER BUILT", "trait_edit": "LEVERS UPDATED", "goal_align": "GOAL ALIGNED", "goal_optimize": "GOAL TRAINED", "goal_reuse": "GOAL REUSED", "active": "ACTIVE LEVERS SET", "apply_settings": "LEVERS APPLIED"}
+TITLES = {"build": "BUILDING THE LEVER", "mix": "MIXING THE LEVERS", "layers": "CUTTING LAYERS", "layout": "PLACING THE LEVERS", "levers_as_set": "APPLYING LEVERS AS SET", "judge": "JUDGING THE LEVERS", "guard": "CHECKING COHERENCE", "rebuild": "REBUILDING THE LEVER LIST", "drop": "DROPPING A GOAL LEVER", "apply_settings": "APPLYING THE SETTINGS", "load": "LOADING", "convert": "CONVERTING TO GGUF", "lens download": "DOWNLOADING THE LENS", "workspace": "MAPPING THE WORKSPACE", "profile": "PROFILING THE PERSONALITY", "map": "MAPPING THE WORKSPACE", "measure": "MEASURING THE STEERED MODEL", "read_scale": "SCALING THE READING", "levers": "APPLYING LEVERS", "calibrate": "CALIBRATING LEVERS", "add_trait": "BUILDING THE NEW LEVER", "chat": "GENERATING", "plan": "PLANNING", "catalog": "SCANNING MODELS AND LENSES", "catalog_refresh": "SCANNING THE MODEL FOLDERS", "export": "EXPORTING", "unload": "UNLOADING", "reset_chat": "CLEARING THE DIALOGUE", "image_words": "READING THE IMAGES", "rewind_chat": "TAKING BACK THE LAST MESSAGE", "chat_pick": "KEEPING THE REPLY SHOWN", "align": "ALIGNING ON THE TARGETS", "preset_save": "SAVING THE PRESET", "preset_load": "LOADING THE PRESET", "system": "SETTING THE SYSTEM PROMPT", "fit": "TRAINING A LENS", "goal_check": "CHECKING THE GOAL", "goal_align": "ALIGNING ON THE GOAL", "goal_optimize": "TRAINING THE GOAL LEVER", "goal_reuse": "MEASURING THE REUSED LEVER", "goal_save": "SAVING THE GOAL", "goal_delete": "DELETING THE GOAL", "recalibrate": "RECALIBRATING LEVERS", "trait_edit": "EDITING LEVERS", "prefs": "SAVING SETTINGS", "settings": "APPLYING THE SETTINGS", "load_options": "SAVING LOAD OPTIONS", "exempt": "APPLYING LEVERS", "goal_as_lever": "MAKING A LEVER FROM THE GOAL", "active": "SETTING THE ACTIVE LEVERS"}
 
 
 def dark_title(hwnd):
@@ -996,7 +996,7 @@ class MainWindow(Frameless, QMainWindow):
 	def eva_goal_optimized(self, p):
 		self.sync_band.set_goal(None)
 		cl = p.get("closed")
-		self.sync_band.set_flash("GOAL TRAINED", f"CLOSES {cl:.0%} OF THE GAP" if cl is not None else "", theme.PHOSPHOR)
+		self.sync_band.set_flash("GOAL REUSED" if self.busy == "goal_reuse" else "GOAL TRAINED", f"CLOSES {cl:.0%} OF THE GAP" if cl is not None else "", theme.PHOSPHOR)
 		SFX.play("done")
 
 	def goal_pattern(self):
@@ -1340,7 +1340,7 @@ class MainWindow(Frameless, QMainWindow):
 	def planned_places(self):
 		out = {}
 		for i in self.todo_plan.items:
-			if i["state"] in ("pending", "running") and i["kind"] in ("goal_optimize", "goal_align") and (i.get("params") or {}).get("goal"):
+			if i["state"] in ("pending", "running") and i["kind"] in ("goal_optimize", "goal_align", "goal_reuse") and (i.get("params") or {}).get("goal"):
 				out["goal_" + i["params"]["goal"]] = i["params"].get("carrier") or "vector"
 		return out
 
@@ -1674,7 +1674,9 @@ class MainWindow(Frameless, QMainWindow):
 		if not m:
 			return
 		cur = self.drawer.lens.entry if self.drawer.lens.mode == "entry" else None
-		dlg = LensPicker(m, rank(self.lens_index, m), cur, self, self.ui.get("lens_dir") or "")
+		kin = relatives(m, self.catalog)
+		now = shared_lens(self.lens_index, m, config.load_settings().get("lens_family"))
+		dlg = LensPicker(m, rank(self.lens_index, m), cur, self, self.ui.get("lens_dir") or "", kin=kin, shared=now)
 		dlg.train.connect(lambda: QTimer.singleShot(0, self.open_trainer))
 		if not dlg.exec() or not dlg.choice:
 			return
@@ -1687,6 +1689,9 @@ class MainWindow(Frameless, QMainWindow):
 		if kind == "file":
 			self.ui["lens_dir"] = os.path.dirname(val).replace("\\", "/")
 		choices = self.ui.setdefault("lens_choice", {})
+		if dlg.whole_family() and kind in ("auto", "entry", "file"):
+			self.share_lens(m, kin, "" if kind == "auto" else val["key"] if kind == "entry" else "file:" + val)
+			return
 		if kind == "auto":
 			choices.pop(m["path"], None)
 		elif kind == "logit":
@@ -1697,6 +1702,25 @@ class MainWindow(Frameless, QMainWindow):
 			choices[m["path"]] = "file:" + val
 		self.save_ui()
 		self.plan_model(m["path"])
+
+	def share_lens(self, m, kin, key):
+		fam, choices = family(m), self.ui.setdefault("lens_choice", {})
+		links = {k: v for k, v in (config.load_settings().get("lens_family") or {}).items() if k != fam}
+		if key:
+			links[fam] = key
+		self.keep_setting("lens_family", links)
+		self.worker.light("prefs", lambda s, v=links: s.set_setting("lens_family", v))
+		choices.pop(m["path"], None)
+		self.save_ui()
+		self.set_lens_index(self.lens_index)
+		self.plan_model(m["path"])
+		if not key:
+			self.log.add(f"no lens is shared by the {fam.replace(':', ' · ')} family any more: each model uses its best match again", "ok")
+			return
+		self.log.add(f"lens shared by the {fam.replace(':', ' · ')} family, used at the next load of: " + (", ".join(x["file"] for x in [m] + kin if self.lens_choice_for(x)[0] == "auto" and (self.lens_choice_for(x)[1] or {}).get("shared")) or "none"), "ok")
+		apart = [x["file"] + (" (the one you chose for it)" if choices.get(x["path"]) else " (its own lens)") for x in [m] + kin if choices.get(x["path"]) or any(own_lens(e, x) for e in self.lens_index)]
+		if apart:
+			self.log.add("these keep another lens: " + ", ".join(apart))
 
 	def open_trainer(self):
 		m = self.drawer.current_model()
@@ -1762,7 +1786,8 @@ class MainWindow(Frameless, QMainWindow):
 
 	def set_lens_index(self, entries):
 		self.lens_index = entries or []
-		self.lens_best = {m["path"]: best(self.lens_index, m) for m in self.catalog if not m.get("error")}
+		links = config.load_settings().get("lens_family")
+		self.lens_best = {m["path"]: choose(self.lens_index, m, links) for m in self.catalog if not m.get("error")}
 		self.drawer.set_models(self.catalog, {k: v for k, v in self.lens_best.items() if v})
 
 	def ask_base(self, m):
@@ -2717,6 +2742,21 @@ class MainWindow(Frameless, QMainWindow):
 		self.keep_setting("optimize", opts)
 		self.plan_add("goal_optimize", f"TRAIN the goal {v.get('name') or v['id']}", lambda s, g=v["id"], o=opts: s.optimize_goal(g, o, self.worker.stop), {"goal": v["id"], "carrier": opts.get("carrier") or "vector"}, units=max(0.1, int(opts.get("steps") or 100) / 100))
 
+	def goal_sources(self):
+		path = (self.snap.get("info") or {}).get("path") if self.snap.get("loaded") else ""
+		m = next((x for x in self.catalog if path and x.get("path") == path), None)
+		return relatives(m, self.catalog) if m else []
+
+	def find_reuse(self, v):
+		self.worker.light("goal_offers", lambda s, g=v["id"]: s.goal_offers(g), "looking for trainings of this goal on other models")
+
+	def offer_reuse(self, res):
+		if self.goals_dlg is not None and self.goals_dlg.isVisible():
+			self.goals_dlg.show_offers(res)
+
+	def reuse_goal(self, gid, name, offer):
+		self.plan_add("goal_reuse", f"reuse the training of {offer['model']} for the goal {name}", lambda s, g=gid, f=offer["folder"]: s.reuse_goal(g, f, self.worker.stop), {"goal": gid, "carrier": offer.get("carrier") or "vector"})
+
 	def save_goal(self, v):
 		self.worker.light("goal_save", lambda s, v=dict(v): s.store_goal(v), f"save the goal {v.get('name') or ''}".strip())
 
@@ -2727,6 +2767,9 @@ class MainWindow(Frameless, QMainWindow):
 		name, res = p.get("name"), p.get("result")
 		if p.get("error"):
 			self.log.add(f"{name}: {p['error']}", "error")
+			return
+		if name == "goal_offers":
+			self.offer_reuse(res)
 			return
 		if name in ("catalog", "catalog_refresh") and isinstance(res, dict):
 			self.use_catalog(res, name == "catalog")
@@ -2805,6 +2848,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.goals_dlg.check.connect(lambda v: self.plan_add("goal_check", f"check the goal {v.get('name') or v['id']}", lambda s, g=v["id"]: s.check_goal(g, self.worker.stop), {"goal": v["id"]}))
 			self.goals_dlg.align.connect(lambda v: self.plan_add("goal_align", f"align on the goal {v.get('name') or v['id']}", lambda s, g=v["id"]: s.align_goal(g, self.worker.stop), {"goal": v["id"]}))
 			self.goals_dlg.optimize.connect(self.optimize_goal)
+			self.goals_dlg.reuse_wanted.connect(self.find_reuse)
+			self.goals_dlg.reuse.connect(self.reuse_goal)
 			self.goals_dlg.compare_changed.connect(self.set_goal_compare)
 			st = config.load_settings()
 			self.goals_dlg.compare.setChecked(bool(st.get("goal_compare", False)))
@@ -2816,6 +2861,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.goals_dlg.as_lever.connect(self.goal_as_lever)
 		self.goals_dlg.set_judge(self.judge_state, config.load_settings()["coherence"].get("judge", ""))
 		self.goals_dlg.set_busy(str(self.busy or "").startswith("goal_"))
+		self.goals_dlg.set_sources(self.goal_sources())
 		self.goals_dlg.set_twins(self.goal_twins())
 		self.goals_dlg.show()
 		self.goals_dlg.raise_()
@@ -3220,7 +3266,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.iris.set_fps(int(self.prefs.get("fps_busy", 30)) if self.busy else int(self.prefs.get("fps_idle", 60)))
 			if self.goals_dlg is not None:
 				self.goals_dlg.set_busy(str(self.busy or "").startswith("goal_"))
-			label = {"build": "BUILDING", "mix": "MIXING", "layers": "APPLYING", "layout": "PLACING", "judge": "JUDGING", "align": "ALIGNING", "calibrate": "CALIBRATING", "load": "LOADING", "unload": "UNLOADING", "chat": "LIVE", "profile": "PROFILING", "measure": "MEASURING", "levers": "APPLYING", "map": "MAPPING", "export": "EXPORTING", "goal_check": "CHECKING", "goal_align": "ALIGNING", "goal_optimize": "TRAINING", "recalibrate": "CALIBRATING", "trait_edit": "SAVING", "add_trait": "BUILDING", "apply_settings": "APPLYING", "system": "APPLYING", "active": "APPLYING", "exempt": "APPLYING", "rebuild": "REBUILDING", "drop": "APPLYING"}.get(self.busy, (self.busy or "").upper())
+			label = {"build": "BUILDING", "mix": "MIXING", "layers": "APPLYING", "layout": "PLACING", "judge": "JUDGING", "align": "ALIGNING", "calibrate": "CALIBRATING", "load": "LOADING", "unload": "UNLOADING", "chat": "LIVE", "profile": "PROFILING", "measure": "MEASURING", "levers": "APPLYING", "map": "MAPPING", "export": "EXPORTING", "goal_check": "CHECKING", "goal_align": "ALIGNING", "goal_optimize": "TRAINING", "goal_reuse": "MEASURING", "recalibrate": "CALIBRATING", "trait_edit": "SAVING", "add_trait": "BUILDING", "apply_settings": "APPLYING", "system": "APPLYING", "active": "APPLYING", "exempt": "APPLYING", "rebuild": "REBUILDING", "drop": "APPLYING"}.get(self.busy, (self.busy or "").upper())
 			self.header.job = p.get("label") or ""
 			if self.busy:
 				self.set_status(label, theme.ACCENT)
@@ -3551,7 +3597,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.refresh_iris()
 			cl = p.get("closed")
 			carrier = {"lora": "LoRA", "both": "vector + LoRA"}.get((p.get("trained") or {}).get("carrier"), "vector")
-			self.log.add(f"goal trained ({carrier}, L{p['layers'][0]}–L{p['layers'][-1]})" + (f", closes {cl:.0%} of the gap to the character" if cl is not None else ""), "ok")
+			moved = p.get("transferred") or {}
+			self.log.add(f"goal {'reused from ' + moved['from'] if self.busy == 'goal_reuse' else 'trained' + (' on the weights of ' + moved['from'] if moved else '')} ({carrier}, L{p['layers'][0]}–L{p['layers'][-1]})" + (f", closes {cl:.0%} of the gap to the character" if cl is not None else ""), "ok")
 			if dlg is not None:
 				dlg.set_optimized(p)
 			return

@@ -19,6 +19,7 @@ GROUPS = (
 STATE_FILES = (
 	(re.compile(r"^state\.json$"), "lever settings, profile, targets and options of this model"),
 	(re.compile(r"^levers\.npz$"), "built lever directions"),
+	(re.compile(r"^lens_.+$"), "state kept for another lens (comes back when that lens is used again)"),
 	(re.compile(r"^model\.json$"), "the model file this folder belongs to"),
 	(re.compile(r"^image_reads$"), "what this model saw in the images of the image levers (rebuilds them without the images)"),
 	(re.compile(r"^ref_pmean\.pt$"), "neutral reference of the profile"),
@@ -72,15 +73,6 @@ def listing(folder):
 		return []
 
 
-def model_of(folder, models, named):
-	own = MK.owner(folder)
-	same = [m for m in models if m.get("path") and own.get("path") and config.same_dir(m["path"], own["path"])]
-	if same:
-		return same[0]
-	twins = named.get(os.path.basename(folder)) or []
-	return twins[0] if len(twins) == 1 and not own else None
-
-
 def state_note(name):
 	return next((note for rx, note in STATE_FILES if rx.match(name)), "")
 
@@ -99,15 +91,13 @@ def lora_info(path, model, state, goals):
 	strengths = state.get("strengths") or {}
 	key = lid + ":lora" if lever.get("carrier") == "both" else lid
 	scale = float(strengths.get(key) or 0.0) or 1.0
-	return {"goal": goals.get(lid) or lid[len("goal_"):], "model": model.get("path", ""), "model_name": os.path.basename(model.get("path", "")), "arch": model.get("arch", ""), "scale": scale, "rank": (lever.get("lora") or {}).get("rank"), "carrier": lever.get("carrier", "lora")}
+	moved = (lever.get("transferred") or {}).get("from")
+	return {"goal": (goals.get(lid) or lid[len("goal_"):]) + (f" (from {moved})" if moved else ""), "model": model.get("path", ""), "model_name": os.path.basename(model.get("path", "")), "arch": model.get("arch", ""), "scale": scale, "rank": (lever.get("lora") or {}).get("rank"), "carrier": lever.get("carrier", "lora")}
 
 
 def states(models, loaded):
 	models = list(models)
-	named = {}
-	for m in models:
-		if m.get("path"):
-			named.setdefault(MK.base_key(m["path"], m.get("size") or 0), []).append(m)
+	named = MK.by_key(models)
 	goals = {"goal_" + g["id"]: g.get("name") or g["id"] for g in read_json(config.GOALS_PATH, []) if isinstance(g, dict) and g.get("id")}
 	live = MK.resolve(loaded) if loaded and os.path.isfile(loaded) else ""
 	out = []
@@ -115,7 +105,7 @@ def states(models, loaded):
 		if not os.path.isdir(d):
 			continue
 		key = os.path.basename(d)
-		m = model_of(d, models, named)
+		m = MK.model_of(d, models, named)
 		use = "the loaded model's state" if key == live else ""
 		kids = [entry(f, note=state_note(os.path.basename(f)), in_use=use if not os.path.basename(f).startswith("teach_") else "") for f in listing(d)]
 		state = read_json(os.path.join(d, "state.json"), {}) if any(LORA_FILE.match(os.path.basename(k["path"])) for k in kids) else {}

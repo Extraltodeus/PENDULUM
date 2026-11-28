@@ -206,6 +206,21 @@ def _packed(g, name, t):
 	return quantizable(t) and not name.startswith(DENSE_NAMES) and not any(k in name for k in KEEP_DENSE.get(g.arch, ()))
 
 
+def mismatch(a, b, n_layer):
+	if a.arch != b.arch:
+		return f"{b.arch} instead of {a.arch}"
+	def shapes(g):
+		out = {}
+		for name, t in g.tensors.items():
+			m = BLOCK.match(name)
+			if name == "token_embd.weight" or (m and int(m.group(1)) < n_layer and len(t.dims) == 2):
+				out[name] = tuple(int(d) for d in t.dims)
+		return out
+	sa, sb = shapes(a), shapes(b)
+	bad = sorted(n for n in set(sa) | set(sb) if sa.get(n) != sb.get(n))
+	return f"{len(bad)} weights differ, first {bad[0]}: {sb.get(bad[0])} instead of {sa.get(bad[0])}" if bad else ""
+
+
 def sizes(g, n_layer, nbytes=2, quant=False):
 	per, other, lookup = {}, 0, 0
 	for name, t in g.tensors.items():

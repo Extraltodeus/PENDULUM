@@ -3,6 +3,7 @@ import gc
 import hashlib
 import json
 import os
+import shutil
 import threading
 import time
 
@@ -10,7 +11,7 @@ import numpy as np
 import torch
 
 import config
-from engine.ggufio import summary as gguf_summary
+from engine.ggufio import GGUFFile, summary as gguf_summary
 from engine.gpus import plan_load, reserve_mibs
 from engine.llama import find_llama_dir, same_dir
 from engine.llamadist import find_bin, lib_file
@@ -19,12 +20,14 @@ from engine import stconvert, torchload
 from hypno import catalog
 from hypno import history as HI
 from hypno import modelkey as MK
+from hypno import transfer as TF
 from hypno import presets as PS
 from hypno.export import write_lora
 from hypno.layerset import layer_text
 from hypno.livelens import K as LENS_K, LiveLens
 from lens.lens import Lens, build_index, resolve_path
-from lens.match import best, lens_vram, score as lens_score
+from lens.fit import slug
+from lens.match import choose, family, lens_vram, score as lens_score
 from lens.readout import Readout, selfcheck
 from lens.vocab import masks
 from lens.workspace import analyze, detect_band
@@ -57,6 +60,7 @@ def _jsonable(x):
 PROFILE_MODES = ("write", "read", "read_write")
 LEVER_TYPES = ("words", "images", "goals")
 IMAGE_ROOM = 256
+LENS_FILES = ("levers.npz", "ref_pmean.pt", "state.json")
 OVERCOUNT = 1.5
 SEED_LOCK = 42
 READ_GAIN_DEFAULT = 1.6
@@ -137,6 +141,7 @@ class Session:
 		self.image_cache = {}
 		self.image_room = IMAGE_ROOM
 		self.profile_dir = ""
+		self.family = ""
 		self.persist_lock = threading.Lock()
 		self.live_lens = LiveLens(self)
 		self.probe = None
@@ -672,7 +677,7 @@ class Session:
 		if lens_entry == "auto":
 			if self.lens_index is None:
 				self.lens_index = self.index_lenses(online=False)
-			return best(self.lens_index, s)
+			return choose(self.lens_index, s, self.settings.get("lens_family"))
 		return lens_entry if isinstance(lens_entry, dict) else None
 
 	def plan_for(self, path, n_ctx=None, lens_entry="auto"):
@@ -775,14 +780,16 @@ class Session:
 		self.log(f"loading weights (ngl={plan.get('n_gpu_layers')}, split={plan.get('tensor_split') or 'auto'}, ctx={plan.get('n_ctx')})")
 		self.info = self.engine.load(path, plan, on_progress=on_progress, cancel=cancel)
 		self.plan = plan
-		self.claim_profile(path)
+		self.claim_profile(path, family(p["summary"]))
 		self.log(f"{self.info['name']} · {self.info['arch']} · {self.info['n_layer']} layers · d={self.info['n_embd']} · {self.info['quant']} · {self.info['load_seconds']} s")
 		self.strings = self.engine.vocab_strings()
 		self.word, self.english = masks(self.strings)
 		self.lens = None
 		if entry:
 			self.log(f"lens {entry['base']} ({entry.get('n_prompts') or '?'} prompts, {entry['source']})")
-			if not lens_score(entry, p["summary"]):
+			if entry.get("shared"):
+				self.log(f"the lens '{entry['base']}' is the one you chose for the models of this family: it was fitted on another of them, so it reads this one less exactly than its own lens would", "warn")
+			elif not lens_score(entry, p["summary"]):
 				self.log(f"the lens '{entry['base']}' only has the same shape as this model: it was fitted on another model, so readouts, the band and the profile may be wrong (train a lens for this model or use the logit lens)", "warn")
 			try:
 				path_lens = entry.get("path") if entry.get("path") and os.path.exists(entry["path"]) else None
@@ -816,6 +823,7 @@ class Session:
 		self.warm_up()
 		self.set_setting("last_model", path)
 		self.layout = self.layout_default()
+		self.swap_lens_state()
 		self.restore(keep)
 		self.emit("loaded", self.snapshot())
 		return self.info
@@ -855,7 +863,7 @@ class Session:
 			"workspace": self.workspace,
 			"band": self.band,
 			"summaries": self.summaries,
-			"levers": {tid: {"layers": lv["layers"], "shape": self.shape(lv), "sep": lv.get("sep", {}), "layout": lv.get("layout"), "gain": lv["gain"], "gen_mult": lv.get("gen_mult"), "reads_as": lv.get("reads_as", []), "reads_as_minus": lv.get("reads_as_minus", []), "kl": lv.get("kl"), "kind": lv.get("kind", "persona"), "closed": lv.get("closed"), "carrier": lv.get("carrier"), "rank": (lv.get("lora") or {}).get("rank")} for tid, lv in self.levers.items()},
+			"levers": {tid: {"layers": lv["layers"], "shape": self.shape(lv), "sep": lv.get("sep", {}), "layout": lv.get("layout"), "gain": lv["gain"], "gen_mult": lv.get("gen_mult"), "reads_as": lv.get("reads_as", []), "reads_as_minus": lv.get("reads_as_minus", []), "kl": lv.get("kl"), "kind": lv.get("kind", "persona"), "closed": lv.get("closed"), "carrier": lv.get("carrier"), "rank": (lv.get("lora") or {}).get("rank"), "transferred": lv.get("transferred")} for tid, lv in self.levers.items()},
 			"strengths": self.strengths,
 			"targets": self.targets,
 			"guard": self.guard_info(),
@@ -871,8 +879,9 @@ class Session:
 			**self.push_info(),
 		})
 
-	def claim_profile(self, path):
-		self.profile_dir, adopted = MK.claim(path)
+	def claim_profile(self, path, fam=""):
+		self.family = fam
+		self.profile_dir, adopted = MK.claim(path, fam)
 		if not adopted:
 			return
 		name, size = os.path.basename(path).lower(), os.path.getsize(path)
@@ -914,6 +923,24 @@ class Session:
 		known = {d["id"] for d in self.defs} | {GO.lever_id(g) for g in self.goals}
 		ok = {tid for tid, lv in (state.get("levers") or {}).items() if tid in known and lv.get("sig", signature(self.trait_by_id(tid) or {})) == signature(self.trait_by_id(tid) or {})}
 		return {"path": path, "strengths": {k: float(v) for k, v in (state.get("strengths") or {}).items() if GO.base_id(k) in ok and v}, "targets": {k: float(v) for k, v in (state.get("targets") or {}).items() if k in known}}
+
+	def swap_lens_state(self):
+		d = self.state_dir()
+		folder = lambda name: os.path.join(d, f"lens_{slug(name)}_{hashlib.sha1(name.encode('utf-8')).hexdigest()[:6]}")
+		old = MK.read_json(os.path.join(d, "state.json")).get("lens")
+		if old == self.lens.name:
+			return
+		away, back = folder(old) if old else "", folder(self.lens.name)
+		kept = os.path.isfile(os.path.join(back, "state.json"))
+		for src, dst in ((d, away), (back, d)):
+			if not src or not dst or not os.path.isfile(os.path.join(src, "state.json")):
+				continue
+			os.makedirs(dst, exist_ok=True)
+			for n in LENS_FILES:
+				if os.path.isfile(os.path.join(src, n)):
+					config.swap(os.path.join(src, n), os.path.join(dst, n))
+		if old:
+			self.log(f"the lens changed: what was saved with '{old}' is kept for when you use it again" + (f", what was saved with '{self.lens.name}' is back" if kept else f"; '{self.lens.name}' starts from scratch (levers are built again, trained goals stay with the other lens)"), "warn")
 
 	def restore(self, keep=True):
 		path = os.path.join(self.state_dir(), "state.json")
@@ -2834,8 +2861,23 @@ class Session:
 		gc.collect()
 		torch.cuda.empty_cache()
 
-	def torch_model(self, first=1, cfg=None):
-		path = self.info["path"]
+	def train_source(self, source, cancel=None):
+		if not source or config.same_dir(source, self.info["path"]):
+			return ""
+		if not os.path.exists(source):
+			raise RuntimeError(f"the model to train on is gone: {source}")
+		path = self.convert_source(source, cancel) if stconvert.is_source(source) else source
+		g = GGUFFile(path, self.llama_dir())
+		try:
+			bad = torchload.mismatch(self.engine.gguf, g, self.engine.n_layer)
+		finally:
+			g.close()
+		if bad:
+			raise RuntimeError(f"{os.path.basename(path)} cannot stand in for {self.info['name']}: {bad}")
+		return path
+
+	def torch_model(self, first=1, cfg=None, source=""):
+		path = source or self.info["path"]
 		if self.judge_engine is not None and self.judge_engine.loaded:
 			self.log("unloading the judge while training (it reloads on the next check)")
 			self.judge_engine.unload()
@@ -2843,7 +2885,7 @@ class Session:
 			if self.coh is not None:
 				self.coh.judge = None
 			self.set_judge_state(state="off", name=os.path.basename(self.coh_settings()["judge"] or ""), reason="unloaded for training")
-		need = self.train_need(first, cfg)
+		need = self.train_need(first, cfg, source)
 		if self.torch_net is not None and self.torch_net[0] == (path, need["mode"]):
 			return self.torch_net[1]
 		self.free_torch()
@@ -2887,8 +2929,13 @@ class Session:
 	def slower(self, plan, ideal):
 		return ideal is not None and (plan is None or ideal["cost"] < plan["cost"] * 0.98)
 
-	def train_need(self, first, cfg=None):
-		return torchload.need(self.engine.gguf, self.engine.n_layer, int(self.info["n_embd"]), int(first), {**OPT.DEFAULTS, **(cfg or {})})
+	def train_need(self, first, cfg=None, source=""):
+		g = GGUFFile(source, self.llama_dir()) if source else self.engine.gguf
+		try:
+			return torchload.need(g, self.engine.n_layer, int(self.info["n_embd"]), int(first), {**OPT.DEFAULTS, **(cfg or {})})
+		finally:
+			if source:
+				g.close()
 
 	def reserves(self):
 		n = torch.cuda.device_count() if torch.cuda.is_available() else 0
@@ -2947,12 +2994,49 @@ class Session:
 			cfg["layers"] = OPT.LAYER_DEFAULT[cfg["carrier"]]
 		lid = GO.lever_id(goal)
 		trait = GO.as_trait(goal)
+		source = self.train_source((options or {}).get("source"), stop)
 		self.ensure_band(stop)
 		layers = OPT.window(self.band, self.engine.n_layer, cfg["layers"], int(cfg["width"]))
-		need = self.train_need(layers[0], cfg)
+		need = self.train_need(layers[0], cfg, source)
 		room = self.train_room()
 		if torchload.train_plan(need, {i: v + 2**29 for i, v in room.items()}) is None:
 			raise RuntimeError(self.train_short(need, room))
+		pairs, match = self.teach(goal, cfg, stop)
+		if not pairs:
+			return None
+		t = time.time()
+		prompt_ids = {p["prompt"]: self.engine.chat_tokens(OPT.msgs(p["prompt"])) for p in pairs}
+		kl_ids = self.engine.text_tokens(LV.KL_TEXT)[:160]
+		what = {"vector": "goal vector", "lora": f"goal LoRA (rank {cfg['rank']})", "both": f"goal vector + LoRA (rank {cfg['rank']})"}[cfg["carrier"]]
+		try:
+			if source:
+				self.log(f"goal '{goal['name']}': training on the weights of {os.path.basename(source)}; the answers to learn come from {self.info['name']}, and the result is measured on it")
+			model = self.torch_model(layers[0], cfg, source)
+			self.log(f"goal '{goal['name']}': training the {what} on L{layers[0]}–L{layers[-1]} ({cfg['steps']} steps, preservation ×{cfg['lam']:g})…")
+
+			def on_step(i, n, ce, kl):
+				self.emit("progress", {"task": f"goal:{gid}", "value": 0.25 + 0.65 * (i + 1) / n})
+				if i % 10 == 0 or i == n - 1:
+					self.emit("goal_step", {"goal": gid, "step": i + 1, "steps": n, "ce": ce, "kl": kl})
+
+			out = OPT.distill(model, pairs, lambda p: prompt_ids[p], kl_ids, layers, cfg, stop=stop, on_step=on_step)
+		finally:
+			model = None
+			if not cfg.get("keep_torch") or self.parked:
+				self.free_torch()
+			self.unpark()
+		if out is None:
+			self.resteer()
+			return None
+		res, hist = out
+		lever = self.trained_lever(lid, res, layers, cfg, signature(trait), goal["name"])
+		lever["trained"] = {"steps": cfg["steps"], "lam": cfg["lam"], "layers": cfg["layers"], "carrier": cfg["carrier"], "rank": cfg["rank"] if cfg["carrier"] != "vector" else None, "ce": hist[-1][0], "kl_train": hist[-1][1], "seconds": round(time.time() - t, 1), "pairs": len(pairs), "teacher_match": match}
+		if source:
+			lever["transferred"] = {"from": os.path.basename(source), "how": "trained on its weights"}
+		return self.settle_goal(goal, lid, lever, pairs, f"{what} trained in {time.time() - t:.0f} s", ": the LoRA carrier learns this kind of goal better" if cfg["carrier"] == "vector" else ": try more steps or more preservation", stop)
+
+	def teach(self, goal, cfg, stop=None):
+		gid = goal["id"]
 		pick_on = int(cfg.get("draws") or 0) > int(cfg["samples"]) and bool(self.coh_settings()["judge"])
 		key = self.teach_key(goal, cfg)
 		pairs, pick = self.cached_pairs(goal, key, pick_on)
@@ -2972,35 +3056,56 @@ class Session:
 			pairs = OPT.teacher(self.engine, items, GO.system(goal), cfg, stop, on_progress=lambda v: self.emit("progress", {"task": f"goal:{gid}", "value": 0.2 * v}), pick=pick)
 			if not pairs:
 				self.resteer()
-				return None
+				return None, None
 			kept = [p["score"] for p in pairs if p.get("key")]
 			if pick and kept:
 				self.log(f"goal '{goal['name']}': the kept teaching answers match the goal at {float(np.mean(kept)):.0%} (judge)")
 			self.keep_pairs(goal, key, pick is not None, pairs)
-		t = time.time()
-		prompt_ids = {p["prompt"]: self.engine.chat_tokens(OPT.msgs(p["prompt"])) for p in pairs}
-		kl_ids = self.engine.text_tokens(LV.KL_TEXT)[:160]
-		what = {"vector": "goal vector", "lora": f"goal LoRA (rank {cfg['rank']})", "both": f"goal vector + LoRA (rank {cfg['rank']})"}[cfg["carrier"]]
-		try:
-			model = self.torch_model(layers[0], cfg)
-			self.log(f"goal '{goal['name']}': training the {what} on L{layers[0]}–L{layers[-1]} ({cfg['steps']} steps, preservation ×{cfg['lam']:g})…")
+		return pairs, float(np.mean(kept)) if pick and kept else None
 
-			def on_step(i, n, ce, kl):
-				self.emit("progress", {"task": f"goal:{gid}", "value": 0.25 + 0.65 * (i + 1) / n})
-				if i % 10 == 0 or i == n - 1:
-					self.emit("goal_step", {"goal": gid, "step": i + 1, "steps": n, "ce": ce, "kl": kl})
+	def goal_offers(self, gid):
+		self.need_model()
+		goal = self.goal(gid)
+		sig = signature(GO.as_trait(goal))
+		lid = GO.lever_id(goal)
+		models = catalog.scan(self.model_dirs(), self.llama_dir(), self.settings.get("st_refs") or {})
+		found = TF.offers(lid, self.family, self.state_dir(), models)
+		return {"goal": gid, "name": goal["name"], "own": (self.levers.get(lid) or {}).get("kind") == "optimized", "offers": [dict(o, stale=o["sig"] != sig) for o in found]}
 
-			out = OPT.distill(model, pairs, lambda p: prompt_ids[p], kl_ids, layers, cfg, stop=stop, on_step=on_step)
-		finally:
-			model = None
-			if not cfg.get("keep_torch") or self.parked:
-				self.free_torch()
-			self.unpark()
-		if out is None:
-			self.resteer()
+	def reuse_goal(self, gid, folder, stop=None):
+		goal = self.goal(gid)
+		lid = GO.lever_id(goal)
+		offer = next((o for o in self.goal_offers(gid)["offers"] if config.same_dir(o["folder"], folder)), None)
+		if offer is None:
+			raise RuntimeError("this training is not there any more, or its model has another architecture, number of layers or width")
+		if offer["stale"]:
+			raise RuntimeError(f"the training of {offer['model']} was made for another text of the goal '{goal['name']}': TRAIN it here, or train it again there")
+		if offer["lora"]:
+			try:
+				self.engine.lora(offer["lora"])
+			except RuntimeError as exc:
+				raise RuntimeError(f"llama.cpp refuses the LoRA of {offer['model']} on {self.info['name']} ({exc}): nothing was changed") from exc
+			self.engine.drop_lora(offer["lora"])
+		lever = TF.read_lever(offer, lid)
+		self.ensure_band(stop)
+		self.log(f"goal '{goal['name']}': reusing the {GO.carrier_name(lever)} trained on {offer['model']} (its file there is only copied); {self.info['name']} writes its own teaching answers to measure it")
+		cfg = {**OPT.DEFAULTS, **(self.settings.get("optimize") or {})}
+		pairs, _match = self.teach(goal, cfg, stop)
+		if not pairs:
 			return None
-		res, hist = out
-		lever = self.trained_lever(lid, res, layers, cfg, signature(trait), goal["name"])
+		check(stop)
+		if offer["lora"]:
+			fname = f"{lid}.lora.gguf"
+			path = os.path.join(self.state_dir(), fname)
+			self.engine.drop_lora(path)
+			with open(offer["lora"], "rb") as src, config.writing(path, "wb") as dst:
+				shutil.copyfileobj(src, dst)
+			lever["lora"] = dict(lever["lora"], file=fname)
+		lever["transferred"] = {"from": offer["model"], "how": "reused as it is", "closed": offer["closed"], "kl": offer["kl"]}
+		return self.settle_goal(goal, lid, lever, pairs, f"{GO.carrier_name(lever)} of {offer['model']} measured on {self.info['name']}", ": TRAIN it on this model instead", stop)
+
+	def settle_goal(self, goal, lid, lever, pairs, done, hint, stop=None):
+		gid = goal["id"]
 		self.levers[lid] = lever
 		full = LV.unit_vectors(lever)
 		if lever.get("lora"):
@@ -3009,18 +3114,17 @@ class Session:
 			self.probe = LV.KLProbe(self.engine, self.readout)
 		lever["kl"] = self.probe.kl(full)
 		lever["closed"] = OPT.closed(self.engine, pairs, full)
-		lever["trained"] = {"steps": cfg["steps"], "lam": cfg["lam"], "layers": cfg["layers"], "carrier": cfg["carrier"], "rank": cfg["rank"] if cfg["carrier"] != "vector" else None, "ce": hist[-1][0], "kl_train": hist[-1][1], "seconds": round(time.time() - t, 1), "pairs": len(pairs), "teacher_match": float(np.mean(kept)) if pick and kept else None}
 		self.strengths[lid] = 1.0
 		if lever.get("carrier") == "both":
 			self.strengths[GO.lora_key(lid)] = 1.0
 		else:
 			self.strengths.pop(GO.lora_key(lid), None)
-		self.emit("lever", _jsonable({"id": lid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever["gen_mult"], "reads_as": lever["reads_as"], "reads_as_minus": lever["reads_as_minus"], "sep": {}, "kind": "optimized", "carrier": lever["carrier"], "closed": lever["closed"], "rank": (lever.get("lora") or {}).get("rank")}))
-		closed = lever["closed"]
+		self.emit("lever", _jsonable({"id": lid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever["gen_mult"], "reads_as": lever["reads_as"], "reads_as_minus": lever["reads_as_minus"], "sep": {}, "kind": "optimized", "carrier": lever["carrier"], "closed": lever["closed"], "rank": (lever.get("lora") or {}).get("rank"), "transferred": lever.get("transferred")}))
+		closed, moved = lever["closed"], lever.get("transferred") or {}
 		if (closed is not None and closed < 0.15) or lever["kl"] > 0.5:
-			self.log(f"goal '{goal['name']}': the {what} did not take" + (f", it closes only {closed:.0%} of the gap" if closed is not None and closed < 0.15 else "") + (f", it drifts on neutral text (KL {lever['kl']:.2f})" if lever["kl"] > 0.5 else "") + (": the LoRA carrier learns this kind of goal better" if cfg["carrier"] == "vector" else ": try more steps or more preservation"), "warn")
-		self.log(f"goal '{goal['name']}': {what} trained in {time.time() - t:.0f} s" + (f", closes {closed:.0%} of the gap to the character" if closed is not None else "") + f" · KL on neutral text {lever['kl']:.2f}" + (f" · reads as: {' '.join(s.strip() for s in lever['reads_as'][:6])}" if lever["reads_as"] else ""), "ok")
-		self.emit("goal_optimized", _jsonable({"goal": gid, "lever": lid, "closed": closed, "kl": lever["kl"], "layers": layers, "trained": lever["trained"]}))
+			self.log(f"goal '{goal['name']}': the {GO.carrier_name(lever)} did not take" + (f", it closes only {closed:.0%} of the gap" if closed is not None and closed < 0.15 else "") + (f", it drifts on neutral text (KL {lever['kl']:.2f})" if lever["kl"] > 0.5 else "") + hint, "warn")
+		self.log(f"goal '{goal['name']}': {done}" + (f", closes {closed:.0%} of the gap to the character" if closed is not None else "") + (f" ({moved['closed']:.0%} on {moved['from']})" if moved.get("closed") is not None else "") + f" · KL on neutral text {lever['kl']:.2f}" + (f" · reads as: {' '.join(s.strip() for s in lever['reads_as'][:6])}" if lever["reads_as"] else ""), "ok")
+		self.emit("goal_optimized", _jsonable({"goal": gid, "lever": lid, "closed": closed, "kl": lever["kl"], "layers": lever["layers"], "trained": lever.get("trained") or {}, "transferred": lever.get("transferred")}))
 		self.apply_levers()
 		return self.check_goal(gid, stop)
 

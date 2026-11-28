@@ -70,6 +70,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `livelens.py` | `LiveLens`: what the lens grid needs per token (top 10 per layer, English by cosine, projection on unmeasured levers) |
 | `lorakeys.py` | LoRA layer name styles (pure Python) |
 | `catalog.py` | Model scan (GGUF and safetensors sources) |
+| `transfer.py` | Goal trainings of other models of the same family: what can be reused (`offers`), reading it (`read_lever`) |
 | `modelkey.py` | Which profile folder belongs to which model file: name + size, plus a content fingerprint when two models share them (`model.json` in the folder) |
 | `presets.py` | Presets files |
 | `layerset.py` | Layer lists as text (`L3–L5, L9`) and the export suffix (`_L3-5_9off`) |
@@ -124,6 +125,9 @@ This file says where things live. It does not explain the logic: read the code f
 - **No OpenGL surface in the window**: the iris is rendered off screen, then drawn as raster.
 - **Threads**: event payloads are shared with the engine thread, `deepcopy` on reception.
 - **Persistence**: every save goes through `config.writing` / `config.write_json` (own tmp file, then `config.swap`, which retries while Windows holds the file); `np.load` inside a `with`. Settings are changed only through `config.change_settings` (`Session.change_settings`, `MainWindow.keep_setting`): read, change and write under `config.WRITE_LOCK`, from what is on disk. `Session.persist` has its own lock.
+- **Model families** (`match.family`): sources for TRAIN and TRAIN A LENS, shared lens (`settings` `lens_family`), reusable trainings. `match.choose` is the only automatic lens choice (window and session): own lens, family lens, best name match. `torchload.mismatch` checks the real shapes before training on another model.
+- **Goal levers**: `Session.teach` makes or reuses the teaching answers, `Session.settle_goal` measures on the loaded model whatever made the lever (TRAIN, TRAIN ON, REUSE); `lever["transferred"]` says where it comes from.
+- **Saved state per lens**: `Session.swap_lens_state` moves `LENS_FILES` to `lens_<name>` inside the profile when the lens changes, and brings them back.
 - **No measurable lever**: `TraitScorer.ids` can be empty; `profile.grid` and `_axis_best` handle it.
 - **`levers.VERSION`**: bump it when the extraction algorithm changes.
 - **Sliders**: they carry the user's intent, events never rewrite them; `applied` is informative.

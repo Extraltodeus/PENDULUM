@@ -135,6 +135,11 @@ def lever_id(goal):
 LORA = ":lora"
 
 
+def carrier_name(lever):
+	rank = (lever.get("lora") or {}).get("rank")
+	return {"lora": f"goal LoRA (rank {rank})", "both": f"goal vector + LoRA (rank {rank})"}.get(lever.get("carrier"), "goal vector")
+
+
 def lora_key(tid):
 	return tid + LORA
 
