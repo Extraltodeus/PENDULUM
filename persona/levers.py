@@ -46,7 +46,7 @@ def system_prompt(trait, pole):
 	return f"You are completely {adj}. You think, talk and behave in a {adj} way, and you naturally use words like: {words}. Stay fully in character in every answer."
 
 
-def extract(engine, trait, band, max_tokens=40, seed=11, stop=None, on_progress=None, prompts=None):
+def extract(engine, trait, band, max_tokens=40, seed=11, stop=None, on_progress=None, prompts=None, on_reply=None):
 	lo, hi = band
 	prompts = prompts or CONTRAST_PROMPTS
 	layers = list(range(max(1, lo - 2), min(engine.n_layer - 1, hi) + 1))
@@ -63,6 +63,8 @@ def extract(engine, trait, band, max_tokens=40, seed=11, stop=None, on_progress=
 				return None
 			toks = engine.chat_tokens([{"role": "system", "content": sysmsg}, {"role": "user", "content": prompt}])
 			r = engine.generate(toks, {"temperature": 0.7, "top_p": 0.9, "top_k": 40, "repeat_penalty": 1.05, "max_tokens": max_tokens}, capture_layers=layers, seed=seed + i)
+			if on_reply:
+				on_reply(pole, sysmsg, prompt, r["text"])
 			if i < 2:
 				samples.setdefault(pole, []).append(r["text"][:220])
 			if r["steps"]:

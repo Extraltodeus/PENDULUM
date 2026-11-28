@@ -47,6 +47,7 @@ UI_PATH = os.path.join(config.DATA_DIR, "ui.json")
 ROW_H = {"top": 550, "middle": 156, "bottom": 290}
 SYNC_PANELS = (("sync_ratio", "SYNCHRO RATIO", "info", 0), ("sync_waves", "SYNC WAVES", "sine", 3), ("sync_graph", "SYNC GRAPH", "graph", 2))
 TRACE_LINKS = (
+	("build", ("build",), re.compile(r"^extracting the '", re.I)),
 	("guard", ("guard",), re.compile(r"checking coherence|^coherence \d|levers only lowered|^blame:|^worst lever:|^INDIVIDUAL: (checking|coherence)|^scaling the levers|coherence guard cut|^JUDGE: (checking|coherence)", re.I)),
 	("calibration", ("calibration",), re.compile(r"^calibrating '|strength 1 = ", re.I)),
 	("judge", ("judge",), re.compile(r"^judge (ready|rejected)|rates word salad", re.I)),

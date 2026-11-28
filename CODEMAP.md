@@ -70,6 +70,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `livelens.py` | `LiveLens`: what the lens grid needs per token (top 10 per layer, English by cosine, projection on unmeasured levers) |
 | `lorakeys.py` | LoRA layer name styles (pure Python) |
 | `catalog.py` | Model scan (GGUF and safetensors sources) |
+| `buildtrace.py` | `BuildTrace`: the TRACE entry of a lever build (replies, images, skipped files, error), fed by `Session.extract_lever` |
 | `transfer.py` | Goal trainings of other models of the same family: what can be reused (`offers`), reading it (`read_lever`) |
 | `modelkey.py` | Which profile folder belongs to which model file: name + size, plus a content fingerprint when two models share them (`model.json` in the folder) |
 | `presets.py` | Presets files |

@@ -10,10 +10,10 @@ import config
 from hypno.layerset import layer_text
 from persona import layout as LO
 from ui import theme
-from ui.widgets import EvaDialog, button, tab_focus
+from ui.widgets import EvaDialog, FlowLayout, button, tab_focus
 
-KINDS = {"measure": "JUDGE TESTS", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "JUDGE SELF-TEST", "goal": "GOAL CHECKS", "align": "ALIGNMENT", "matrix": "LEVER EFFECTS", "read_gain": "READ SCALE", "goal_scan": "GOAL READING", "layers": "LAYERS", "layout": "LEVER LAYOUT", "aim": "AIM SEARCH"}
-SHORT = {"measure": "TEST", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "SELF-TEST", "goal": "GOAL", "align": "ALIGN", "matrix": "EFFECTS", "read_gain": "READ SCALE", "goal_scan": "READ GOAL", "layers": "LAYERS", "layout": "LAYOUT", "aim": "AIM"}
+KINDS = {"build": "LEVER BUILD", "measure": "JUDGE TESTS", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "JUDGE SELF-TEST", "goal": "GOAL CHECKS", "align": "ALIGNMENT", "matrix": "LEVER EFFECTS", "read_gain": "READ SCALE", "goal_scan": "GOAL READING", "layers": "LAYERS", "layout": "LEVER LAYOUT", "aim": "AIM SEARCH"}
+SHORT = {"build": "BUILD", "measure": "TEST", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "SELF-TEST", "goal": "GOAL", "align": "ALIGN", "matrix": "EFFECTS", "read_gain": "READ SCALE", "goal_scan": "READ GOAL", "layers": "LAYERS", "layout": "LAYOUT", "aim": "AIM"}
 LEVELS = {"1": "sensible", "2": "absurd but grammatical", "3": "broken", "4": "word salad"}
 
 
@@ -31,8 +31,51 @@ def tone(v, good=0.65, bad=0.4):
 	return theme.OK if v >= good else (theme.WARN if v >= bad else theme.ERR)
 
 
+def build_parts(e):
+	done, total = len(e.get("replies") or []), e.get("total") or 0
+	imgs = (e.get("images") or {}).values()
+	seen, every = sum(i["read"] + i["reused"] for i in imgs), sum(i["total"] for i in imgs)
+	out = [f"{seen} of {every} images"] if every else []
+	if total:
+		out.append(f"{done} replies" if done == total else f"{done} of {total} replies")
+	if e.get("skipped"):
+		out.append(f"{len(e['skipped'])} skipped")
+	return out
+
+
+def render_build(e, mute):
+	state, color = {"running": ("RUNNING", theme.NEON), "extracted": ("READ", theme.NEON), "done": ("BUILT", theme.OK), "stopped": ("STOPPED", theme.WARN), "failed": ("FAILED", theme.ERR)}.get(e.get("state"), ("", theme.MUTED))
+	out = [f"<p><span style='color:{color}'>{state}</span> {mute(' · '.join(build_parts(e)))}" + (f"<br><span style='color:{theme.ERR}'>{esc(e.get('error'))}</span>" if e.get("error") else "") + "</p>"]
+	if e.get("reads_as"):
+		layers = e.get("layers") or [0]
+		words = lambda key: esc(" ".join(w.strip() for w in e.get(key) or []))
+		out.append(f"<p>{mute(f'L{layers[0]}–L{layers[-1]} · the lens reads the + side as')} {words('reads_as')}<br>{mute('and the − side as')} {words('reads_as_minus')}</p>")
+	for pole, sign in (("plus", "+"), ("minus", "−")):
+		img = (e.get("images") or {}).get(pole) or {}
+		rows = [r for r in e.get("replies") or [] if r.get("pole") == pole]
+		skipped = [s for s in e.get("skipped") or [] if s.get("pole") == pole]
+		if not (img.get("total") or rows):
+			continue
+		out.append(f"<p style='margin-top:14px'><span style='color:{theme.ACCENT}'>{sign} SIDE</span></p>")
+		if img.get("total"):
+			reused = f", {img['reused']} reused from earlier readings" if img["reused"] else ""
+			out.append(f"<p>{mute('images: ' + str(img['read']) + ' read now' + reused + ' · of ' + str(img['total']) + ' (the model only looks at them, it writes nothing)')}</p>")
+		for s in skipped:
+			out.append(f"<p><span style='color:{theme.WARN}'>skipped</span> {esc(s.get('path'))}<br>{mute(esc(s.get('why')))}</p>")
+		if rows:
+			out.append(f"<p>{mute('told:')} {esc((e.get('told') or {}).get(pole))}</p>")
+		for r in rows:
+			out.append(f"<p><span style='color:{theme.TEXT}'>{esc(r.get('prompt'))}</span><br><span style='color:#d8d4cd'>{esc(r.get('reply')) or mute('(empty)')}</span></p>")
+	if e.get("replies"):
+		out.append(f"<p>{mute('replies are cut at 40 tokens on purpose: the lever is what sets the inner state of the + replies apart from that of the − ones')}</p>")
+	return "".join(out)
+
+
 def headline(e):
 	k = e.get("kind")
+	if k == "build":
+		state = {"running": "building… ", "extracted": "choosing its layers… ", "stopped": "stopped ", "failed": "failed "}.get(e.get("state"), "")
+		return f"'{e.get('lever')}' {state}· " + " · ".join(build_parts(e))
 	if k == "measure" and e.get("stopped"):
 		return "stopped before the end"
 	if k == "measure" and e.get("running"):
@@ -83,7 +126,7 @@ class TraceDialog(EvaDialog):
 		self.shown = []
 		lay = QVBoxLayout(self)
 		lay.setSpacing(6)
-		lay.addWidget(self.frameless("TRACE", "EVERY TEST OF THE JUDGE, ITS ANSWERS AND WHAT IT DECIDED"))
+		lay.addWidget(self.frameless("TRACE", "HOW EACH LEVER WAS BUILT, EVERY TEST OF THE JUDGE AND WHAT IT DECIDED"))
 		top = QHBoxLayout()
 		self.search = QLineEdit()
 		self.search.setFont(theme.mono(8.5))
@@ -91,6 +134,7 @@ class TraceDialog(EvaDialog):
 		self.search.textChanged.connect(self.fill)
 		top.addWidget(self.search, 1)
 		self.kinds = {}
+		filters = FlowLayout(gap=10, right=False)
 		for k, label in KINDS.items():
 			c = QCheckBox(label.lower())
 			tab_focus(c)
@@ -98,12 +142,13 @@ class TraceDialog(EvaDialog):
 			c.setChecked(True)
 			c.toggled.connect(self.fill)
 			self.kinds[k] = c
-			top.addWidget(c)
+			filters.addWidget(c)
 		self.count = QLabel("")
 		self.count.setFont(theme.mono(8))
 		self.count.setStyleSheet(f"color: {theme.MUTED};")
 		top.addWidget(self.count)
 		lay.addLayout(top)
+		lay.addLayout(filters)
 		split = QSplitter(Qt.Orientation.Horizontal)
 		self.quiet = False
 		self.list = QListWidget()
@@ -178,10 +223,11 @@ class TraceDialog(EvaDialog):
 		self.list.clear()
 		for e in self.shown:
 			k = e.get("kind")
+			lost = k == "build" and (e.get("state") == "failed" or e.get("skipped"))
 			v = e.get("coherence") if k in ("measure", "guard") else (e.get("match") if k == "goal" else None)
 			it = QListWidgetItem(f"{time.strftime('%H:%M:%S', time.localtime(e.get('t', 0)))}  {SHORT.get(k, k):<11} {headline(e)}")
 			it.setToolTip((e.get("context") or "") + ("\n" + headline(e)))
-			it.setForeground(theme.qc(tone(v) if v is not None else (theme.TEXT if k != "judge" else (theme.OK if e.get("accepted") else theme.ERR))))
+			it.setForeground(theme.qc((theme.ERR if e["state"] == "failed" else theme.WARN) if lost else tone(v) if v is not None else (theme.TEXT if k != "judge" else (theme.OK if e.get("accepted") else theme.ERR))))
 			self.list.addItem(it)
 		row = next((i for i, e in enumerate(self.shown) if e is cur), -1)
 		if self.shown and (row < 0 or (keep_last and follow and cur is last)):
@@ -217,7 +263,7 @@ class TraceDialog(EvaDialog):
 
 	def show_entry(self, _i=-1):
 		e = self.current()
-		self.view.setHtml(self.render(e) if e is not None else f'<p style="color:{theme.MUTED}">nothing yet: the events show up as the levers are applied, calibrated or checked by the judge</p>')
+		self.view.setHtml(self.render(e) if e is not None else f'<p style="color:{theme.MUTED}">nothing yet: the events show up as the levers are built, applied, calibrated or checked by the judge</p>')
 
 	def render(self, e):
 		k = e.get("kind")
@@ -227,6 +273,8 @@ class TraceDialog(EvaDialog):
 			out.append(f"<p><span style='color:{theme.ERR}'>LAYERS CUT</span> {mute('the levers did not act on ' + esc(layer_text(e['layers_off'])) + ' (WORKSPACE)')}</p>")
 		if e.get("layout") and k != "layout":
 			out.append(f"<p><span style='color:{theme.NEON}'>LAYOUT</span> {mute(esc(LO.text(e['layout'])))}</p>")
+		if k == "build":
+			return "".join(out) + render_build(e, mute)
 		if k == "aim":
 			c = e.get("chosen") or {}
 			rows = "".join(f"<tr><td>L{t['layers'][0]}–L{t['layers'][-1]}</td><td>{len(t['layers'])}</td><td>{t['moved']:+.3f}</td><td>{t['others']:.3f}</td><td>{'<b>' if t['layers'] == c.get('layers') else ''}{t['score']:+.3f}{'</b>' if t['layers'] == c.get('layers') else ''}</td></tr>" for t in sorted(e.get("tried") or [], key=lambda t: (t["layers"][0], len(t["layers"]))))

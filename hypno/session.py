@@ -19,6 +19,7 @@ from engine.runtime import LORA, Engine
 from engine import stconvert, torchload
 from hypno import catalog
 from hypno import history as HI
+from hypno.buildtrace import BuildTrace
 from hypno import modelkey as MK
 from hypno import transfer as TF
 from hypno import presets as PS
@@ -1350,12 +1351,13 @@ class Session:
 		t = time.time()
 		self.engine.set_steering(None)
 		progress = lambda p: self.emit("progress", {"task": f"lever:{tid}", "value": p})
-		if IW.is_mixed(trait):
-			ex = self.mixed_extract(trait, stop, progress)
-		elif IW.has_images(trait):
-			ex = self.image_extract(trait, stop, progress)
-		else:
-			ex = LV.extract(self.engine, trait, self.band, stop=stop, on_progress=progress, prompts=trait.get("prompts"))
+		build = BuildTrace(lambda **d: self.trace("build", **d), trait)
+		try:
+			ex = self.extract_lever(trait, build, stop, progress)
+		except Exception as exc:
+			build.failed(exc)
+			raise
+		build.end("stopped" if ex is None else "extracted")
 		if ex is None:
 			return None
 		lever = {"layers": [], "dirs": dict(ex["dirs"]), "norm": dict(ex["norm"]), "sep": {l: ex["sep"][l] for l in ex["sep"]}, "samples": ex["samples"], "sig": signature(trait), "layout": LO.key(self.layout)}
@@ -1366,6 +1368,7 @@ class Session:
 		center = layers[len(layers) // 2]
 		lever["reads_as"] = LV.reads_as(self.readout, ex["dirs"][center], center, ex["norm"][center], self.strings)
 		lever["reads_as_minus"] = LV.reads_as(self.readout, -ex["dirs"][center], center, ex["norm"][center], self.strings)
+		build.end("done", layers=layers, reads_as=lever["reads_as"], reads_as_minus=lever["reads_as_minus"])
 		if self.probe is None:
 			self.probe = LV.KLProbe(self.engine, self.readout)
 		lever["gain"], lever["kl"] = LV.calibrate(self.probe, lever)
@@ -1609,20 +1612,32 @@ class Session:
 			self.strengths = prev
 			raise
 
-	def mixed_extract(self, trait, stop, progress):
+	def extract_lever(self, trait, build, stop, progress):
+		if IW.is_mixed(trait):
+			return self.mixed_extract(trait, build, stop, progress)
+		if IW.has_images(trait):
+			return self.image_extract(trait, build, stop, progress)
+		return self.words_extract(trait, build, stop, progress)
+
+	def words_extract(self, trait, build, stop, progress):
+		prompts = trait.get("prompts") or LV.CONTRAST_PROMPTS
+		build.expect(2 * len(prompts))
+		return LV.extract(self.engine, trait, self.band, stop=stop, on_progress=progress, prompts=prompts, on_reply=build.reply)
+
+	def mixed_extract(self, trait, build, stop, progress):
 		share = IW.share_of(trait["image_mix"])
 		if share >= 1:
-			return self.image_extract(trait, stop, progress)
+			return self.image_extract(trait, build, stop, progress)
 		half = 0.5 if share > 0 else 0.0
-		images = self.image_extract(trait, stop, lambda p: progress(p * half), half) if half else None
-		words = LV.extract(self.engine, trait, self.band, stop=stop, on_progress=lambda p: progress(half + p * (1 - half)), prompts=trait.get("prompts"))
+		images = self.image_extract(trait, build, stop, lambda p: progress(p * half), half) if half else None
+		words = self.words_extract(trait, build, stop, lambda p: progress(half + p * (1 - half)))
 		if words is None or images is None:
 			return words
 		cos = IW.agreement(images, words, self.band)
 		self.log(f"'{trait['name']}': {share:.0%} images + {1 - share:.0%} words, the two directions agree at {cos:+.2f} (1 = same, 0 = unrelated)" + (": they pull in opposite ways, check which side the images and the words are on" if cos < 0 else ""), "warn" if cos < 0 else "info")
 		return IW.blend(images, words, share)
 
-	def image_extract(self, trait, stop=None, on_progress=None, span=1.0):
+	def image_extract(self, trait, build, stop=None, on_progress=None, span=1.0):
 		mm = self.mmproj()
 		if not mm:
 			raise RuntimeError(f"'{trait['name']}' is made from images: this model has no mmproj*.gguf next to it to see them")
@@ -1632,6 +1647,7 @@ class Session:
 		tag = IW.read_tag(prompt, cap)
 		saved = IW.load_reads(self.image_reads_path(trait["id"]))
 		where = {p: (pole, os.path.basename(p)) for pole, paths in (("plus", plus), ("minus", minus)) for p in paths}
+		build.expect_images(len(plus), len(minus))
 		self.image_room = max(IMAGE_ROOM, len(plus) + len(minus))
 		vis, hits, at, bad = [None], [0], [0], []
 
@@ -1645,15 +1661,18 @@ class Session:
 				if os.path.isfile(path):
 					self.keep_image(path, layers, agg, tag)
 				hits[0] += 1
+				build.image(where[path][0], "reused")
 				return agg
 			if vis[0] is None:
 				vis[0] = Vision(self.engine, mm, cap)
 			got = self.read_image(vis[0], path, prompt, layers, bad)
 			if got is None:
+				build.skip(where[path][0], *bad[-1])
 				return None
 			caps, spans = got
 			agg = IW.aggregate(caps, IW.rows_of(spans, "after"), layers)
 			self.keep_image(path, layers, agg, tag)
+			build.image(where[path][0], "read")
 			return agg
 
 		try:
@@ -1673,7 +1692,7 @@ class Session:
 		try:
 			return vis.read(path, prompt, layers)
 		except ImageError as exc:
-			bad.append(path)
+			bad.append((path, str(exc)))
 			self.log(f"image skipped: {path} ({exc})", "warn")
 		return None
 
