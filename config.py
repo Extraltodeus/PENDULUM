@@ -30,9 +30,11 @@ def _read_boot():
 	try:
 		with open(WORKDIR_PATH, encoding="utf-8") as f:
 			data = json.load(f)
-		return data if isinstance(data, dict) else {}
-	except Exception:
+	except FileNotFoundError:
 		return {}
+	if not isinstance(data, dict):
+		raise ValueError("unexpected content")
+	return data
 
 
 def _write_boot(data):
@@ -43,7 +45,12 @@ def _write_boot(data):
 
 
 def load_workdir():
-	return "" if DATA_ENV else norm_dir(_read_boot().get("data_dir"))
+	if DATA_ENV:
+		return ""
+	try:
+		return norm_dir(_read_boot().get("data_dir"))
+	except (OSError, ValueError):
+		return ""
 
 
 def save_workdir(path, carry_from=""):
@@ -72,7 +79,10 @@ def carry_over(src, dst):
 def _data_dir():
 	if DATA_ENV:
 		return DATA_ENV, "", []
-	boot = _read_boot()
+	try:
+		boot = _read_boot()
+	except (OSError, ValueError) as exc:
+		return DEFAULT_DATA_DIR, f"workdir.json cannot be read ({exc}), the working folder you chose is unknown: using {DEFAULT_DATA_DIR.replace(os.sep, '/')} for this run", []
 	wd = norm_dir(boot.get("data_dir"))
 	target = wd or DEFAULT_DATA_DIR
 	if wd:

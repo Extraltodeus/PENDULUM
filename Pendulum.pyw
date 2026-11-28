@@ -52,10 +52,17 @@ def main():
 			ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Pendulum.Workbench")
 		except Exception:
 			pass
-	qtlog.install(os.path.join(config.DATA_DIR, "qt_errors.log"))
+	if not config.DATA_DIR_ERROR:
+		qtlog.install(os.path.join(config.DATA_DIR, "qt_errors.log"))
 	QLocale.setDefault(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
 	app = QApplication(sys.argv)
 	app.setApplicationName("Pendulum")
+	if config.DATA_DIR_ERROR:
+		from ui.workfolder import use_default
+
+		if not use_default():
+			sys.exit(1)
+		qtlog.install(os.path.join(config.DATA_DIR, "qt_errors.log"))
 	from ui.splash import loading, preload
 	splash = loading(app)
 	preload(app)
