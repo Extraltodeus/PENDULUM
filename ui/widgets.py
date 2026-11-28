@@ -1,3 +1,4 @@
+import contextlib
 import html
 import math
 import os
@@ -3125,6 +3126,7 @@ class ChatPanel(QWidget):
 	apply_requested = Signal()
 	rewind = Signal()
 	seed_lock_changed = Signal(bool)
+	NEAR_END = 4
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -3142,6 +3144,10 @@ class ChatPanel(QWidget):
 		self.view.setOpenLinks(False)
 		self.view.anchorClicked.connect(self._anchor)
 		self.view.highlighted.connect(self._hover_link)
+		self.follow = True
+		self.moving = False
+		self.view.verticalScrollBar().valueChanged.connect(self._scrolled)
+		self.view.verticalScrollBar().rangeChanged.connect(self._resized)
 		self.restyle()
 		lay.addWidget(self.view, 1)
 		self.input = QPlainTextEdit()
@@ -3188,6 +3194,25 @@ class ChatPanel(QWidget):
 		self.flush_timer.timeout.connect(self.flush)
 		self.msgs = []
 		self.restyle()
+
+	def _scrolled(self, v):
+		if not self.moving:
+			self.follow = v >= self.view.verticalScrollBar().maximum() - self.NEAR_END
+
+	def _resized(self, _lo, hi):
+		if self.follow and not self.moving:
+			self.view.verticalScrollBar().setValue(hi)
+
+	@contextlib.contextmanager
+	def steady(self):
+		bar, doc = self.view.verticalScrollBar(), self.view.document()
+		at, self.moving = bar.value(), True
+		try:
+			yield
+			doc.documentLayout().blockBoundingRect(doc.lastBlock())
+			bar.setValue(bar.maximum() if self.follow else at)
+		finally:
+			self.moving = False
 
 	def restyle(self):
 		self.view.setStyleSheet(f"QTextBrowser {{ background: {theme.PANEL}; border: none; }}")
@@ -3325,7 +3350,9 @@ class ChatPanel(QWidget):
 		self.clear.emit()
 
 	def show_history(self, history):
+		old = [m[:2] for m in self.msgs if m[0] != "note"]
 		self.msgs = [[m["role"], m["content"], False] for m in history if m["role"] in ("user", "assistant")]
+		self.follow = self.follow or old != [m[:2] for m in self.msgs]
 		self.render()
 
 	def tries_link(self, i, m):
@@ -3378,13 +3405,14 @@ class ChatPanel(QWidget):
 				tag = f' <span style="color:{theme.ACCENT}">◆ {"STEERED" if nerv else "steered"}</span>' if steered else ""
 				links = "" if i == head else self.config_link(i, cfg) + self.tries_link(i, m)
 				parts.append(f'<p style="margin-top:8px">{who}{tag}{links}</p><div style="color:#d8d4cd">{self._md(text)}</div>')
-		self.view.setHtml("".join(parts))
+		with self.steady():
+			self.view.setHtml("".join(parts))
 		self.update_head()
-		self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
 
 	def add_user(self, text):
 		self.msgs = getattr(self, "msgs", [])
 		self.msgs.append(["user", text, False])
+		self.follow = True
 		self.render()
 
 	def add_note(self, text):
@@ -3395,6 +3423,7 @@ class ChatPanel(QWidget):
 	def start_assistant(self, steered, cfg=None, retry=False):
 		self.msgs = getattr(self, "msgs", [])
 		i = self._last_assistant() if retry else None
+		self.follow = self.follow or retry
 		if i is not None:
 			m = self.msgs.pop(i)
 			tries = self._tries(m)
@@ -3422,16 +3451,16 @@ class ChatPanel(QWidget):
 		i = self.stream_i
 		if not self.streaming or i is None or i >= len(self.msgs) or self.msgs[i][0] != "assistant":
 			return
-		cur = QTextCursor(self.view.document())
-		cur.setPosition(min(self.reply_at - 1, self.view.document().characterCount() - 1))
-		cur.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
-		cur.insertHtml(self._md(self.msgs[i][1]))
-		cur.setPosition(self.reply_at)
-		cur.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
-		fmt = QTextCharFormat()
-		fmt.setForeground(QColor("#d8d4cd"))
-		cur.mergeCharFormat(fmt)
-		self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
+		with self.steady():
+			cur = QTextCursor(self.view.document())
+			cur.setPosition(min(self.reply_at - 1, self.view.document().characterCount() - 1))
+			cur.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+			cur.insertHtml(self._md(self.msgs[i][1]))
+			cur.setPosition(self.reply_at)
+			cur.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+			fmt = QTextCharFormat()
+			fmt.setForeground(QColor("#d8d4cd"))
+			cur.mergeCharFormat(fmt)
 
 	def drop_failed(self):
 		self.streaming = False

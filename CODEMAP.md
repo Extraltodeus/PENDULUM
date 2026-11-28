@@ -143,6 +143,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **Working folder**: never fall back to another folder silently (`config.DATA_DIR_ERROR` → `ui/workfolder.py`).
 - **Iris**: shows the active levers only (`MainWindow.iris_keep`), the default ones when none is active; its indices are those of `iris.state["traits"]`, not `snap["traits"]`.
 - **Waiting jobs**: a load emits `state_preview` (the saved sliders of that model, read from disk) right after the unload; a new lever gets a provisional row (`MainWindow.fresh`) until `add_trait` has run, and its `build` is planned with it.
+- **Chat scroll**: every change of the dialogue's document goes through `ChatPanel.steady()` (stays at the end when `follow`, else keeps the place); only the user's scrolling, a new message, RETRY or another conversation changes `follow`.
 - **Keys**: `MainWindow.shortcut_key` holds the shortcuts; floating and extra windows forward their unhandled keys to it.
 - **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.
 - **Row widths**: `Dock.fit_mins` scales the minimum widths of a row to the screen (handles included) after every visibility change, else Qt widens the window past the screen.
