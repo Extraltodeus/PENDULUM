@@ -71,6 +71,17 @@ def stash(lever):
 	lever.setdefault("variants", {})[lever.get("layout", key(DEFAULT))] = cur
 
 
+def step_back(old, now, k):
+	if now is None or now.get("layout") != k or old.get("layout", key(DEFAULT)) == k or "gain" not in now:
+		return old
+	stash(now)
+	out = dict(old, variants={**now["variants"], **(old.get("variants") or {})})
+	out["variants"][k] = now["variants"][k]
+	for part in ("dirs", "norm"):
+		out[part] = {**(now.get(part) or {}), **(old.get(part) or {})}
+	return out
+
+
 def recall_ok(lever, k):
 	v = (lever.get("variants") or {}).get(k)
 	return bool(v and "gain" in v) or lever.get("layout") == k

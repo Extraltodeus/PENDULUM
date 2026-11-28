@@ -129,6 +129,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **Model families** (`match.family`): sources for TRAIN and TRAIN A LENS, shared lens (`settings` `lens_family`), reusable trainings. `match.choose` is the only automatic lens choice (window and session): own lens, family lens, best name match. `torchload.mismatch` checks the real shapes before training on another model.
 - **Goal levers**: `Session.teach` makes or reuses the teaching answers, `Session.settle_goal` measures on the loaded model whatever made the lever (TRAIN, TRAIN ON, REUSE); `lever["transferred"]` says where it comes from.
 - **Saved state per lens**: `Session.swap_lens_state` moves `LENS_FILES` to `lens_<name>` inside the profile when the lens changes, and brings them back.
+- **Groups of levers**: always through `Session.ready_levers` (one by one: `ready_lever` builds, places and calibrates, `untouched` puts a lever back as it was if it fails, `let_go` frees what the error holds). `misplaced` remembers a failed placement so that moving a slider does not retry it. `layout.step_back` undoes a layout change and keeps the finished variants.
 - **No measurable lever**: `TraitScorer.ids` can be empty; `profile.grid` and `_axis_best` handle it.
 - **`levers.VERSION`**: bump it when the extraction algorithm changes.
 - **Sliders**: they carry the user's intent, events never rewrite them; `applied` is informative.

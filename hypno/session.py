@@ -6,6 +6,7 @@ import os
 import shutil
 import threading
 import time
+import traceback
 
 import numpy as np
 import torch
@@ -144,6 +145,7 @@ class Session:
 		self.profile_dir = ""
 		self.family = ""
 		self.persist_lock = threading.Lock()
+		self.misplaced = set()
 		self.live_lens = LiveLens(self)
 		self.probe = None
 		self.coh = None
@@ -524,24 +526,20 @@ class Session:
 		later = len(every) - len(ids)
 		job = Job(self.emit, len(ids) * 2)
 		self.log(f"lever layout: {LO.text(want)} · {len([t for t in ids if t in active])} active lever(s) to place" + (" (once per lever, kept afterwards)" if ids else "") + (f" · {later} other(s) placed the first time they are used" if later else ""))
-		changed = []
 		judged, basis = dict(self.judged), self.guard_basis
+		self.misplaced = set()
 		try:
-			for tid in ids:
-				check(stop)
-				job.step(1.0 if tid in active or not (self.levers[tid].get("variants") or {}).get(LO.key(want)) else 0.2)
-				if self.lever_variant(tid, stop):
-					changed.append(tid)
-			if self.coh_settings()["calibrate"]:
-				for tid in [t for t in ids if t in active and "gen_mult" not in self.levers[t]]:
-					job.step(1.0)
-					self.calibrate_gen(tid, stop)
+			changed, failed = self.ready_levers(ids, stop, gen=active.__contains__, step=lambda what: job.step(1.0))
+			placed = [t for t in ids if t in active]
+			if placed and all(t in failed for t in placed):
+				self.report_failed(failed, len(ids))
 			self.judged, self.guard_basis = {}, None
 			if any(self.strengths.values()):
 				self.apply_levers()
 		except Exception:
 			works = {t: {k: lv[k] for k in ("aim", "aim_work") if k in lv} for t, lv in self.levers.items()}
-			self.levers.update(saved)
+			self.levers.update({t: LO.step_back(old, self.levers.get(t), LO.key(want)) for t, old in saved.items()})
+			self.misplaced = set()
 			for t, w in works.items():
 				if t in self.levers:
 					self.levers[t].update(w)
@@ -781,6 +779,7 @@ class Session:
 		self.log(f"loading weights (ngl={plan.get('n_gpu_layers')}, split={plan.get('tensor_split') or 'auto'}, ctx={plan.get('n_ctx')})")
 		self.info = self.engine.load(path, plan, on_progress=on_progress, cancel=cancel)
 		self.plan = plan
+		self.misplaced = set()
 		self.claim_profile(path, family(p["summary"]))
 		self.log(f"{self.info['name']} · {self.info['arch']} · {self.info['n_layer']} layers · d={self.info['n_embd']} · {self.info['quant']} · {self.info['load_seconds']} s")
 		self.strings = self.engine.vocab_strings()
@@ -1338,6 +1337,85 @@ class Session:
 		s = self.summaries.get(tag)
 		return {t["id"]: t["value"] for t in s["traits"]} if s else None
 
+	@contextlib.contextmanager
+	def untouched(self, tid):
+		old = self.levers.get(tid)
+		keep = dict(old, variants=dict(old.get("variants") or {})) if old is not None else None
+		try:
+			yield
+		except Exception:
+			if keep is not None:
+				now = self.levers.get(tid) or {}
+				self.levers[tid] = {**keep, **{k: now[k] for k in ("aim", "aim_work") if k in now}}
+			self.trace_ctx = ""
+			self.resteer()
+			raise
+
+	def ready_lever(self, tid, stop=None, gen=True, place=True, again=False, step=None):
+		mark = (tid, LO.key(self.layout))
+		step = step or (lambda what: None)
+		with self.untouched(tid):
+			new, moved = tid not in self.levers, False
+			if new:
+				step("build")
+				if self.ensure_lever(tid, stop) is None:
+					raise Stopped("stopped")
+			elif place and mark not in self.misplaced:
+				step("place")
+				try:
+					moved = self.lever_variant(tid, stop)
+					todo = gen and self.coh_settings()["calibrate"] and "gen_mult" not in self.levers[tid]
+					if moved and todo:
+						step("calibrate")
+						self.calibrate_gen(tid, stop)
+						again = False
+				except Stopped:
+					raise
+				except Exception:
+					self.misplaced.add(mark)
+					raise
+			if again or (gen and self.coh_settings()["calibrate"] and "gen_mult" not in self.levers[tid]):
+				step("calibrate")
+				self.calibrate_gen(tid, stop)
+				moved = True
+		if moved:
+			self.emit("lever", self.lever_out(tid))
+			self.persist()
+		return new or moved
+
+	def ready_levers(self, ids, stop=None, gen=lambda tid: True, **how):
+		changed, failed = [], {}
+		for tid in ids:
+			check(stop)
+			try:
+				if self.ready_lever(tid, stop, gen(tid), **how):
+					changed.append(tid)
+			except Stopped:
+				raise
+			except Exception as exc:
+				failed[tid] = exc
+				self.let_go(exc)
+				if len(ids) > 1:
+					self.log(f"{self.why(tid, exc)} · the other levers are not affected", "error")
+		return changed, failed
+
+	def let_go(self, exc):
+		while exc is not None:
+			traceback.clear_frames(exc.__traceback__)
+			exc = exc.__cause__ or exc.__context__
+		gc.collect()
+		if torch.cuda.is_available():
+			torch.cuda.empty_cache()
+
+	def why(self, tid, exc):
+		return f"'{(self.trait_by_id(tid) or {}).get('name', tid)}' failed ({exc if type(exc) is RuntimeError else f'{type(exc).__name__}: {exc}'})"
+
+	def report_failed(self, failed, total):
+		if len(failed) == 1 and total == 1:
+			raise next(iter(failed.values()))
+		if failed:
+			raise RuntimeError(f"{len(failed)} of {total} levers failed" + (", the others are ready: " if len(failed) < total else ": ") + "; ".join(self.why(k, exc) for k, exc in failed.items())) from next(iter(failed.values()))
+
 	def ensure_lever(self, tid, stop=None, gen=True):
 		if tid in self.levers:
 			if LO.key(self.layout) != self.levers[tid].get("layout", LO.key(LO.DEFAULT)):
@@ -1375,6 +1453,8 @@ class Session:
 		self.levers[tid] = lever
 		self.judged.pop(tid, None)
 		if gen and self.coh_settings()["calibrate"]:
+			self.emit("lever", self.lever_out(tid))
+			self.persist()
 			self.calibrate_gen(tid, stop)
 		self.resteer()
 		self.log(f"'{trait['name']}' lever: L{layers[0]}–L{layers[-1]}, gain {LV.effective_gain(lever, self.coh_settings()['calibrate']):.3f} · reads as: {' '.join(s.strip() for s in lever['reads_as'][:6])} ({time.time() - t:.1f} s)")
@@ -1543,16 +1623,17 @@ class Session:
 		self.emit("lever", _jsonable({"id": tid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever["gen_mult"], "reads_as": lever.get("reads_as", []), "reads_as_minus": lever.get("reads_as_minus", []), "sep": lever.get("sep", {})}))
 
 	def calibrate_all(self, ids, stop=None):
-		for tid in ids:
-			if stop is not None and stop.is_set():
-				break
-			if self.ensure_lever(tid, stop) is None:
-				break
-			if self.coh_settings()["calibrate"] and "gen_mult" not in self.levers[tid]:
-				self.calibrate_gen(tid, stop)
-		self.persist()
+		self.build_all(ids, stop)
+
+	def build_all(self, ids, stop=None, again=False):
+		self.misplaced = {m for m in self.misplaced if m[0] not in ids}
+		try:
+			_changed, failed = self.ready_levers(ids, stop, again=again)
+		finally:
+			self.persist()
 		if any(self.strengths.values()):
 			self.apply_levers()
+		self.report_failed(failed, len(ids))
 
 	def inactive(self):
 		return set(self.settings.get("inactive_levers") or [])
@@ -1585,23 +1666,17 @@ class Session:
 			self.log("not placed on this model: " + ", ".join((self.trait_by_id(GO.base_id(k)) or {}).get("name", k) for k in unplaced) + " · TRAIN or ALIGN it in GOALS first (kept at 0 here)", "warn")
 			for k in unplaced:
 				wanted[k] = 0.0
-		fresh = False
-		for tid, v in wanted.items():
-			if v and tid not in self.levers and not tid.endswith(GO.LORA):
-				if self.ensure_lever(tid, stop) is None:
-					self.emit("levers", self.lever_state())
-					return
-				fresh = True
-		for tid, v in wanted.items():
-			if v and tid in self.levers and self.lever_variant(tid, stop):
-				self.emit("lever", self.lever_out(tid))
-				fresh = True
-		if self.coh_settings()["calibrate"]:
-			for tid, v in wanted.items():
-				if v and tid in self.levers and "gen_mult" not in self.levers[tid]:
-					self.calibrate_gen(tid, stop)
-					fresh = True
-		if not fresh and all(abs(self.strengths.get(k, 0.0) - v) < 1e-6 for k, v in wanted.items()):
+		fresh, failed = self.ready_levers([k for k, v in wanted.items() if v and not k.endswith(GO.LORA)], stop)
+		for tid in failed:
+			lever = self.levers.get(tid)
+			if lever is not None and ("gen_mult" in lever or not self.coh_settings()["calibrate"]):
+				continue
+			asked, wanted[tid] = wanted[tid], self.strengths.get(tid, 0.0) if lever is not None else 0.0
+			self.log(f"'{(self.trait_by_id(tid) or {}).get('name', tid)}' stays at {wanted[tid]:+.2f} (you asked for {asked:+.2f}): move it again, or EXTRACT NOW, to try again", "warn")
+		same = all(abs(self.strengths.get(k, 0.0) - v) < 1e-6 for k, v in wanted.items())
+		if failed and same and not fresh:
+			self.report_failed(failed, len(failed))
+		if not fresh and same:
 			self.emit("levers", self.lever_state())
 			return
 		prev = dict(self.strengths)
@@ -2169,15 +2244,12 @@ class Session:
 		step = 1.2 if auto else 1.0
 		prep = sum(4 if k not in self.levers else (3 if cal and "gen_mult" not in self.levers[k] else 0) for k in K) + ("baseline_quick" not in self.summaries) + sum(1 for k in K if not self.jcol_fresh(k, ids)) + (0 if reuse else 1)
 		job = Job(self.emit, prep + 3 * step + (1.5 if auto else 0.0))
-		for k in K:
-			if k not in self.levers:
-				job.step(4)
-				if self.ensure_lever(k, stop) is None:
-					check(stop)
-					raise RuntimeError(f"the '{names[k]}' lever could not be built")
-			if cal and "gen_mult" not in self.levers[k]:
-				job.step(3)
-				self.calibrate_gen(k, stop)
+		_changed, failed = self.ready_levers(K, stop, place=False, step=lambda what: job.step(4 if what == "build" else 3))
+		if failed:
+			K = [k for k in K if k not in failed]
+			if not K:
+				self.report_failed(failed, len(failed))
+			self.log("aligned without " + ", ".join(f"'{names[k]}'" for k in failed) + ": their targets are kept for the next ALIGN", "warn")
 		if "baseline_quick" not in self.summaries:
 			job.step(1)
 			self.profile("baseline_quick", True, stop)
@@ -2327,11 +2399,8 @@ class Session:
 		if not self.coh_settings()["calibrate"]:
 			self.log("calibration on generations is off in the settings: nothing to recalibrate", "warn")
 			return
-		for tid in ids:
-			self.levers[tid].pop("gen_mult", None)
-			self.levers[tid].pop("gen_by", None)
-		self.log(f"recalibrating {len(ids)} lever(s) with the current judge…")
-		self.calibrate_all(ids, stop)
+		self.log(f"recalibrating {len(ids)} lever(s) with the current judge (each keeps its calibration until its new one is ready)…")
+		self.build_all(ids, stop, again=True)
 
 	def add_trait(self, name, seeds_plus, seeds_minus, plus="", minus="", desc_plus="", desc_minus="", images_plus=None, images_minus=None, poles_plus=None, poles_minus=None, image_prompt=None, image_link=False, image_mix=None):
 		t = make_trait(name, seeds_plus, seeds_minus, plus, minus, taken={d["id"] for d in builtin_definitions()})
