@@ -98,6 +98,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, pinned words, search, vocabulary hits from `Session.vocab_find` (`CloudBox`) |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
+| `docktree.py` | Tree of panels inside a slot: find, place, remove, tidy, names, extents (no Qt) |
 | `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`, export / import as .json) |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
@@ -152,7 +153,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **Row widths**: `Dock.fit_mins` scales the minimum widths of a row to the screen (handles included) after every visibility change, else Qt widens the window past the screen.
 - **Row heights**: `MainWindow.row_h` + `apply_rows`; the middle row keeps its height, the two others share the rest.
 - **PANELS menu**: opened by the header button it stays open (`Dock.menu(keep=True)`); an entry that needs the menu closed (dialogs, new window, layouts) goes through `StayMenu.redo`, which reopens it at the same place, LAYOUTS unfolded when it came from there. The right-click menus still close.
-- **Stacks**: a slot holds any number of panels, one vertical splitter per tuple of keys (`Dock.stacks`); `tall_ok` refuses a drop on a stack when the minimum heights do not fit the screen. Heights are kept per tuple in `stack_h` (a hidden panel keeps its last one) and only set through `share`, in real pixels: with a total above the room, `QSplitter.setSizes` shrinks by leftover stretch factors.
+- **Stacks**: a slot is a tree of panels (`docktree.py`): its root is vertical, each nested list turns the other way, and `settle` tidies it after every change. One splitter per node, keyed by `docktree.name` (`Dock.stacks`, `Dock.nodes`). `effect` decides what a drop does, `drop_rect` (the highlight) and `drop` both follow it; `fits` refuses a drop whose minimum heights do not fit the screen. Sizes are kept per node in `stack_h` (a hidden panel keeps its last one) and only set through `share`, in real pixels: with a total above the room, `QSplitter.setSizes` shrinks by leftover stretch factors. `push_min` spreads the minimum widths inside a slot. Saved layouts keep `rows` flat (older versions crash on nested lists) and the trees under `trees`.
 - **Dock hosts**: a row belongs to the main window or to a `PanelWindow` (`host_of`); columns (`Dock.cols`) are vertical splitters of the main window and never stack two panels in one slot.
 - **llama.cpp ABI**: a new field in `llama_model_params` / `llama_context_params` needs a new layout in `MODEL_LAYOUTS` / `CONTEXT_LAYOUTS`; every layout keeps a 128-byte tail so a larger struct returned by value cannot overflow.
 - **Export name**: the model tag is added when the export runs (`export(tag=True)`), not when the dialog closes.

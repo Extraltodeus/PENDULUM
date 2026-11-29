@@ -2,6 +2,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QMessageBox, QSplitter, QVBoxLayout, QWidget, QWidgetAction
 
+from ui import docktree as T
 from ui import theme
 from ui.frame import EDGE, EdgeFilter, Frameless
 from ui.widgets import WindowButton, button, menu_title
@@ -12,6 +13,8 @@ EDGE_H = 0.2
 FLOOR = 90
 REST = -1
 STACK_MIN = 30
+OUTER = 16
+STRIP = 24
 ZONE = 34
 WINDOW_ROWS = 3
 ROW_WORDS = ("TOP", "MIDDLE", "BOTTOM")
@@ -326,6 +329,7 @@ class Dock(QObject):
 		self.press = None
 		self.target = None
 		self.stacks = {}
+		self.nodes = {}
 		self.stack_h = {}
 		self.floats = {}
 		self.float_geom = {}
@@ -398,7 +402,7 @@ class Dock(QObject):
 		before = self.all_widths()
 		for name, _sp, _box in w.rows:
 			for slot in self.slots[name]:
-				for k in slot:
+				for k in T.leaves(slot):
 					self.panels[k].hide()
 					self.slots[self.defs[k]["row"]].append([k])
 			self.slots[name] = []
@@ -448,7 +452,7 @@ class Dock(QObject):
 	def where(self, key):
 		for name, slots in self.slots.items():
 			for i, s in enumerate(slots):
-				if key in s:
+				if key in T.leaves(s):
 					return name, i
 		return None
 
@@ -461,14 +465,14 @@ class Dock(QObject):
 		return not (fw.isHidden() if fw is not None else self.panels[key].isHidden())
 
 	def holder(self, slot):
-		return self.panels[slot[0]] if len(slot) == 1 else self.stacks.get(tuple(slot))
+		return self.panels[slot[0]] if len(slot) == 1 else self.stacks.get(T.name(slot))
 
 	def box_rect(self, name):
 		b = self.boxes[name]
 		return QRect(b.mapTo(self.host_win(self.host_of(name)), QPoint(0, 0)), b.size())
 
 	def row_empty(self, name):
-		return not any(self.is_shown(k) for s in self.slots[name] for k in s)
+		return not any(self.is_shown(k) for s in self.slots[name] for k in T.leaves(s))
 
 	def main_rect(self):
 		a = self.col_area if self.col_area is not None else self.area
@@ -524,6 +528,9 @@ class Dock(QObject):
 			pos = p.mapFromGlobal(gpos)
 			if not p.rect().contains(pos):
 				continue
+			outer = self.outer_zone(k, here[0], gpos)
+			if outer:
+				return k, outer
 			fx, fy = pos.x() / max(1, p.width()), pos.y() / max(1, p.height())
 			if fy < EDGE_V:
 				return k, "top"
@@ -536,23 +543,86 @@ class Dock(QObject):
 			return k, "center"
 		return None
 
+	def outer_zone(self, key, name, gpos):
+		slot = self.slot_with(key)
+		if name in self.cols or len(T.leaves(slot)) < 2:
+			return ""
+		h = self.holder(slot)
+		pos = h.mapFromGlobal(gpos)
+		if pos.x() < OUTER:
+			return "out-left"
+		if pos.x() >= h.width() - OUTER:
+			return "out-right"
+		if T.spot(slot, key)[0] is slot:
+			return ""
+		if pos.y() < OUTER:
+			return "out-top"
+		return "out-bottom" if pos.y() >= h.height() - OUTER else ""
+
 	def allowed(self, a, hit):
 		if hit is None or hit[0] == a:
 			return None
 		b, zone = hit
-		if zone in ("top", "bottom"):
-			slot = self.slot_with(b)
-			if len(slot) > 1 and a not in slot and not self.tall_ok(self.where(b)[0], slot + [a]):
-				return b, "center"
+		if zone not in ("row", "center") and not self.fits(a, b, zone):
+			return b, "center"
 		return hit
+
+	def fits(self, a, b, zone):
+		name = self.where(b)[0]
+		slot = self.slot_with(b)
+		if name in self.cols or zone in ("out-left", "out-right") or len(T.leaves(slot)) < 2:
+			return True
+		new = T.copy(slot)
+		T.pluck(new, a)
+		T.place(new, a, b, zone)
+		axis, new = T.tidy(new)
+		need = T.extent(new, T.V, self.low, T.V if axis is None else axis)
+		return need <= T.extent(slot, T.V, self.low) or self.tall_ok(name, need)
+
+	def effect(self, a, b, zone):
+		if zone == "center":
+			return "swap"
+		if zone.startswith("out-"):
+			return "outer"
+		src, dst = self.where(a), self.where(b)
+		if dst[0] in self.cols:
+			return "move" if src is not None and src[0] == dst[0] else "split"
+		if src is None:
+			return "split"
+		sa, sb = self.slot_with(a), self.slot_with(b)
+		axis = T.V if zone in ("top", "bottom") else T.H
+		if len(sb) == 1 and axis == T.H:
+			return "move" if len(sa) == 1 and src[0] == dst[0] else "split"
+		node, _i, side = T.spot(sb, b)
+		return "move" if side == axis and a in node else "split"
+
+	def drop_rect(self, a, b, zone):
+		name = self.where(b)[0]
+		kind = self.effect(a, b, zone)
+		w = self.holder(self.slot_with(b)) if kind == "outer" else self.panels[b]
+		r = QRect(w.mapTo(self.host_win(self.host_of(name)), QPoint(0, 0)), w.size())
+		if kind == "swap":
+			return r
+		side = zone.replace("out-", "")
+		if name in self.cols:
+			side = {"left": "top", "right": "bottom"}.get(side, side)
+		full = r.width() if side in ("left", "right") else r.height()
+		part = min(full, STRIP) if kind == "move" else full // 4 if kind == "outer" else full // 2
+		if side == "left":
+			r.setWidth(part)
+		elif side == "right":
+			r.setLeft(r.right() - part + 1)
+		elif side == "top":
+			r.setHeight(part)
+		else:
+			r.setTop(r.bottom() - part + 1)
+		return r
 
 	def low(self, key):
 		p = self.panels[key]
 		return max(p.minimumHeight(), p.minimumSizeHint().height())
 
-	def tall_ok(self, name, slot):
-		if name in self.cols:
-			return True
+	def tall_ok(self, name, need):
 		host = self.host_of(name)
 		win = self.host_win(host)
 		split = self.windows[host].split if host in self.windows else self.area
@@ -563,7 +633,7 @@ class Dock(QObject):
 		room = split.height() + max(0, screen.availableGeometry().bottom() - win.frameGeometry().bottom())
 		room -= sum(max(b.minimumHeight(), b.minimumSizeHint().height()) + split.handleWidth() for b in others)
 		room -= max(0, self.boxes[name].height() - self.rows[name].height())
-		return sum(self.low(k) for k in slot) + 6 * (len(slot) - 1) <= room
+		return need <= room
 
 	def eventFilter(self, obj, e):
 		t = e.type()
@@ -636,7 +706,7 @@ class Dock(QObject):
 		if fw is not None and press["grab"] is not None:
 			fw.move(g - press["grab"])
 			if hit is not None and hit[1] == "center":
-				hit = (hit[0], "right")
+				hit = (hit[0], "right") if self.fits(key, hit[0], "right") else None
 			fw.setWindowOpacity(0.45 if hit is not None else 1.0)
 		self.mark(hit)
 
@@ -666,8 +736,9 @@ class Dock(QObject):
 		self.take_in(key)
 		self.drop(key, b, zone, before)
 
-	def mark(self, hit):
+	def mark(self, hit, a=None):
 		self.target = hit
+		a = a or (self.press or {}).get("key")
 		for m in self.markers.values():
 			m.hide()
 		if hit is None:
@@ -680,18 +751,7 @@ class Dock(QObject):
 			marker.raise_()
 			marker.show()
 			return
-		p = self.panels[key]
-		r = QRect(p.mapTo(self.host_win(host), p.rect().topLeft()), p.size())
-		if self.where(key)[0] in self.cols and zone in ("left", "right"):
-			zone = "top" if zone == "left" else "bottom"
-		if zone == "top":
-			r.setHeight(r.height() // 2)
-		elif zone == "bottom":
-			r.setTop(r.top() + r.height() // 2)
-		elif zone == "left":
-			r.setWidth(max(24, r.width() // 4))
-		elif zone == "right":
-			r.setLeft(r.right() - max(24, r.width() // 4))
+		r = self.drop_rect(a, key, zone)
 		marker.setGeometry(r)
 		marker.raise_()
 		marker.show()
@@ -708,7 +768,7 @@ class Dock(QObject):
 				continue
 			w = sizes[sp.indexOf(h)]
 			out[id(h)] = w
-			for k in s:
+			for k in T.leaves(s):
 				out[k] = w
 		return out
 
@@ -717,51 +777,65 @@ class Dock(QObject):
 
 	def prune(self):
 		for name in self.rows:
-			self.slots[name] = [s for s in self.slots[name] if s]
+			self.slots[name] = T.settle(self.slots[name])
 
 	def drop(self, a, b, zone, before=None):
 		if zone == "row":
 			self.move_to(a, b)
 			return
 		before = before if before is not None else self.all_widths()
-		src = self.where(a)
-		tall = self.all_heights()
-		same = src is not None and b in self.slot_with(a)
-		if zone == "center":
-			if src is None:
-				return
-			sa, sb = self.slot_with(a), self.slot_with(b)
-			ia, ib = sa.index(a), sb.index(b)
-			sa[ia], sb[ib] = b, a
-			tall[a], tall[b] = tall.get(b, 0), tall.get(a, 0)
+		src, (row, _i) = self.where(a), self.where(b)
+		kind = self.effect(a, b, zone)
+		if kind == "swap" and src is None:
+			return
+		dims = self.all_dims()
+		side = zone.replace("out-", "")
+		along = T.V if side in ("top", "bottom") or row in self.cols else T.H
+		target = self.slot_with(b)
+		alone = len(target) == 1
+		old = self.holder(target)
+		if kind == "swap":
+			(na, ia, _x), (nb, ib, _y) = T.spot(self.slot_with(a), a), T.spot(target, b)
+			na[ia], nb[ib] = b, a
+			dims[a], dims[b] = dims.get(b, [0, 0]), dims.get(a, [0, 0])
 		else:
+			if kind == "split":
+				dims[a] = list(dims.get(b, [0, 0]))
+				dims[b] = list(dims[a])
+				dims[a][along] = dims[b][along] = max(0, dims[a][along] - T.GAP) / 2
+			elif kind == "outer":
+				size = [old.height(), old.width()]
+				for k in T.leaves(target):
+					if k in dims:
+						dims[k][along] *= 0.75
+				dims[a] = list(size)
+				dims[a][along] = size[along] / 4
 			if src is not None:
-				self.slot_with(a).remove(a)
-			if self.where(b)[0] in self.cols:
-				zone = "right" if zone in ("bottom", "right") else "left"
-			if zone in ("top", "bottom"):
-				slot = self.slot_with(b)
-				if not same:
-					tall[a] = tall[b] = tall.get(b, 0) / 2
-				slot.insert(slot.index(b) + (zone == "bottom"), a)
-			else:
-				row, _i = self.where(b)
+				T.pluck(self.slot_with(a), a)
+			if row in self.cols or zone in ("out-left", "out-right"):
 				slots = self.slots[row]
-				i = next(i for i, s in enumerate(slots) if b in s)
-				slots.insert(i + (zone == "right"), [a])
+				i = next(i for i, s in enumerate(slots) if s is target)
+				slots.insert(i + (side in ("bottom", "right")), [a])
+			else:
+				T.place(target, a, b, zone)
+			if kind == "outer" or (kind == "split" and alone):
+				for k in (id(old), id(self.panels[a])):
+					before.setdefault(row, {}).pop(k, None)
+				before[row][a] = dims[a][along]
 			self.prune()
-		self.layout_all(before, tall)
-		self.panels[a].show()
+		self.layout_all(before, dims, a)
 		self.sync_boxes()
 		self.changed()
 
 	def unstack(self, key):
 		at = self.where(key)
-		if at is None or len(self.slots[at[0]][at[1]]) < 2:
+		if at is None or len(T.leaves(self.slots[at[0]][at[1]])) < 2:
 			return
 		before = self.all_widths()
-		self.slots[at[0]][at[1]].remove(key)
-		self.slots[at[0]].insert(at[1] + 1, [key])
+		slots = self.slots[at[0]]
+		T.pluck(slots[at[1]], key)
+		slots.insert(at[1] + 1, [key])
+		self.prune()
 		self.layout_all(before)
 		self.changed()
 
@@ -773,11 +847,10 @@ class Dock(QObject):
 		if at is None or at[0] == row:
 			return
 		before = self.all_widths()
-		self.slots[at[0]][at[1]].remove(key)
+		T.pluck(self.slots[at[0]][at[1]], key)
 		self.prune()
 		self.slots[row].append([key])
-		self.layout_all(before)
-		self.panels[key].show()
+		self.layout_all(before, None, key)
 		self.sync_boxes()
 		self.changed()
 
@@ -815,7 +888,7 @@ class Dock(QObject):
 		src = self.where(key)
 		if src is not None:
 			self.home[key] = [src[0], src[1]]
-			self.slots[src[0]][src[1]].remove(key)
+			T.pluck(self.slots[src[0]][src[1]], key)
 			self.prune()
 		fw = FloatWindow(self, key, self.labels[key])
 		fw.setMinimumSize(max(120, min(self.minw[key], 420)), 160)
@@ -858,55 +931,74 @@ class Dock(QObject):
 		self.sync_boxes()
 		self.changed()
 
-	def stack_for(self, slot):
-		k = tuple(slot)
+	def build(self, node, axis=T.V, root=True):
+		if isinstance(node, str):
+			return self.panels[node]
+		k = T.name(node, axis, root)
 		c = self.stacks.get(k)
 		if c is None:
-			c = QSplitter(Qt.Orientation.Vertical)
+			c = QSplitter(Qt.Orientation.Vertical if axis == T.V else Qt.Orientation.Horizontal)
 			c.setChildrenCollapsible(False)
-			c.setHandleWidth(6)
+			c.setHandleWidth(T.GAP)
 			c.setStyleSheet(f"QSplitter::handle {{ background: transparent; }} QSplitter::handle:hover {{ background: {theme.LINE2}; }}")
 			c.splitterMoved.connect(lambda *_a, k=k: self.keep_heights(k))
 			self.stacks[k] = c
-		for n, key in enumerate(slot):
-			c.insertWidget(n, self.panels[key])
-		h = self.saved_heights(slot)
-		c.setSizes([int(h[key]) or 1000 for key in slot] if h else [1000] * len(slot))
+		self.nodes[k] = (T.copy(node), axis)
+		for n, child in enumerate(node):
+			c.insertWidget(n, self.build(child, 1 - axis, False))
+		h = self.saved_sizes(k)
+		c.setSizes([int(v) or 1000 for v in h.values()] if h else [1000] * len(node))
 		return c
 
-	def saved_heights(self, slot):
-		h = self.stack_h.get("+".join(slot))
-		if not h or len(h) != len(slot) or not any(v >= STACK_MIN for v in h):
-			return None
-		return dict(zip(slot, h))
+	def kids(self, k):
+		node, axis = self.nodes[k]
+		return {T.name(child, 1 - axis, False): child for child in node}
 
-	def all_heights(self):
-		out = {}
-		for slot in (s for slots in self.slots.values() for s in slots):
-			out.update(self.saved_heights(slot) or {})
-			out.update({k: self.panels[k].height() for k in slot if self.panels[k].isVisible()})
-		return out
+	def any_on(self, node):
+		return any(not self.panels[k].isHidden() for k in T.leaves(node))
+
+	def saved_sizes(self, k):
+		h = self.stack_h.get(k)
+		names = list(self.kids(k)) if k in self.nodes else []
+		if not h or len(h) != len(names) or not any(v >= STACK_MIN for v in h):
+			return None
+		return dict(zip(names, h))
+
+	def all_dims(self):
+		return {k: [p.height(), p.width()] for k, p in self.panels.items() if k not in self.floats and p.isVisible()}
+
+	def wanted(self, k, dims):
+		axis = self.nodes[k][1]
+		return {n: T.extent(child, axis, lambda key: dims.get(key, [0, 0])[axis], 1 - axis) for n, child in self.kids(k).items()}
+
+	def floor_of(self, k, n):
+		axis = self.nodes[k][1]
+		kids = self.kids(k)
+		if axis == T.V:
+			return T.extent(kids[n], T.V, self.low, T.H)
+		return self.stacks[k].widget(list(kids).index(n)).minimumWidth()
 
 	def share(self, k, want, first=None):
 		c = self.stacks.get(k)
 		if c is None or not c.isVisible():
 			return
-		on = [key for key in k if not self.panels[key].isHidden()]
+		kids = self.kids(k)
+		on = [n for n in kids if self.any_on(kids[n])]
 		total = sum(c.sizes())
 		if not on or total <= 0:
 			return
-		known = [want[key] for key in on if want.get(key, 0) >= STACK_MIN]
+		known = [want[n] for n in on if want.get(n, 0) >= STACK_MIN]
 		each = sum(known) / len(known) if known else 1.0
-		want = {key: want[key] if want.get(key, 0) >= STACK_MIN else each for key in on}
+		want = {n: want[n] if want.get(n, 0) >= STACK_MIN else each for n in on}
 		out = {}
 		if first in want and len(on) > 1 and known:
-			out[first] = min(want.pop(first), total - sum(self.low(key) for key in on if key != first))
-			out[first] = max(self.low(first), int(out[first]))
+			out[first] = min(want.pop(first), total - sum(self.floor_of(k, n) for n in on if n != first))
+			out[first] = max(self.floor_of(k, first), int(out[first]))
 		room = total - sum(out.values())
 		whole = sum(want.values())
-		out.update({key: int(room * v / whole) for key, v in want.items()})
-		out[next(key for key in reversed(on) if key in want)] += total - sum(out.values())
-		c.setSizes([out.get(key, 0) for key in k])
+		out.update({n: int(room * v / whole) for n, v in want.items()})
+		out[next(n for n in reversed(on) if n in want)] += total - sum(out.values())
+		c.setSizes([out.get(n, 0) for n in kids])
 		self.remember(k)
 		self.changed()
 
@@ -914,30 +1006,41 @@ class Dock(QObject):
 		c = self.stacks.get(k)
 		if c is None or not c.isVisible():
 			return
-		last = self.saved_heights(k) or {}
-		now = dict(zip(k, c.sizes()))
-		on = [key for key in k if not self.panels[key].isHidden()]
-		if all(now[key] >= STACK_MIN for key in on):
-			self.stack_h["+".join(k)] = [now[key] if key in on else last.get(key, 0) for key in k]
+		kids = self.kids(k)
+		last = self.saved_sizes(k) or {}
+		now = dict(zip(kids, c.sizes()))
+		on = [n for n in kids if self.any_on(kids[n])]
+		if all(now[n] >= STACK_MIN for n in on):
+			self.stack_h[k] = [now[n] if n in on else last.get(n, 0) for n in kids]
 
 	def keep_heights(self, k):
 		self.remember(k)
 		self.changed()
 
-	def layout_all(self, before=None, tall=None):
+	def show_nodes(self):
+		for k, c in self.stacks.items():
+			on = self.any_on(self.nodes[k][0])
+			if on == c.isHidden():
+				c.setVisible(on)
+
+	def layout_all(self, before=None, dims=None, show=None):
 		old = dict(self.stacks)
-		tall = tall or self.all_heights()
+		dropped = dims is not None
+		dims = dims if dropped else self.all_dims()
 		placed = {}
+		keys = [k for slots in self.slots.values() for slot in slots for k in T.leaves(slot)]
+		shown = {k: k == show or not self.panels[k].isHidden() for k in keys}
 		for name, sp in self.rows.items():
-			holders = [self.panels[s[0]] if len(s) == 1 else self.stack_for(s) for s in self.slots[name]]
+			holders = [self.build(slot[0] if len(slot) == 1 else slot) for slot in self.slots[name]]
 			for n, h in enumerate(holders):
 				sp.insertWidget(n, h)
 			placed[name] = holders
-		live = {tuple(s) for slots in self.slots.values() for s in slots if len(s) > 1}
+		live = {k for slots in self.slots.values() for slot in slots for k, _n, _a in T.stacks(slot)}
 		for k, c in old.items():
 			if k in live:
 				continue
 			self.stacks.pop(k, None)
+			self.nodes.pop(k, None)
 			for p in self.panels.values():
 				if p.parent() is c:
 					p.setParent(self.win)
@@ -945,19 +1048,27 @@ class Dock(QObject):
 			c.hide()
 			c.setParent(None)
 			c.deleteLater()
+		for k, on in shown.items():
+			if on == self.panels[k].isHidden():
+				self.panels[k].setVisible(on)
+		self.show_nodes()
 		for name, sp in self.rows.items():
-			for n, (slot, h) in enumerate(zip(self.slots[name], placed[name])):
-				sp.setStretchFactor(n, max(self.stretch[k] for k in slot))
-				if len(slot) > 1:
-					h.setVisible(any(not self.panels[k].isHidden() for k in slot))
+			for n, slot in enumerate(self.slots[name]):
+				sp.setStretchFactor(n, max(self.stretch[k] for k in T.leaves(slot)))
 			self.fit_mins(name)
 			if before is not None:
-				self.keep_widths(name, placed[name], before.get(name) or {})
-		if before is not None:
-			for k in live - set(old):
-				QTimer.singleShot(0, lambda k=k, want=self.saved_heights(k) or tall: self.share(k, want))
+				self.keep_widths(name, placed[name], before.get(name) or {}, dims)
+		if before is None:
+			return
+		fresh = live - set(old)
+		for k in sorted(live, key=lambda k: -len(k)):
+			if k not in fresh and not (dropped and show in T.leaves(self.nodes[k][0])):
+				continue
+			want = self.wanted(k, dims) if dropped else self.saved_sizes(k) or self.wanted(k, dims)
+			QTimer.singleShot(0, lambda k=k, want=want: self.share(k, want))
 
-	def keep_widths(self, name, holders, before):
+	def keep_widths(self, name, holders, before, dims):
+		axis = T.V if name in self.cols else T.H
 		sp = self.rows[name]
 		sizes = sp.sizes()
 		total = sum(sizes)
@@ -967,9 +1078,10 @@ class Dock(QObject):
 		for i, (slot, h) in enumerate(zip(self.slots[name], holders)):
 			if h.isHidden():
 				continue
-			if id(h) not in before and not any(k in before for k in slot):
+			if id(h) not in before and not any(k in before for k in T.leaves(slot)):
 				fresh.append(i)
-			w = before.get(id(h)) or max([before.get(k) or 0 for k in slot] + [0])
+			known = any(k in before for k in T.leaves(slot))
+			w = before.get(id(h)) or (int(T.extent(slot, axis, lambda k: dims.get(k, [0, 0])[axis])) if known else 0)
 			sizes[i] = max(self.along(name, h), w or sizes[i])
 		diff = total - sum(sizes)
 		if fresh and diff:
@@ -979,7 +1091,7 @@ class Dock(QObject):
 
 	def fit_mins(self, name):
 		sp = self.rows[name]
-		want = [(self.holder(s), max(self.minw[k] for k in s)) for s in self.slots[name]]
+		want = [(self.holder(s), self.span(s)) for s in self.slots[name]]
 		want = [(h, m) for h, m in want if h is not None]
 		shown = [(h, m) for h, m in want if not h.isHidden()]
 		screen = self.host_win(self.host_of(name)).screen()
@@ -989,8 +1101,9 @@ class Dock(QObject):
 				v = min(m, int(wide * COL_SHARE))
 				if h.minimumWidth() != v:
 					h.setMinimumWidth(v)
+			self.push_mins(name)
 			return
-		side = sum(max([min(self.minw[k], int(wide * COL_SHARE)) for s in self.slots[c] for k in s if self.is_shown(k)] + [0]) + 14 for c in self.cols if name in self.main_rows and not self.row_empty(c))
+		side = sum(max([min(self.minw[k], int(wide * COL_SHARE)) for s in self.slots[c] for k in T.leaves(s) if self.is_shown(k)] + [0]) + 14 for c in self.cols if name in self.main_rows and not self.row_empty(c))
 		room = wide - 2 * EDGE - 18 - side - sp.handleWidth() * max(0, len(shown) - 1)
 		floor = min(FLOOR, max(40, room // max(1, len(shown))))
 		out, free, k = {}, list(shown), 1.0
@@ -1008,10 +1121,43 @@ class Dock(QObject):
 			v = out.get(id(h), max(min(floor, m), int(m * k)))
 			if h.minimumWidth() != v:
 				h.setMinimumWidth(v)
+		self.push_mins(name)
+
+	def span(self, node, axis=T.V):
+		if isinstance(node, str):
+			return self.minw[node]
+		if axis == T.V:
+			return max(self.span(child, T.H) for child in node)
+		on = [child for child in node if self.any_on(child)] or node
+		return sum(self.span(child, T.V) for child in on) + T.GAP * (len(on) - 1)
+
+	def push_mins(self, name):
+		for slot in self.slots[name]:
+			h = self.holder(slot)
+			if len(slot) > 1 and h is not None:
+				self.push_min(slot, h.minimumWidth())
+
+	def push_min(self, node, width, axis=T.V, root=True):
+		c = self.stacks.get(T.name(node, axis, root))
+		if c is None:
+			return
+		spans = [self.span(child, 1 - axis) for child in node]
+		if axis == T.V:
+			each = [min(v, width) for v in spans]
+		else:
+			on = [v for child, v in zip(node, spans) if self.any_on(child)] or spans
+			k = min(1.0, max(1, width - T.GAP * (len(on) - 1)) / max(1, sum(on)))
+			each = [max(1, int(v * k)) for v in spans]
+		for n, (child, v) in enumerate(zip(node, each)):
+			w = c.widget(n)
+			if w.minimumWidth() != v:
+				w.setMinimumWidth(v)
+			if isinstance(child, list):
+				self.push_min(child, v, 1 - axis, False)
 
 	def sync_boxes(self):
 		for name, box in self.boxes.items():
-			on = any(self.is_shown(k) for s in self.slots[name] for k in s)
+			on = any(self.is_shown(k) for s in self.slots[name] for k in T.leaves(s))
 			if box is not None and on == box.isHidden():
 				box.setVisible(on)
 		for w in self.windows.values():
@@ -1122,7 +1268,7 @@ class Dock(QObject):
 			a = m.addAction(f"MOVE {name} TO A NEW WINDOW")
 			a.setToolTip("opens an extra window and puts this panel in it")
 			a.triggered.connect(lambda _c=False, k=key: (m.close(), self.bring(k, self.add_window().key)))
-			if at is not None and len(self.slots[at[0]][at[1]]) > 1:
+			if at is not None and len(T.leaves(self.slots[at[0]][at[1]])) > 1:
 				u = m.addAction(f"UNSTACK {name}")
 				u.setToolTip("put it back in its own place, right of the stack\n(dragging its title onto the left or right edge of a panel does it too)")
 				u.triggered.connect(lambda _c=False, k=key: (m.close(), self.unstack(k)))
@@ -1168,17 +1314,22 @@ class Dock(QObject):
 		name, i = self.where(key)
 		slot = self.slots[name][i]
 		if len(slot) > 1:
-			c = self.stacks[tuple(slot)]
+			c = self.stacks[T.name(slot)]
 			was = not c.isHidden()
-			self.remember(tuple(slot))
-			want = self.saved_heights(slot) or {}
+			steps = T.chain(slot, key)
+			want = {}
+			for k, _child in steps:
+				self.remember(k)
+				want[k] = self.saved_sizes(k) or {}
 			p.setVisible(on)
-			now = any(not self.panels[k].isHidden() for k in slot)
-			QTimer.singleShot(0, lambda k=tuple(slot): self.share(k, want, key if on else None))
+			now = self.any_on(slot)
 			if now != was:
 				p.setVisible(True)
 				self.place(name, c, now)
 				p.setVisible(on)
+			self.show_nodes()
+			for k, child in steps:
+				QTimer.singleShot(0, lambda k=k, child=child: self.share(k, want[k], child if on else None))
 		else:
 			self.place(name, p, on)
 		self.sync_boxes()
@@ -1230,7 +1381,7 @@ class Dock(QObject):
 		for k, w in self.windows.items():
 			g = w.normal_geom or w.geometry()
 			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "heights": w.split.sizes()})
-		return {"v": 2, "windows": wins, "rows": {name: [list(s) for s in slots] for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.is_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if tuple(k.split("+")) in self.stacks}, "sizes": {**self.sizes, **sizes}}
+		return {"v": 2, "windows": wins, "rows": {name: [T.leaves(s) for s in slots] for name, slots in self.slots.items()}, "trees": {name: T.copy(slots) for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.is_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if k in self.stacks}, "sizes": {**self.sizes, **sizes}}
 
 	def load(self, d):
 		if not isinstance(d, dict) or not isinstance(d.get("rows"), dict):
@@ -1249,11 +1400,15 @@ class Dock(QObject):
 		seen = set(floating)
 		rows = {name: [] for name in self.rows}
 		for name in self.rows:
-			for s in d["rows"].get(name) or []:
-				s = [k for k in (s if isinstance(s, list) else []) if k in self.panels and k not in seen]
-				seen.update(s)
+			flat = d["rows"].get(name) or []
+			tree = (d.get("trees") if isinstance(d.get("trees"), dict) else {}).get(name)
+			tree = T.clean(tree, {k for s in flat if isinstance(s, list) for k in s if isinstance(k, str)}, set()) if isinstance(tree, list) else None
+			same = tree is not None and [T.leaves(s) for s in tree] == flat
+			for s in tree if same else flat:
+				s = T.clean(s, self.panels, seen) if isinstance(s, list) else []
 				if s:
 					rows[name].append(s)
+		rows = {name: T.settle(slots) for name, slots in rows.items()}
 		fresh = [k for k in self.panels if k not in seen]
 		grown = {}
 		for k in fresh:
@@ -1274,10 +1429,9 @@ class Dock(QObject):
 		for k, p in self.panels.items():
 			if k not in floating:
 				p.setVisible(k not in hidden)
+		self.show_nodes()
 		for name in self.rows:
-			for slot in self.slots[name]:
-				if len(slot) > 1:
-					self.stacks[tuple(slot)].setVisible(any(k not in hidden for k in slot))
+			self.fit_mins(name)
 		for k in floating:
 			self.float_out(k, shown=k not in hidden)
 		self.sync_boxes()
