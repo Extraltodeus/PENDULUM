@@ -524,8 +524,12 @@ class Session:
 		for pole, sign in (("plus", 1.0), ("minus", -1.0)):
 			items = [{"str": w} for w in raw[pole]]
 			if items and d is not None and norm is not None:
-				items = [{"id": i, "str": self.strings[i]} for i in LV.read_ids(self.readout, sign * d, center, norm, k=24)]
-				self.translate(items)
+				try:
+					read = [{"id": i, "str": self.strings[i]} for i in LV.read_ids(self.readout, sign * d, center, norm, k=24)]
+					self.translate(read)
+					items = read
+				except Exception as exc:
+					self.log(f"the words of '{(self.trait_by_id(tid) or {}).get('name', tid)}' could not be translated, shown as they are (the lever is fine): {exc}", "warn", traceback.format_exc())
 			out[f"words_{pole}"] = LV.distinct(items)
 		self.word_cache[tid] = (key, out)
 		return out
