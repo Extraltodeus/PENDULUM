@@ -1,6 +1,6 @@
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QMessageBox, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QMessageBox, QSplitter, QVBoxLayout, QWidget, QWidgetAction
 
 from ui import theme
 from ui.frame import EDGE, EdgeFilter, Frameless
@@ -19,10 +19,27 @@ COL_SHARE = 0.45
 
 
 class StayMenu(QMenu):
+	def __init__(self, parent=None, keep=False):
+		super().__init__(parent)
+		self.keep = keep
+		self.then = None
+		self.layouts = None
+		self.in_layouts = False
+
+	def redo(self, run, in_layouts=False):
+		self.close()
+		if not self.keep:
+			QTimer.singleShot(0, run)
+			return
+		self.then, self.in_layouts = run, in_layouts
+
 	def mouseReleaseEvent(self, e):
-		a = self.actionAt(e.position().toPoint())
+		pos = e.position().toPoint()
+		a = self.actionAt(pos)
 		if a is not None and a.isEnabled() and (a.isCheckable() or a.property("stay")):
 			a.trigger()
+			return
+		if self.keep and self.rect().contains(pos) and (a is None or a.isSeparator() or not a.isEnabled() or isinstance(a, QWidgetAction)):
 			return
 		super().mouseReleaseEvent(e)
 
@@ -1052,10 +1069,10 @@ class Dock(QObject):
 	def over_panel(self, gpos, host):
 		return any(k not in self.floats and p.isVisible() and self.lives_in(k) == host and p.rect().contains(p.mapFromGlobal(gpos)) for k, p in self.panels.items())
 
-	def menu(self, gpos, key=None, host=None):
+	def menu(self, gpos, key=None, host=None, keep=False, in_layouts=False):
 		if host is None:
 			host = (self.lives_in(key) if key is not None else self.host_at(gpos)) or "main"
-		m = StayMenu(self.host_win(host))
+		m = StayMenu(self.host_win(host), keep)
 		m.setFont(theme.ui(8))
 		m.setStyleSheet(f"QMenu {{ icon-size: {MARK_W}px; }}")
 		menu_title(m, f"PANELS · WINDOW {self.windows[host].number}" if host in self.windows else "PANELS")
@@ -1112,17 +1129,24 @@ class Dock(QObject):
 		m.addSeparator()
 		n = m.addAction("NEW WINDOW")
 		n.setToolTip("an empty extra window with its own rows, to lay panels out on another screen: drag their titles into it, or right-click in it\nclosing it hides its panels")
-		n.triggered.connect(lambda _c=False: (m.close(), self.add_window()))
+		n.triggered.connect(lambda _c=False: m.redo(self.add_window))
 		if host in self.windows:
 			c = m.addAction(f"CLOSE WINDOW {self.windows[host].number}")
 			c.setToolTip("its panels are hidden: PANELS shows them again")
 			c.triggered.connect(lambda _c=False, h=host: (m.close(), self.close_window(h)))
 		r = m.addAction("RESET THE LAYOUT")
 		r.setToolTip("every panel back to its original place in the main window, shown, with its original size (extra windows are closed)")
-		r.triggered.connect(lambda _c=False: (m.close(), self.ask_reset() and self.reset()))
+		r.triggered.connect(lambda _c=False: m.redo(lambda: self.ask_reset() and self.reset()))
 		m.setToolTipsVisible(True)
+		if in_layouts and m.layouts is not None:
+			QTimer.singleShot(0, lambda: m.setActiveAction(m.layouts.menuAction()))
 		m.exec(gpos)
+		then, back = m.then, m.in_layouts
 		m.deleteLater()
+		if then is None:
+			return
+		then()
+		QTimer.singleShot(0, lambda: self.menu(gpos, key, host, keep, back))
 
 	def set_shown(self, key, on):
 		on = bool(on)

@@ -585,7 +585,7 @@ class MainWindow(Frameless, QMainWindow):
 		if self.prefs.get("sync_place", "band") != "band" and not any(key in str(saved.get("rows")) + str(saved.get("floating")) for key, _l, _p, _s in SYNC_PANELS):
 			for key, _l, _p, _s in SYNC_PANELS:
 				self.dock.set_shown(key, False)
-		self.header.buttons["panels"].clicked.connect(lambda: self.dock.menu(QCursor.pos(), None, "main"))
+		self.header.buttons["panels"].clicked.connect(lambda: self.dock.menu(QCursor.pos(), None, "main", True))
 		self.panels_breath = Breath(self.header.buttons["panels"])
 		self.shutdown = Shutdown(self, self.list_idle, int(self.ui.get("shutdown_min") or 15), log=self.log.add, sfx=SFX.play, force=bool(self.ui.get("shutdown_force")))
 		self.shutdown.changed.connect(self.show_shutdown)
@@ -713,38 +713,38 @@ class MainWindow(Frameless, QMainWindow):
 		return d if isinstance(d, dict) else {}
 
 	def layout_menu(self, m):
-		sub = m.addMenu("LAYOUTS")
+		sub = m.layouts = m.addMenu("LAYOUTS")
 		sub.setFont(theme.ui(8))
 		sub.setToolTipsVisible(True)
 		a = sub.addAction("SAVE THIS LAYOUT…")
 		a.setToolTip("keep the current arrangement under a name: panels, rows, columns, extra windows, sizes\nloading it later puts everything back like this")
-		a.triggered.connect(lambda _c=False: (m.close(), QTimer.singleShot(0, self.save_layout)))
+		a.triggered.connect(lambda _c=False: m.redo(self.save_layout, True))
 		ex = sub.addMenu("EXPORT TO A FILE")
 		ex.setFont(theme.ui(8))
 		ex.setToolTipsVisible(True)
 		a = ex.addAction("THE CURRENT LAYOUT")
 		a.setToolTip("write the arrangement on screen now to a .json file")
-		a.triggered.connect(lambda _c=False: (m.close(), QTimer.singleShot(0, lambda: self.export_layout(None))))
+		a.triggered.connect(lambda _c=False: m.redo(lambda: self.export_layout(None), True))
 		saved = self.layouts()
 		for name in sorted(saved, key=str.lower):
 			a = ex.addAction(name)
 			a.setToolTip(f"write the saved layout '{name}' to a .json file")
-			a.triggered.connect(lambda _c=False, n=name: (m.close(), QTimer.singleShot(0, lambda: self.export_layout(n))))
+			a.triggered.connect(lambda _c=False, n=name: m.redo(lambda: self.export_layout(n), True))
 		a = sub.addAction("IMPORT FROM A FILE…")
 		a.setToolTip("read a layout .json written by EXPORT TO A FILE (here or in another working folder): it is added to the saved layouts and put on screen")
-		a.triggered.connect(lambda _c=False: (m.close(), QTimer.singleShot(0, self.import_layout)))
+		a.triggered.connect(lambda _c=False: m.redo(self.import_layout, True))
 		if not saved:
 			return
 		sub.addSeparator()
 		for name in sorted(saved, key=str.lower):
 			a = sub.addAction(name)
 			a.setToolTip(f"put the panels back as they were saved under '{name}'")
-			a.triggered.connect(lambda _c=False, n=name: (m.close(), self.load_layout(n)))
+			a.triggered.connect(lambda _c=False, n=name: m.redo(lambda: self.load_layout(n), True))
 		drop = sub.addMenu("DELETE")
 		drop.setFont(theme.ui(8))
 		for name in sorted(saved, key=str.lower):
 			a = drop.addAction(name)
-			a.triggered.connect(lambda _c=False, n=name: (m.close(), QTimer.singleShot(0, lambda: self.delete_layout(n))))
+			a.triggered.connect(lambda _c=False, n=name: m.redo(lambda: self.delete_layout(n), True))
 
 	def save_layout(self):
 		saved = self.layouts()
