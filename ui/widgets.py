@@ -3590,6 +3590,10 @@ class ModelDelegate(QStyledItemDelegate):
 
 
 class PlanView(QWidget):
+	PARTS = ("other", "model", "kv", "compute", "lens")
+	LEFT = 50
+	RIGHT = 102
+
 	def __init__(self, parent=None):
 		super().__init__(parent)
 		self.plan = None
@@ -3603,7 +3607,10 @@ class PlanView(QWidget):
 	def set_plan(self, plan, gpus):
 		self.plan, self.gpus = plan, gpus
 		self.pending = ""
-		self.setToolTip("\n".join(([self.status_text()] if plan else []) + list((plan or {}).get("notes") or [])))
+		notes = list((plan or {}).get("notes") or [])
+		self.setToolTip("\n".join(([self.status_text()] + self.numbers_text() if plan else []) + notes))
+		if plan:
+			self.setMinimumHeight(max(96, 4 + 19 * len(gpus) + 34 + 15 * len(self.table()) + 15 * len(notes) + 6))
 		self.timer.stop()
 		self.update()
 
@@ -3611,6 +3618,95 @@ class PlanView(QWidget):
 		host = (self.plan.get("estimate") or {}).get("Host", {})
 		msg = f"CPU spill {host.get('model', 0) / 2**30:.1f} GB — slow" if self.plan.get("spill") else "fully on GPU"
 		return f"{msg} · ctx {self.plan.get('n_ctx')} · lens on {self.plan.get('lens_device')}"
+
+	def table(self):
+		est = self.plan.get("estimate") or {}
+		out = []
+		for i, g in enumerate(self.gpus):
+			e = est.get(f"CUDA{i}", {})
+			lens = self.plan.get("lens_bytes", 0) if self.plan.get("lens_device") == f"cuda:{i}" else 0
+			parts = [max(0, g["total"] - g["free"]), e.get("model", 0), e.get("context", 0), e.get("compute", 0), lens or 0]
+			out.append({"name": f"CUDA{i}", "parts": parts, "total": g["total"], "used": sum(parts) if est else None})
+		host = est.get("Host") or {}
+		if self.plan.get("spill") and any(host.values()):
+			out.append({"name": "CPU", "parts": [0, host.get("model", 0), host.get("context", 0), host.get("compute", 0), 0], "total": None, "used": None})
+		return out
+
+	def gb(self, v):
+		return f"{v / 2**30:.2f}" if v else "—"
+
+	def used_text(self, row):
+		total = f"{row['total'] / 2**30:.0f} GB"
+		return total if row["used"] is None else f"{row['used'] / 2**30:.1f} / {total}"
+
+	def free_text(self, row):
+		return "—" if row["used"] is None else f"{(row['total'] - row['used']) / 2**30:.2f}"
+
+	def over(self, row):
+		return row["used"] is not None and row["used"] > row["total"]
+
+	def numbers_text(self):
+		out = []
+		for row in self.table():
+			cells = [f"{n} {self.gb(v)}" for n, v in zip(self.PARTS, row["parts"]) if v]
+			if row["used"] is not None:
+				cells.append(f"free {self.free_text(row)}")
+			out.append(f"{row['name']} (GB): " + " · ".join(cells))
+		return out
+
+	def paint_bars(self, p, y, step, font, name_color, alarm, fill, frame=None):
+		w = self.width() - self.LEFT - self.RIGHT
+		for row in self.table():
+			total = row["total"]
+			if total is None:
+				continue
+			p.setFont(font)
+			p.setPen(theme.qc(name_color))
+			p.drawText(QPointF(0, y + 11), row["name"])
+			x = self.LEFT
+			if frame is not None:
+				frame(x, y, w)
+			p.fillRect(QRectF(x, y + 3, w, 9), theme.qc(theme.LINE if frame is not None else theme.LINE2))
+			for amount, col in zip(row["parts"], self.colors()):
+				pw = max(0.0, min(w * amount / max(total, 1), self.LEFT + w - x))
+				p.fillRect(QRectF(x, y + 3, pw, 9), fill(col))
+				x += pw
+			if frame is not None:
+				for gx in range(self.LEFT + 3, int(self.LEFT + w), 4):
+					p.fillRect(QRectF(gx, y + 3, 1, 9), eva.col("#000000"))
+			p.setPen(theme.qc(alarm if self.over(row) else theme.TEXT))
+			p.drawText(QPointF(self.LEFT + w + 8, y + 11), self.used_text(row))
+			y += step
+		return y
+
+	def colors(self):
+		return [theme.DIM, theme.TEXT, theme.COOL, theme.COOL2, theme.ACCENT]
+
+	def paint_table(self, p, y, font, alarm):
+		p.setFont(font)
+		fm = p.fontMetrics()
+		names = list(self.PARTS) + ["free"]
+		widest = max(fm.horizontalAdvance(n) for n in names) + 26
+		step = min(max(widest, 78), (self.width() - self.LEFT) / len(names))
+		x = self.LEFT
+		for n, c in zip(names, self.colors() + [theme.LINE2]):
+			p.fillRect(QRectF(x, y + 3, 7, 7), theme.qc(c))
+			p.setPen(theme.qc(theme.MUTED))
+			p.drawText(QPointF(x + 11, y + 11), n)
+			x += step
+		p.setPen(theme.qc(theme.MUTED))
+		p.drawText(QPointF(0, y + 11), "GB")
+		for row in self.table():
+			y += 15
+			p.setPen(theme.qc(theme.MUTED))
+			p.drawText(QPointF(0, y + 11), row["name"])
+			x = self.LEFT
+			for k, text in enumerate([self.gb(v) for v in row["parts"]] + [self.free_text(row)]):
+				low = k == len(self.PARTS) and self.over(row)
+				p.setPen(theme.qc(alarm if low else theme.DIM if text == "—" else theme.TEXT))
+				p.drawText(QPointF(x + 11, y + 11), text)
+				x += step
+		return y
 
 	def set_pending(self, text):
 		self.plan = None
@@ -3635,39 +3731,11 @@ class PlanView(QWidget):
 			eva.standby(p, QRectF(self.rect()), "select a model to plan its placement on the GPUs", "NO PLAN")
 			return
 		sf = eva.font(12, 600)
-		est = self.plan.get("estimate") or {}
-		y = 4
-		w = self.width() - 90
-		for i, g in enumerate(self.gpus):
-			e = est.get(f"CUDA{i}", {})
-			total = g["total"]
-			p.setFont(sf)
-			p.setPen(theme.qc(theme.NEON))
-			p.drawText(QPointF(0, y + 11), f"CUDA{i}")
-			x = 50
-			eva.box(p, QRectF(x - 2, y + 1, w + 4, 13), theme.ACCENT, 100)
-			p.fillRect(QRectF(x, y + 3, w, 9), eva.col(theme.LINE))
-			parts = [(max(0, total - g["free"]), theme.DIM), (e.get("model", 0), theme.TEXT), (e.get("context", 0), theme.COOL), (e.get("compute", 0), theme.COOL2)]
-			if self.plan.get("lens_device") == f"cuda:{i}":
-				parts.append((self.plan.get("lens_bytes", 0), theme.ACCENT))
-			for amount, col in parts:
-				pw = w * amount / max(total, 1)
-				p.fillRect(QRectF(x, y + 3, pw, 9), eva.col(col, 230))
-				x += pw
-			for gx in range(53, int(50 + w), 4):
-				p.fillRect(QRectF(gx, y + 3, 1, 9), eva.col("#000000"))
-			p.setPen(theme.qc(theme.TEXT))
-			p.drawText(QPointF(w + 58, y + 11), f"{total / 2**30:.0f} GB")
-			y += 19
+		y = self.paint_bars(p, 4, 19, sf, theme.NEON, theme.ALARM, lambda c: eva.col(c, 230), lambda x, y, w: eva.box(p, QRectF(x - 2, y + 1, w + 4, 13), theme.ACCENT, 100))
 		p.setPen(theme.qc(theme.ALARM if self.plan.get("spill") else theme.PHOSPHOR))
 		p.drawText(QPointF(0, y + 11), eva.elide(sf, self.status_text(), self.width() - 4))
 		y += 18
-		x = 0
-		for label, col in zip(["other", "model", "kv", "compute", "lens"], [theme.DIM, theme.TEXT, theme.COOL, theme.COOL2, theme.ACCENT]):
-			p.fillRect(QRectF(x, y + 3, 7, 7), eva.col(col))
-			p.setPen(theme.qc(theme.MUTED))
-			p.drawText(QPointF(x + 11, y + 11), label)
-			x += 11 + eva.text_w(sf, label) + 12
+		y = self.paint_table(p, y, sf, theme.ALARM)
 		for note in self.plan.get("notes") or []:
 			y += 15
 			p.setPen(theme.qc(theme.AMBER))
@@ -3694,41 +3762,12 @@ class PlanView(QWidget):
 			p.drawText(self.rect().adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, "select a model to plan its placement on the GPUs")
 			p.end()
 			return
-		est = self.plan.get("estimate") or {}
-		y = 4
-		w = self.width() - 90
-		for i, g in enumerate(self.gpus):
-			e = est.get(f"CUDA{i}", {})
-			total = g["total"]
-			p.setPen(theme.qc(theme.MUTED))
-			p.drawText(QPointF(0, y + 10), f"CUDA{i}")
-			x = 50
-			p.fillRect(QRectF(x, y + 3, w, 9), theme.qc(theme.LINE2))
-			used_other = max(0, total - g["free"])
-			parts = [(used_other, theme.DIM), (e.get("model", 0), theme.TEXT), (e.get("context", 0), theme.COOL), (e.get("compute", 0), theme.COOL2)]
-			if self.plan.get("lens_device") == f"cuda:{i}":
-				parts.append((self.plan.get("lens_bytes", 0), theme.ACCENT))
-			for amount, col in parts:
-				pw = w * amount / max(total, 1)
-				p.fillRect(QRectF(x, y + 3, pw, 9), theme.qc(col, 220))
-				x += pw
-			p.setPen(theme.qc(theme.TEXT))
-			p.drawText(QPointF(w + 56, y + 11), f"{total / 2**30:.0f} GB")
-			y += 18
-		host = est.get("Host", {})
+		font = theme.mono(7.5)
+		y = self.paint_bars(p, 4, 18, font, theme.MUTED, theme.ERR, lambda c: theme.qc(c, 220))
 		p.setPen(theme.qc(theme.ERR if self.plan.get("spill") else theme.OK))
-		msg = f"CPU spill {host.get('model', 0) / 2**30:.1f} GB — slow" if self.plan.get("spill") else "fully on GPU"
-		p.drawText(QPointF(0, y + 10), f"{msg} · ctx {self.plan.get('n_ctx')} · lens on {self.plan.get('lens_device')}")
+		p.drawText(QPointF(0, y + 10), self.status_text())
 		y += 16
-		p.setPen(theme.qc(theme.MUTED))
-		p.drawText(QPointF(0, y + 10), "■ other  ■ model  ■ kv  ■ compute  ■ lens")
-		cols = [theme.DIM, theme.TEXT, theme.COOL, theme.COOL2, theme.ACCENT]
-		fm = p.fontMetrics()
-		x = 0
-		for label, col in zip(["other", "model", "kv", "compute", "lens"], cols):
-			p.setPen(theme.qc(col))
-			p.drawText(QPointF(x, y + 10), "■")
-			x += fm.horizontalAdvance(f"■ {label}  ")
+		y = self.paint_table(p, y, font, theme.ERR)
 		for note in self.plan.get("notes") or []:
 			y += 14
 			p.setPen(theme.qc(theme.WARN))

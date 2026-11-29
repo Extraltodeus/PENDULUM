@@ -98,6 +98,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, pinned words, search, vocabulary hits from `Session.vocab_find` (`CloudBox`) |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
+| `widgets.py` → `PlanView` | VRAM PLAN: bars and table of the planned memory, both fed by `table()` |
 | `docktree.py` | Tree of panels inside a slot: find, place, remove, tidy, names, extents (no Qt) |
 | `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`, export / import as .json) |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
