@@ -88,6 +88,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `todo.py` | TO DO panel |
 | `iris.py`, `evahud.py` | Persona iris (off-screen moderngl) and its NERV 2D overlay |
 | `status.py` | STATUS panel: the iris stage chain, title, clock and progress bars as plain Qt widgets (`StatusBox`, fed by `MainWindow.update_hud`, hidden by default) |
+| `card.py` | IRIS CARD panel (`CardBox`, hidden by default): the card of the iris as text, fed by `IrisView.cardChanged` (`card_now` is the only source of the card, also for the iris itself); while the panel is shown the iris draws no card (`set_card_out`, from `on_dock_change`) |
 | `sync.py` | INTENT / APPLIED / MEASURED sync views; `SyncBand(part=…)` draws one of the three sync panels, `SyncGroup` feeds them together |
 | `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
 | `mults.py` | STRENGTH × row: one signed multiplier for every lever (`ScaleSlider`, clickable scale) |

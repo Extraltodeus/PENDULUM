@@ -24,6 +24,7 @@ from ui.active import ActiveLeversDialog
 from ui.frame import EDGE, EdgeFilter, Frameless
 from ui.dock import Dock
 from ui.lensgrid import LensGridBox
+from ui.card import CardBox
 from ui.cloud import CloudBox
 from ui.shutdown import DELAYS, Shutdown
 from ui.snap import Snapper
@@ -438,6 +439,9 @@ class MainWindow(Frameless, QMainWindow):
 		self.status_panel = Panel("STATUS")
 		self.status_box = StatusBox()
 		self.status_panel.body.addWidget(self.status_box)
+		self.card_panel = Panel("IRIS CARD")
+		self.card_box = CardBox()
+		self.card_panel.body.addWidget(self.card_box)
 		self.concept_panel = Panel("CONCEPTS")
 		self.concepts = ConceptList()
 		self.concept_panel.body.addWidget(self.concepts)
@@ -534,6 +538,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.pin_src = None
 		self.lever_table.card_pin.connect(self.pin_lever_card)
 		self.iris.cardUnpinned.connect(self.card_unpinned)
+		self.iris.cardChanged.connect(self.card_box.set_card)
+		self.card_box.closed.connect(self.iris.unpin_all)
 		self.lever_table.edit_requested.connect(self.edit_trait)
 		self.lever_table.duplicate_requested.connect(self.duplicate_trait)
 		self.lever_table.delete_requested.connect(self.delete_trait)
@@ -567,6 +573,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels = [{"key": k, "label": label, "panel": p, "row": row, "stretch": s, "minw": mw, "menu": menu} for k, label, p, row, s, mw, menu in spots]
 		panels.insert(2, {"key": "cloud", "label": "CONCEPT CLOUD", "panel": self.cloud_panel, "row": "top", "stretch": 1, "minw": 300, "menu": "", "hidden": True})
 		panels.append({"key": "status", "label": "STATUS", "panel": self.status_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
+		panels.append({"key": "card", "label": "IRIS CARD", "panel": self.card_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
@@ -652,6 +659,7 @@ class MainWindow(Frameless, QMainWindow):
 		seen = tuple(not b.isHidden() for _n, b in self.row_boxes())
 		if seen != self.rows_seen and self.apply_rows():
 			self.rows_seen = seen
+		self.iris.set_card_out(self.dock.is_shown("card"))
 		self.sync_band.lead()
 		self.snapper.apply()
 		if getattr(self, "panels_breath", None) is not None:

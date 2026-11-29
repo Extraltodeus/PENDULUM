@@ -227,6 +227,7 @@ class IrisView(QWidget):
 	conceptsModeChanged = Signal(str)
 	conceptHovered = Signal(int)
 	conceptPinned = Signal(int)
+	cardChanged = Signal(object, bool)
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -255,6 +256,8 @@ class IrisView(QWidget):
 		self.pan = [0.0, 0.0]
 		self.mouse = None
 		self.card_pin = None
+		self.card_out = False
+		self.card_seen = None
 		self.moved_t = 0.0
 		self.rdrag = None
 		self.menu_block = 0.0
@@ -319,6 +322,7 @@ class IrisView(QWidget):
 		if pinned != self.pinned:
 			self.pinned = pinned
 			self.traitPinned.emit(pinned)
+		self.note_card(False)
 
 	def _slots(self):
 		K = len(self.state.get("traits") or [])
@@ -591,6 +595,7 @@ class IrisView(QWidget):
 
 	def set_peek(self, card):
 		self.peek = card
+		self.note_card()
 
 	def pin(self, k):
 		self.pinned = k if 0 <= k < len(self.state.get("traits") or []) else -1
@@ -598,6 +603,7 @@ class IrisView(QWidget):
 			self.cpinned = -1
 			self.bpinned = ""
 		self.lines_dirty = self.ov_dirty = True
+		self.note_card()
 		self.traitPinned.emit(self.pinned)
 
 	def pin_concept(self, ci):
@@ -607,6 +613,7 @@ class IrisView(QWidget):
 			if self.pinned >= 0:
 				self.pin(-1)
 		self.ov_dirty = True
+		self.note_card()
 		self.conceptPinned.emit(self.cpinned)
 
 	def pin_band(self, key):
@@ -616,11 +623,13 @@ class IrisView(QWidget):
 			if self.pinned >= 0:
 				self.pin(-1)
 		self.ov_dirty = True
+		self.note_card()
 
 	def set_bhover(self, key):
 		if key != self.bhover:
 			self.bhover = key
 			self.ov_dirty = True
+			self.note_card()
 
 	def band_card(self, key):
 		st = self.state
@@ -652,6 +661,7 @@ class IrisView(QWidget):
 		if ci != self.chover:
 			self.chover = ci
 			self.ov_dirty = True
+			self.note_card()
 			self.conceptHovered.emit(ci)
 
 	def set_cmode(self, mode):
@@ -789,27 +799,49 @@ class IrisView(QWidget):
 			if self.hud:
 				self._hud(p, self.hud)
 			self._chips(p)
-			n_c = len(self.state.get("concepts") or [])
-			if self.peek:
-				self._draw_card(p, self.peek["title"], self.peek["rows"], False)
-			elif 0 <= self.chover < n_c and self.chover != self.cpinned:
-				card = self.concept_card(self.chover)
-				self._draw_card(p, card["title"], card["rows"], False)
-			elif self.bhover and self.bhover != self.bpinned:
-				card = self.band_card(self.bhover)
-				self._draw_card(p, card["title"], card["rows"], False)
-			elif 0 <= self.cpinned < n_c:
-				card = self.concept_card(self.cpinned)
-				self._draw_card(p, card["title"], card["rows"], True)
-			elif self.bpinned:
-				card = self.band_card(self.bpinned)
-				self._draw_card(p, card["title"], card["rows"], True)
-			elif self.card_pin is not None:
-				self._draw_card(p, self.card_pin["title"], self.card_pin["rows"], True)
-			elif self.pinned >= 0:
-				self._card(p, self.state["traits"][self.pinned])
+			card = None if self.card_out else self.card_now()
+			if card:
+				self._draw_card(p, card["title"], card["rows"], card["pinned"])
 		finally:
 			p.end()
+
+	def card_now(self):
+		n_c = len(self.state.get("concepts") or [])
+		if self.peek:
+			return dict(self.peek, pinned=False)
+		if 0 <= self.chover < n_c and self.chover != self.cpinned:
+			return dict(self.concept_card(self.chover), pinned=False)
+		if self.bhover and self.bhover != self.bpinned:
+			return dict(self.band_card(self.bhover), pinned=False)
+		if 0 <= self.cpinned < n_c:
+			return dict(self.concept_card(self.cpinned), pinned=True)
+		if self.bpinned:
+			return dict(self.band_card(self.bpinned), pinned=True)
+		if self.card_pin is not None:
+			return dict(self.card_pin, pinned=True)
+		if 0 <= self.pinned < len(self.state.get("traits") or []):
+			return dict(self.trait_card(self.state["traits"][self.pinned]), pinned=True)
+		return None
+
+	def note_card(self, keep=True):
+		card = self.card_now()
+		if keep and card == self.card_seen:
+			return
+		self.card_seen = card
+		self.cardChanged.emit(card, keep)
+
+	def set_card_out(self, on):
+		if bool(on) == self.card_out:
+			return
+		self.card_out = bool(on)
+		self.card_rect = self.card_close = None
+		self.card_tips = []
+		if self.chip_hover == "close":
+			self.chip_hover = None
+			self.unsetCursor()
+		self.setToolTip("")
+		self.ov_dirty = True
+		self.update()
 
 	def _words(self, items, n):
 		out, seen = [], set()
@@ -820,7 +852,7 @@ class IrisView(QWidget):
 				out.append(w)
 		return out[:n]
 
-	def _card(self, p, tr):
+	def trait_card(self, tr):
 		fmt = lambda v: "—" if v is None else f"{v:+.2f}"
 		rows = [("", f"+ {tr.get('plus') or '?'}   ↔   − {tr.get('minus') or '?'}", theme.TEXT)] + ([("built from", tr["kind"], theme.MUTED)] if tr.get("kind") else [])
 		vb, vn = tr.get("v_base"), tr.get("v_now")
@@ -845,7 +877,7 @@ class IrisView(QWidget):
 			rows.append(("measured with −", ", ".join(self._words(tr["lex_minus"], 24)), theme.MUTED))
 		if tr.get("concepts"):
 			rows.append(("model concepts", " · ".join(tr["concepts"][:14]), theme.MUTED))
-		self._draw_card(p, tr["name"].upper(), rows, True)
+		return {"title": tr["name"].upper(), "rows": rows}
 
 	def arm_point(self, th, inner):
 		for step in range(24, 2, -1):
@@ -964,6 +996,7 @@ class IrisView(QWidget):
 	def set_card_pin(self, card):
 		self.card_pin = card
 		self.ov_dirty = True
+		self.note_card()
 		self.update()
 
 	def contextMenuEvent(self, e):
@@ -972,6 +1005,7 @@ class IrisView(QWidget):
 	def unpin_all(self):
 		if self.card_pin is not None:
 			self.card_pin = None
+			self.note_card()
 			self.cardUnpinned.emit()
 		if self.cpinned >= 0:
 			self.pin_concept(-1)
@@ -1497,6 +1531,7 @@ class IrisView(QWidget):
 			self.chip_hover = None
 			self.unsetCursor()
 		self.set_chover(-1)
+		self.set_bhover("")
 		if self.hover != -1:
 			self.hover = -1
 			self.lines_dirty = self.ov_dirty = True
