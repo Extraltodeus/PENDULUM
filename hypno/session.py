@@ -130,6 +130,7 @@ class Session:
 		self.workspace = None
 		self.band = None
 		self.reference = None
+		self.aim_bases = {}
 		self.summaries = {}
 		self.levers = {}
 		self.strengths = {}
@@ -359,12 +360,11 @@ class Session:
 		return {l: (v * a).astype(np.float32) for l, v in vecs.items()}
 
 	def aim_ref(self, stop=None):
-		key = (self.system_prompt, self.profile_mode())
-		ref = getattr(self, "_aim_ref", None)
-		if ref is None or ref[0] != key:
-			ref = (key, self.scores_with({}, stop))
-			self._aim_ref = ref
-		return ref[1]
+		key, basis = (self.system_prompt, self.profile_mode()), self.ensure_reference(stop)
+		ref = self.aim_bases.get("words")
+		if ref is None or ref[0] != key or ref[1] is not basis:
+			ref = self.aim_bases["words"] = (key, basis, self.scores_with({}, stop))
+		return ref[2]
 
 	def aim_prompts(self):
 		return [PR.BATTERY[i] for i in PR.QUICK]
@@ -381,13 +381,16 @@ class Session:
 		return np.array([by.get(t, 0.0) for t in self.scorer.ids], dtype=np.float64), [r["text"] for r in prof["responses"]]
 
 	def aim_free_ref(self, stop=None):
-		key = (self.system_prompt,)
-		ref = getattr(self, "_aim_free", None)
-		if ref is None or ref[0] != key:
-			self.ensure_reference(stop)
-			ref = (key, *self.aim_write({}, stop))
-			self._aim_free = ref
-		return ref[1], ref[2]
+		key, basis = (self.system_prompt,), self.ensure_reference(stop)
+		ref = self.aim_bases.get("direction")
+		if ref is None or ref[0] != key or ref[1] is not basis:
+			ref = self.aim_bases["direction"] = (key, basis, *self.aim_write({}, stop))
+		return ref[2], ref[3]
+
+	def aim_where(self, how):
+		ids = set(self.scorer.ids)
+		marks = json.dumps([[d["id"], signature(d)] for d in self.defs if d["id"] in ids])
+		return [self.system_prompt] + ([self.profile_mode()] if how == "words" else []) + [hashlib.sha1(marks.encode("utf-8")).hexdigest()[:12]]
 
 	def direction_read(self, lever, texts, stop=None):
 		lo, hi = self.band
@@ -432,11 +435,10 @@ class Session:
 		if measured:
 			ix = ids.index(tid)
 			base = self.aim_ref(stop)
-			ref = [self.system_prompt, self.profile_mode()]
 		else:
 			base, base_texts = self.aim_free_ref(stop)
 			own_base = self.direction_read(lever, base_texts, stop)
-			ref = [self.system_prompt]
+		ref = self.aim_where(how)
 		work = lever.get("aim_work") or {}
 		if work.get("band") != [lo, hi] or work.get("how") != how or work.get("ref") != ref:
 			work = {"band": [lo, hi], "how": how, "ref": ref, "tried": {}}
@@ -715,6 +717,7 @@ class Session:
 			self.engine.unload()
 		self.info = None
 		self.workspace = self.band = self.reference = None
+		self.aim_bases = {}
 		self.summaries = {}
 		self.levers = {}
 		self.strengths = {}
