@@ -25,6 +25,7 @@ from persona.coherence import PROMPTS as COH_PROMPTS
 from persona import layout as LO
 from persona.imagewords import EDITS, SHARE, auto_keys
 from persona.target import HARD as DOSE_HARD
+from ui import cardtext as CT
 from ui import eva, evahud, theme
 from ui.errtext import where
 from ui.frame import EdgeFilter, Frameless
@@ -1942,7 +1943,7 @@ class LeverTable(QWidget):
 		b, c = self.base.get(tid), self.current.get(tid)
 		dose = self.values.get(tid, 0.0)
 		m = self.mult(tid)
-		rows = [("", f"− {t.get('minus', '')}   ↔   + {t.get('plus', '')}", theme.TEXT)]
+		rows = [("", CT.pole_row(self.pole_pair(t)), theme.TEXT)]
 		rows.append(("target", f"{tv:+.2f}   (the measured value you want)" if tv is not None else "free: no target, its lever keeps its dose", theme.CYAN if tv is not None else theme.MUTED))
 		rows.append(("measured", (f"{c:+.2f} now" if c is not None else "not measured with levers yet") + (f"   · baseline {b:+.2f}" if b is not None else ""), theme.TEXT))
 		if tv is not None and c is not None:
@@ -1956,17 +1957,20 @@ class LeverTable(QWidget):
 		scales = {"dose": {"span": self.range, "value": dose * m, "mark": dose}}
 		if c is not None or b is not None:
 			scales["measured"] = {"span": self.measured_scale(), "ref": b if c is not None else None, "value": c if c is not None else b, "goal": tv}
-		return self.with_poles(t, {"title": f"{t['name'].upper()} · TARGET", "rows": rows}, scales)
+		return self.with_poles(t, {"title": f"{t['name'].upper()} · TARGET", "rows": rows}, scales, ("target", "measured", "gap", "dose"), ("measured", "dose"))
 
-	def with_poles(self, t, card, scales):
-		return dict(card, poles=(t.get("minus", ""), t.get("plus", "")), scales=scales)
+	def pole_pair(self, t):
+		return CT.poles(self.info.get(t["id"]) or {}, (t.get("minus", ""), t.get("plus", "")))
+
+	def with_poles(self, t, card, scales, slots=(), gauges=(), words=()):
+		return dict(card, poles=self.pole_pair(t), typed=(t.get("minus", ""), t.get("plus", "")), scales=scales, slots=tuple(slots), gauges=tuple(gauges), words=list(words))
 
 	def sub_card(self, t):
 		v = self.values.get(t["id"], 0.0)
 		rows = [("dose", f"{v:+.2f}", theme.ACCENT2 if abs(v) > 1e-3 else theme.MUTED), ("", "strength of the goal's trained LoRA weights · the row above doses its vector part", theme.TEXT)]
 		if t["id"] in self.pending:
 			rows.insert(1, ("", "applying…", theme.NEON))
-		return {"title": f"{t.get('parent_name', '').upper()} · LoRA PART", "rows": rows, "scales": {"dose": {"span": self.range, "value": v}}}
+		return {"title": f"{t.get('parent_name', '').upper()} · LoRA PART", "rows": rows, "slots": ("dose",), "gauges": ("dose",), "scales": {"dose": {"span": self.range, "value": v}}}
 
 	def peek_card(self, i, part):
 		t = self.traits[i]
@@ -1977,8 +1981,8 @@ class LeverTable(QWidget):
 		tid = t["id"]
 		info = self.info.get(tid) or {}
 		v = self.values.get(tid, 0.0)
-		words = lambda items: " · ".join(dict.fromkeys(s.strip() for s in items if s.strip()).keys())
-		rows = [("", f"− {t.get('minus', '')}   ↔   + {t.get('plus', '')}", theme.TEXT)]
+		minus, plus = CT.sides(info)
+		rows = [("", CT.pole_row(self.pole_pair(t)), theme.TEXT)]
 		if part == "measured":
 			b, c = self.base.get(tid), self.current.get(tid)
 			if t.get("goal"):
@@ -1998,14 +2002,14 @@ class LeverTable(QWidget):
 			scales = {"baseline": {"span": span, "value": b}} if b is not None else {}
 			if c is not None:
 				scales["now"] = {"span": span, "ref": b, "value": c}
-			return self.with_poles(t, {"title": f"{t['name'].upper()} · MEASURED", "rows": rows}, scales)
+			return self.with_poles(t, {"title": f"{t['name'].upper()} · MEASURED", "rows": rows}, scales, ("baseline", "now"), ("baseline", "now"))
 		b, c = self.base.get(tid), self.current.get(tid)
 		if self.unplaced(t):
 			rows.append(("not placed", "this goal has no lever on the model loaded now: it was placed on another model, or not yet", theme.WARN))
 			rows.append(("", "open GOALS (right-click → OPEN GOALS…) and TRAIN it here, or ALIGN it; the slider stays inactive until then", theme.TEXT))
 			return self.with_poles(t, {"title": f"{t['name'].upper()} · GOAL", "rows": rows}, {})
 		if t.get("lever_only"):
-			prof = "not measured (" + ("its words give no lexicon on this model" if t.get("no_lexicon") else "made from a goal's character" if t.get("from_goal") else "no words on both sides") + ")"
+			prof = f"not measured: {CT.missing(t)}"
 		elif t.get("goal"):
 			prof = "not checked yet" if b is None and c is None else " · ".join(s for s in (f"{c:.0%} match at the last check" if c is not None else "", f"{b:.0%} without it" if b is not None else "") if s)
 		elif c is not None:
@@ -2036,11 +2040,11 @@ class LeverTable(QWidget):
 				rows.append(("", "this slider doses the vector part · the LoRA part has its own slider just below", theme.DIM))
 		elif info.get("layers"):
 			gm = info.get("gen_mult")
-			rows.append(("lever", f"L{info['layers'][0]}–L{info['layers'][-1]} · gain {info.get('gain', 0) * (gm or 1.0):.3f}" + (f" · calibrated on generations (×{gm:.2f})" if gm else " · not calibrated on generations yet"), theme.TEXT))
-			if info.get("reads_as"):
-				rows.append(("reads as +", words(info["reads_as"][:10]), theme.ACCENT2))
-			if info.get("reads_as_minus"):
-				rows.append(("reads as −", words(info["reads_as_minus"][:10]), theme.COOL2))
+			rows.append(("lever", f"L{info['layers'][0]}–L{info['layers'][-1]} · gain {info.get('gain', 0) * (gm or 1.0):.3f}" + (f" · calibrated on generations (×{gm:.2f})" if gm else ""), theme.TEXT))
+			if plus:
+				rows.append(("reads as +", CT.joined(plus), theme.ACCENT2))
+			if minus:
+				rows.append(("reads as −", CT.joined(minus), theme.COOL2))
 		else:
 			rows.append(("lever", "not calibrated yet: moving the slider extracts it (~10-40 s)", theme.WARN))
 		if t.get("edited"):
@@ -2048,7 +2052,7 @@ class LeverTable(QWidget):
 		scales = {"your setting": {"span": self.range, "value": 0.0 if tid in self.pending else v * m, "mark": v}}
 		if not t.get("goal") and not t.get("lever_only") and (b is not None or c is not None):
 			scales["profile"] = {"span": self.measured_scale(), "ref": b if c is not None else None, "value": c if c is not None else b}
-		return self.with_poles(t, {"title": t["name"].upper(), "rows": rows}, scales)
+		return self.with_poles(t, {"title": t["name"].upper(), "rows": rows}, scales, ("profile", "your setting", "lever"), ("profile", "your setting"), [("reads as", minus, plus)])
 
 	def _emit_peek(self, x=None):
 		if x is not None:

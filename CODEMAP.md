@@ -88,7 +88,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `todo.py` | TO DO panel |
 | `iris.py`, `evahud.py` | Persona iris (off-screen moderngl) and its NERV 2D overlay |
 | `status.py` | STATUS panel: the iris stage chain, title, clock and progress bars as plain Qt widgets (`StatusBox`, fed by `MainWindow.update_hud`, hidden by default) |
-| `card.py` | IRIS CARD panel (`CardBox`, hidden by default): the card of the iris as a text document (− side left, + side right, one gauge image per entry of the card's `scales`, `poles` = its two sides), fed by `IrisView.cardChanged` (`card_now` is the only source of the card, also for the iris itself); while the panel is shown the iris draws no card (`set_card_out`, from `on_dock_change`) |
+| `card.py` | IRIS CARD panel (`CardBox`, hidden by default): the card of the iris as a text document on a fixed grid: `poles` (`typed` on hover), `slots` (one line each, always there, `gauges` those with a gauge drawn from `scales`), `words` (two columns of `cardtext.LINES` lines), then the other rows; a card without `slots` just lists its rows. Fed by `IrisView.cardChanged` (`card_now` is the only source of the card, also for the iris itself); while the panel is shown the iris draws no card (`set_card_out`, from `on_dock_change`) |
 | `sync.py` | INTENT / APPLIED / MEASURED sync views; `SyncBand(part=…)` draws one of the three sync panels, `SyncGroup` feeds them together |
 | `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
 | `mults.py` | STRENGTH × row: one signed multiplier for every lever (`ScaleSlider`, clickable scale) |
@@ -99,6 +99,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
 | `widgets.py` → `PlanView` | VRAM PLAN: bars and table of the planned memory, both fed by `table()` |
+| `cardtext.py` | Words, poles and missing words of a lever card, shared by the iris, the lever table and the panel (no Qt) |
 | `docktree.py` | Tree of panels inside a slot: find, place, remove, tidy, names, extents (no Qt) |
 | `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`, export / import as .json) |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
@@ -151,6 +152,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **Chat scroll**: every change of the dialogue's document goes through `ChatPanel.steady()` (stays at the end when `follow`, else keeps the place); only the user's scrolling, a new message, RETRY or another conversation changes `follow`.
 - **TRACE scroll**: every update of an event is a new dict, compare them with `trace.same` (by `id`). `show_entry` follows the end of a build only when `follow`, else puts the top paragraph back (`place` / `back_to`). Only the user's scrolling changes `follow`: `TraceText` marks the scrolls Qt does on a resize or on the first show.
 - **Errors**: a traceback travels with its event (`trace` in `error`, `light`, `log`, `planned`) up to `LogView.add`, which also takes the one being handled for an `error` line. `errtext.where` (no Qt) sums it up by its first cause; `errors.py` holds `Catcher` (`sys.excepthook` and `threading.excepthook` → RUN LOG) and `ErrorDialog`.
+- **Words of a lever**: `reads_as` / `reads_as_minus` stay raw strings (saved, traced, exported). Every lever payload adds `words_plus` / `words_minus` through `Session.shown_words`: [shown, token] pairs read again with their ids, translated by `Session.translate`, cached in `word_cache` until the lever or the model changes.
 - **AIM bases**: `Session.aim_bases` holds what AIM compares its windows to; it is only valid for the same `self.reference` object, which every change of model, lens or traits replaces. An interrupted search (`aim_work`) is resumed only when `aim_where` is the same.
 - **Keys**: `MainWindow.shortcut_key` holds the shortcuts; floating and extra windows forward their unhandled keys to it.
 - **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.

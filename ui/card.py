@@ -1,14 +1,18 @@
+import html
+import math
 import re
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFrameFormat, QTextImageFormat, QTextLength, QTextOption, QTextTableFormat
+from PySide6.QtGui import QFont, QFontMetricsF, QImage, QPainter, QPen, QPolygonF, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFrameFormat, QTextImageFormat, QTextLength, QTextOption, QTextTableFormat
 from PySide6.QtWidgets import QTextEdit, QToolButton, QVBoxLayout, QWidget
 
+from ui import cardtext as CT
 from ui import eva, evahud, theme
 
 HINT = "hover a lever, a concept or a band edge of the iris, or pin one: its card shows here"
 NARROW = 320
-TINY = 200
+PAD = 2
+KEYS = ("measured with", "model concepts", "your setting", "closest axis")
 GAUGE_H = 16
 NUMBER = re.compile(r"[+\-−]?\d+(?:\.\d+)?%?")
 
@@ -26,6 +30,7 @@ class CardBox(QWidget):
 		self.card = None
 		self.live = False
 		self.drawn_w = -1
+		self.gauges = 0
 		self.title = ""
 		root = QVBoxLayout(self)
 		root.setContentsMargins(0, 0, 0, 0)
@@ -76,96 +81,125 @@ class CardBox(QWidget):
 		self.fill(card or {"rows": [("", HINT, theme.MUTED)]}, theme.ACCENT if pinned else theme.COOL2 if self.live else theme.MUTED)
 		bar.setValue(at)
 
-	def entries(self, card, pairs):
-		rows = list(card["rows"])
-		out = []
-		poles = card.get("poles")
-		if poles:
-			rows = rows[1:]
-			out.append(("poles", "", (f"– {poles[0]}", theme.COOL), (f"+ {poles[1]}", theme.ACCENT)))
-		by_key = {k: (v, c) for k, v, c in rows if k}
-		done = set()
-		for k, v, c in rows:
-			base = k[:-2] if k.endswith((" +", " −")) else ""
-			if not base or not pairs:
-				out.append(("one", k, (v, c), None))
-				continue
-			if base in done:
-				continue
-			done.add(base)
-			out.append(("pair", base, by_key.get(base + " −", ("", c)), by_key.get(base + " +", ("", c))))
-		return out
+	def room(self, font):
+		return int(max(eva.text_w(font, k) for k in KEYS)) + 16
 
 	def fill(self, card, title_color):
+		self.gauges = 0
 		kf, vf, tf = evahud.card_fonts()[:3]
-		key_color = evahud.dim_accent(0.78).name() if eva.on() else theme.MUTED
-		doc = self.view.document()
-		doc.clear()
-		cur = QTextCursor(doc)
+		wide = self.drawn_w - self.view.verticalScrollBar().sizeHint().width() - 12
+		side = self.drawn_w >= NARROW
+		room = self.room(kf) if side else 0
+		half = max(24, (wide - room) // 2)
+		self.view.document().clear()
+		cur = QTextCursor(self.view.document())
 		if self.title:
-			cur.insertText(self.title, self.look(tf, title_color))
-		pairs = self.drawn_w >= TINY
-		entries = self.entries(card, pairs)
-		scales = card.get("scales") or {}
-		side = self.drawn_w >= NARROW and any(k for _kind, k, _a, _b in entries)
-		room = int(max(eva.text_w(kf, k) for _kind, k, _a, _b in entries)) + 16 if side else 0
-		half = max(24, (self.drawn_w - self.view.verticalScrollBar().sizeHint().width() - room - 12) // 2)
+			self.line(cur, self.title, tf, title_color, wide)
+		rows = list(card["rows"])
+		poles, slots, words = card.get("poles"), card.get("slots") or (), card.get("words") or []
+		if poles:
+			rows = rows[1:]
+		pairs = {f"{name} {sign}" for name, _m, _p in words for sign in "+−"}
+		by_key = {k: (v, c) for k, v, c in rows if k}
+		out = [("poles", "", (poles, card.get("typed") or poles))] if poles else []
+		out += [("slot", k, (by_key.get(k, ("—", theme.MUTED)), k in (card.get("gauges") or ()))) for k in slots]
+		out += [("words", name, (minus, plus)) for name, minus, plus in words]
+		out += [("text", k, (v, c)) for k, v, c in rows if k not in slots and k not in pairs]
 		lines = []
-		for kind, k, a, b in entries:
-			if kind == "poles" and not pairs:
-				lines += [("one", "", a, None), ("one", "", b, None)]
-				continue
-			if k and not side:
-				lines.append(("key", k, None, None))
-			lines.append((kind, k, a, b))
+		for kind, k, data in out:
+			if not side and (k or kind in ("slot", "words")):
+				lines.append(("key", k, None))
+			lines.append((kind, k, data))
 		f = QTextTableFormat()
 		f.setBorder(0)
 		f.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_None)
 		f.setCellSpacing(0)
-		f.setCellPadding(2)
+		f.setCellPadding(PAD)
 		f.setColumnWidthConstraints([QTextLength(QTextLength.Type.FixedLength, w) for w in ([room] if side else []) + [half, half]])
 		at = int(side)
 		table = cur.insertTable(len(lines), at + 2, f)
-		for i, (kind, k, a, b) in enumerate(lines):
+		scales = card.get("scales") or {}
+		key_color = evahud.dim_accent(0.78).name() if eva.on() else theme.MUTED
+		for i, (kind, k, data) in enumerate(lines):
 			if side and k:
-				table.cellAt(i, 0).firstCursorPosition().insertText(k, self.look(kf, key_color))
-			if kind in ("poles", "pair"):
-				self.pole(table, i, at, a, vf, kind, theme.COOL)
-				self.pole(table, i, at + 1, b, vf, kind, theme.ACCENT)
+				self.line(table.cellAt(i, 0).firstCursorPosition(), k, kf, key_color, room - 2 * PAD)
+			if kind in ("poles", "words"):
+				for n, tint in enumerate((theme.COOL, theme.ACCENT)):
+					cell = table.cellAt(i, at + n)
+					if kind == "poles":
+						self.pole(cell, data[0][n], data[1][n], n, vf, tint, half)
+					else:
+						self.words(cell, data[n], (theme.COOL2, theme.ACCENT2)[n], vf, tint, half)
 				continue
 			table.mergeCells(i, at, 1, 2)
 			c = table.cellAt(i, at).firstCursorPosition()
 			if kind == "key":
-				c.insertText(k, self.look(kf, key_color))
-				continue
-			scale = scales.get(k)
-			self.value(c, a[0], self.readable(a[1]), vf, scale)
-			if scale:
-				c.insertBlock()
-				self.gauge(c, i, 2 * half - 8, scale, kf)
+				self.line(c, k, kf, key_color, 2 * half - 2 * PAD)
+			elif kind == "text":
+				c.insertText(data[0], self.look(vf, self.readable(data[1])))
+			else:
+				(text, color), gauge = data
+				self.value(c, text, self.readable(color), vf, scales.get(k), 2 * half - 2 * PAD)
+				if gauge:
+					c.insertBlock(QTextBlockFormat())
+					self.gauge(c, 2 * half - 8, scales.get(k) or {"span": None}, kf)
 
-	def pole(self, table, i, column, item, font, kind, tint):
-		cell = table.cellAt(i, column)
-		if kind == "pair":
-			f = cell.format()
-			f.setBackground(theme.qc(tint, 34 if eva.on() else 16))
-			cell.setFormat(f)
-		c = cell.firstCursorPosition()
-		if kind == "poles" and tint == theme.ACCENT:
-			b = QTextBlockFormat()
+	def flat(self, font, right=False):
+		b = QTextBlockFormat()
+		b.setNonBreakableLines(True)
+		b.setLineHeight(math.ceil(eva.metrics(font).height()) + 1, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+		if right:
 			b.setAlignment(Qt.AlignmentFlag.AlignRight)
-			c.setBlockFormat(b)
-		c.insertText(item[0] or "—", self.look(font, self.readable(item[1]), kind == "poles"))
+		return b
 
-	def value(self, c, text, color, font, scale):
-		m = NUMBER.match(text) if scale else None
+	def short(self, font, text, width, bold=False):
+		if bold:
+			font = QFont(font)
+			font.setWeight(QFont.Weight.Bold)
+		return QFontMetricsF(font).elidedText(text, Qt.TextElideMode.ElideRight, max(8.0, width - 2))
+
+	def line(self, c, text, font, color, width, bold=False, tip="", right=False):
+		shown = self.short(font, text, width, bold)
+		c.setBlockFormat(self.flat(font, right))
+		c.insertText(shown, self.look(font, color, bold, tip or (text if shown != text else "")))
+
+	def pole(self, cell, name, typed, n, font, color, half):
+		sign = "–+"[n]
+		full, room = f"{sign} {name}", half - 2 * PAD
+		shown = full if typed == name or self.short(font, full, room, True) == full else f"{sign} {name.split(', ')[0]}"
+		tip = "\n".join(dict.fromkeys((full, f"{sign} {typed}")))
+		self.line(cell.firstCursorPosition(), shown, font, color, room, True, tip if typed != name else "", bool(n))
+
+	def words(self, cell, items, color, font, tint, half):
+		f = cell.format()
+		f.setBackground(theme.qc(tint, 34 if eva.on() else 16))
+		cell.setFormat(f)
+		c = cell.firstCursorPosition()
+		more = items[CT.LINES - 1:] if len(items) > CT.LINES else []
+		shown = list(items[:CT.LINES - 1] if more else items) or [("—", "—")]
+		for n in range(CT.LINES):
+			if n:
+				c.insertBlock()
+			if more and n == CT.LINES - 1:
+				self.line(c, f"+{len(more)}", font, theme.MUTED, half - 2 * PAD, tip="\n".join(w if w == raw else f"{w}   ({raw})" for w, raw in more))
+			elif n < len(shown):
+				word, raw = shown[n]
+				self.line(c, word, font, color, half - 2 * PAD, tip=f"{word}   ({raw})" if raw != word else "")
+			else:
+				self.line(c, " ", font, color, half)
+
+	def value(self, c, text, color, font, scale, width):
+		shown = self.short(font, text, width - 6)
+		tip = text if shown != text else ""
+		c.setBlockFormat(self.flat(font))
+		m = NUMBER.match(shown) if scale else None
 		if m is None:
-			c.insertText(text, self.look(font, color))
+			c.insertText(shown, self.look(font, color, False, tip))
 			return
-		c.insertText(m.group(), self.look(font, color, True))
-		c.insertText(text[m.end():], self.look(font, theme.MUTED if color in (theme.TEXT, theme.ACCENT2) else color))
+		c.insertText(m.group(), self.look(font, color, True, tip))
+		c.insertText(shown[m.end():], self.look(font, theme.MUTED if color in (theme.TEXT, theme.ACCENT2) else color, False, tip))
 
-	def gauge(self, c, i, width, scale, font):
+	def gauge(self, c, width, scale, font):
 		dpr = self.devicePixelRatioF()
 		img = QImage(int(width * dpr), int(GAUGE_H * dpr), QImage.Format.Format_ARGB32_Premultiplied)
 		img.setDevicePixelRatio(dpr)
@@ -174,7 +208,8 @@ class CardBox(QWidget):
 		p.setRenderHint(QPainter.RenderHint.Antialiasing)
 		self.paint_gauge(p, width, scale, font)
 		p.end()
-		name = f"gauge{i}"
+		self.gauges += 1
+		name = f"gauge{self.gauges}"
 		c.document().addResource(QTextDocument.ResourceType.ImageResource.value, QUrl(name), img)
 		f = QTextImageFormat()
 		f.setName(name)
@@ -184,8 +219,8 @@ class CardBox(QWidget):
 
 	def paint_gauge(self, p, width, scale, font):
 		span = scale["span"]
-		left, right = f"-{span:g}", f"+{span:g}"
-		end = max(eva.text_w(font, left), eva.text_w(font, right)) + 8
+		left, right = (f"-{span:g}", f"+{span:g}") if span else ("", "")
+		end = eva.text_w(font, "+1.5") + 8
 		x0, x1, y = end, width - end, GAUGE_H / 2
 		mid, reach = (x0 + x1) / 2, (x1 - x0) / 2
 		at = lambda v: mid + max(-1.0, min(1.0, v / span)) * reach
@@ -200,6 +235,8 @@ class CardBox(QWidget):
 			p.drawLine(QPointF(x, y - 2), QPointF(x, y + 2))
 		p.setPen(QPen(theme.qc(theme.MUTED), 1))
 		p.drawLine(QPointF(mid, y - 4), QPointF(mid, y + 4))
+		if not span:
+			return
 		v = scale["value"]
 		color = theme.signed_color(v)
 		bar = 4.0 if nerv else 2.0
@@ -227,9 +264,11 @@ class CardBox(QWidget):
 	def readable(self, color):
 		return theme.mix(theme.DIM, theme.MUTED, 0.6).name() if color == theme.DIM else color
 
-	def look(self, font, color, bold=False):
+	def look(self, font, color, bold=False, tip=""):
 		f = QTextCharFormat()
 		f.setFont(font)
+		if tip:
+			f.setToolTip(html.escape(tip).replace("\n", "<br>"))
 		if bold:
 			f.setFontWeight(700)
 		f.setForeground(theme.qc(color))

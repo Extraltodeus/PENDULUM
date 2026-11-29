@@ -7,6 +7,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QToolTip, QWidget
 
+from ui import cardtext as CT
 from ui import eva, evahud, theme
 
 R_PUPIL = 0.62
@@ -854,7 +855,10 @@ class IrisView(QWidget):
 
 	def trait_card(self, tr):
 		fmt = lambda v: "—" if v is None else f"{v:+.2f}"
-		rows = [("", f"− {tr.get('minus') or '?'}   ↔   + {tr.get('plus') or '?'}", theme.TEXT)] + ([("built from", tr["kind"], theme.MUTED)] if tr.get("kind") else [])
+		info = {"words_plus": tr.get("words_plus"), "words_minus": tr.get("words_minus"), "reads_as": tr.get("reads"), "reads_as_minus": tr.get("reads_minus")}
+		typed = (tr.get("minus") or "?", tr.get("plus") or "?")
+		pair, (minus, plus) = CT.poles(info, typed), CT.sides(info)
+		rows = [("", CT.pole_row(pair), theme.TEXT)] + ([("built from", tr["kind"], theme.MUTED)] if tr.get("kind") else [])
 		vb, vn = tr.get("v_base"), tr.get("v_now")
 		meas = f"base {fmt(vb)}" + (f"   now {fmt(vn)}   ({'▲' if vn - (vb or 0) >= 0 else '▼'}{abs(vn - (vb or 0)):.2f})" if vn is not None else "")
 		rows.append(("measured", meas if vb is not None or vn is not None else "not profiled yet", theme.TEXT))
@@ -865,10 +869,10 @@ class IrisView(QWidget):
 			applied = tr.get("applied") or 0.0
 			setting = tr.get("setting") or 0.0
 			rows.append(("lever", f"L{tr['layers'][0]}–L{tr['layers'][-1]} · gain {tr.get('gain') or 0:.2f} · setting {setting:+.2f}" + (f" → applied {applied:+.2f}" if abs(applied - setting) > 1e-3 else ""), theme.TEXT))
-			if tr.get("reads"):
-				rows.append(("reads as +", " · ".join(self._words(tr["reads"], 12)), theme.ACCENT2))
-			if tr.get("reads_minus"):
-				rows.append(("reads as −", " · ".join(self._words(tr["reads_minus"], 12)), theme.COOL2))
+			if plus:
+				rows.append(("reads as +", CT.joined(plus), theme.ACCENT2))
+			if minus:
+				rows.append(("reads as −", CT.joined(minus), theme.COOL2))
 		else:
 			rows.append(("lever", "not calibrated yet (move its slider or CALIBRATE)", theme.MUTED))
 		if tr.get("lex_plus"):
@@ -883,7 +887,8 @@ class IrisView(QWidget):
 			scales["measured"] = {"span": max(1.0, math.ceil(max(seen, default=0.0) * 2 - 1e-9) / 2), "ref": vb if vn is not None else None, "value": vn if vn is not None else vb}
 		if tr.get("layers"):
 			scales["lever"] = {"span": float(tr.get("range") or 1.5), "value": tr.get("applied") or 0.0, "mark": tr.get("setting") or 0.0}
-		return {"title": tr["name"].upper(), "rows": rows, "poles": (tr.get("minus") or "?", tr.get("plus") or "?"), "scales": scales}
+		lex = [CT.words(None, tr.get(k)) for k in ("lex_minus", "lex_plus")]
+		return {"title": tr["name"].upper(), "rows": rows, "poles": pair, "typed": typed, "scales": scales, "slots": ("measured", "lights up", "lever"), "gauges": ("measured", "lever"), "words": [("reads as", minus, plus), ("measured with", *lex)]}
 
 	def arm_point(self, th, inner):
 		for step in range(24, 2, -1):

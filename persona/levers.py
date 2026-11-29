@@ -102,10 +102,26 @@ def pick_layers(sep, band, width=WIDTH, early=True, have=None):
 	return best
 
 
-def reads_as(readout, direction, layer, norm, strings, k=10):
+def read_ids(readout, direction, layer, norm, k=10):
 	h = torch.as_tensor(direction * norm * 4.0, device=readout.device)[None, :]
-	ids, p = readout.topk(h, layer, k=k)
-	return [strings[i] for i in ids[0]]
+	ids, _p = readout.topk(h, layer, k=k)
+	return [int(i) for i in ids[0]]
+
+
+def reads_as(readout, direction, layer, norm, strings, k=10):
+	return [strings[i] for i in read_ids(readout, direction, layer, norm, k)]
+
+
+def distinct(items, n=8):
+	out, seen = [], set()
+	for c in items:
+		raw = c["str"].strip()
+		word = (c.get("en") or raw).strip()
+		if not any(ch.isalnum() for ch in word) or word.lower() in seen:
+			continue
+		seen.add(word.lower())
+		out.append([word, raw])
+	return out[:n]
 
 
 def unit_vectors(lever):

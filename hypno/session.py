@@ -131,6 +131,7 @@ class Session:
 		self.band = None
 		self.reference = None
 		self.aim_bases = {}
+		self.word_cache = {}
 		self.summaries = {}
 		self.levers = {}
 		self.strengths = {}
@@ -507,9 +508,30 @@ class Session:
 			for k in ("gen_mult", "gen_by"):
 				new.pop(k, None)
 
+	def shown_words(self, tid, lever):
+		layers = lever.get("layers") or []
+		raw = {"plus": lever.get("reads_as") or [], "minus": lever.get("reads_as_minus") or []}
+		if self.readout is None or not layers or not any(raw.values()):
+			return {}
+		key = (tuple(layers), tuple(raw["plus"]), tuple(raw["minus"]))
+		kept = self.word_cache.get(tid)
+		if kept is not None and kept[0] == key:
+			return kept[1]
+		center = layers[len(layers) // 2]
+		d, norm = (lever.get("dirs") or {}).get(center), (lever.get("norm") or {}).get(center)
+		out = {}
+		for pole, sign in (("plus", 1.0), ("minus", -1.0)):
+			items = [{"str": w} for w in raw[pole]]
+			if items and d is not None and norm is not None:
+				items = [{"id": i, "str": self.strings[i]} for i in LV.read_ids(self.readout, sign * d, center, norm, k=24)]
+				self.translate(items)
+			out[f"words_{pole}"] = LV.distinct(items)
+		self.word_cache[tid] = (key, out)
+		return out
+
 	def lever_out(self, tid):
 		lever = self.levers[tid]
-		return _jsonable({"id": tid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever.get("gain"), "gen_mult": lever.get("gen_mult"), "reads_as": lever.get("reads_as", []), "reads_as_minus": lever.get("reads_as_minus", []), "sep": lever.get("sep", {}), "layout": lever.get("layout"), "kind": lever.get("kind", "persona"), "carrier": lever.get("carrier"), "closed": lever.get("closed"), "rank": (lever.get("lora") or {}).get("rank")})
+		return _jsonable({"id": tid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever.get("gain"), "gen_mult": lever.get("gen_mult"), **self.shown_words(tid, lever), "reads_as": lever.get("reads_as", []), "reads_as_minus": lever.get("reads_as_minus", []), "sep": lever.get("sep", {}), "layout": lever.get("layout"), "kind": lever.get("kind", "persona"), "carrier": lever.get("carrier"), "closed": lever.get("closed"), "rank": (lever.get("lora") or {}).get("rank")})
 
 	def set_lever_layout(self, place, weight, stop=None):
 		want = LO.clean({"place": place, "weight": weight})
@@ -718,6 +740,7 @@ class Session:
 		self.info = None
 		self.workspace = self.band = self.reference = None
 		self.aim_bases = {}
+		self.word_cache = {}
 		self.summaries = {}
 		self.levers = {}
 		self.strengths = {}
@@ -866,7 +889,7 @@ class Session:
 			"workspace": self.workspace,
 			"band": self.band,
 			"summaries": self.summaries,
-			"levers": {tid: {"layers": lv["layers"], "shape": self.shape(lv), "sep": lv.get("sep", {}), "layout": lv.get("layout"), "gain": lv["gain"], "gen_mult": lv.get("gen_mult"), "reads_as": lv.get("reads_as", []), "reads_as_minus": lv.get("reads_as_minus", []), "kl": lv.get("kl"), "kind": lv.get("kind", "persona"), "closed": lv.get("closed"), "carrier": lv.get("carrier"), "rank": (lv.get("lora") or {}).get("rank"), "transferred": lv.get("transferred")} for tid, lv in self.levers.items()},
+			"levers": {tid: {"layers": lv["layers"], "shape": self.shape(lv), "sep": lv.get("sep", {}), "layout": lv.get("layout"), "gain": lv["gain"], "gen_mult": lv.get("gen_mult"), **self.shown_words(tid, lv), "reads_as": lv.get("reads_as", []), "reads_as_minus": lv.get("reads_as_minus", []), "kl": lv.get("kl"), "kind": lv.get("kind", "persona"), "closed": lv.get("closed"), "carrier": lv.get("carrier"), "rank": (lv.get("lora") or {}).get("rank"), "transferred": lv.get("transferred")} for tid, lv in self.levers.items()},
 			"strengths": self.strengths,
 			"targets": self.targets,
 			"guard": self.guard_info(),
@@ -1462,7 +1485,7 @@ class Session:
 			self.calibrate_gen(tid, stop)
 		self.resteer()
 		self.log(f"'{trait['name']}' lever: L{layers[0]}–L{layers[-1]}, gain {LV.effective_gain(lever, self.coh_settings()['calibrate']):.3f} · reads as: {' '.join(s.strip() for s in lever['reads_as'][:6])} ({time.time() - t:.1f} s)")
-		self.emit("lever", _jsonable({"id": tid, "layers": layers, "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever.get("gen_mult"), "reads_as": lever["reads_as"], "reads_as_minus": lever["reads_as_minus"], "sep": lever["sep"]}))
+		self.emit("lever", _jsonable({"id": tid, "layers": layers, "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever.get("gen_mult"), **self.shown_words(tid, lever), "reads_as": lever["reads_as"], "reads_as_minus": lever["reads_as_minus"], "sep": lever["sep"]}))
 		self.persist()
 		return lever
 
@@ -1624,7 +1647,7 @@ class Session:
 		self.trace("calibration", lever=name, mult=float(m), target=CALIB_TARGET, by=lever["gen_by"])
 		self.trace_ctx = ""
 		self.engine.set_steering(None)
-		self.emit("lever", _jsonable({"id": tid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever["gen_mult"], "reads_as": lever.get("reads_as", []), "reads_as_minus": lever.get("reads_as_minus", []), "sep": lever.get("sep", {})}))
+		self.emit("lever", _jsonable({"id": tid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever["gen_mult"], **self.shown_words(tid, lever), "reads_as": lever.get("reads_as", []), "reads_as_minus": lever.get("reads_as_minus", []), "sep": lever.get("sep", {})}))
 
 	def calibrate_all(self, ids, stop=None):
 		self.build_all(ids, stop)
@@ -2935,7 +2958,7 @@ class Session:
 		if fold:
 			lv["gain"] = float(lv["gain"]) * chosen
 			final = 1.0
-			self.emit("lever", _jsonable({"id": lid, "layers": lv["layers"], "shape": self.shape(lv), "gain": lv["gain"], "gen_mult": lv.get("gen_mult"), "reads_as": lv.get("reads_as", []), "reads_as_minus": lv.get("reads_as_minus", []), "sep": {}, "kind": lv.get("kind", "persona"), "carrier": lv.get("carrier"), "closed": lv.get("closed"), "rank": None}))
+			self.emit("lever", _jsonable({"id": lid, "layers": lv["layers"], "shape": self.shape(lv), "gain": lv["gain"], "gen_mult": lv.get("gen_mult"), **self.shown_words(lid, lv), "reads_as": lv.get("reads_as", []), "reads_as_minus": lv.get("reads_as_minus", []), "sep": {}, "kind": lv.get("kind", "persona"), "carrier": lv.get("carrier"), "closed": lv.get("closed"), "rank": None}))
 		self.strengths[lid] = final
 		self.apply_levers()
 		if fold:
@@ -3220,7 +3243,7 @@ class Session:
 			self.strengths[GO.lora_key(lid)] = 1.0
 		else:
 			self.strengths.pop(GO.lora_key(lid), None)
-		self.emit("lever", _jsonable({"id": lid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever["gen_mult"], "reads_as": lever["reads_as"], "reads_as_minus": lever["reads_as_minus"], "sep": {}, "kind": "optimized", "carrier": lever["carrier"], "closed": lever["closed"], "rank": (lever.get("lora") or {}).get("rank"), "transferred": lever.get("transferred")}))
+		self.emit("lever", _jsonable({"id": lid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever["gen_mult"], **self.shown_words(lid, lever), "reads_as": lever["reads_as"], "reads_as_minus": lever["reads_as_minus"], "sep": {}, "kind": "optimized", "carrier": lever["carrier"], "closed": lever["closed"], "rank": (lever.get("lora") or {}).get("rank"), "transferred": lever.get("transferred")}))
 		closed, moved = lever["closed"], lever.get("transferred") or {}
 		if (closed is not None and closed < 0.15) or lever["kl"] > 0.5:
 			self.log(f"goal '{goal['name']}': the {GO.carrier_name(lever)} did not take" + (f", it closes only {closed:.0%} of the gap" if closed is not None and closed < 0.15 else "") + (f", it drifts on neutral text (KL {lever['kl']:.2f})" if lever["kl"] > 0.5 else "") + hint, "warn")
