@@ -60,6 +60,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `goals.py` | Identity goals: questions, checks, dose search by reading |
 | `optimize.py` | Learned goal lever (twin distillation: vector, LoRA or both) |
 | `imagewords.py` | Image levers: words and directions read from images; images + words (`is_mixed`, `blend`) |
+| `imagepairs.py` | Pairs of images (no Qt): matching by name, dates, damaged rows, usable pairs, and `Board` (two level columns with gaps, manual order, undo) |
 
 ## hypno/ : orchestration and files
 | File | Role |
@@ -101,6 +102,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `widgets.py` → `PlanView` | VRAM PLAN: bars and table of the planned memory, both fed by `table()` |
 | `cardtext.py` | Words, poles and missing words of a lever card, shared by the iris, the lever table and the panel (no Qt) |
 | `docktree.py` | Tree of panels inside a slot: find, place, remove, tidy, names, extents (no Qt) |
+| `imagelist.py` | `ImageList`: image grid of one side of a lever (drag to reorder, pair numbers, lit pair) |
 | `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`, export / import as .json) |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
@@ -145,6 +147,7 @@ This file says where things live. It does not explain the logic: read the code f
 - **Layer cut**: `Session.layer_off` (per model, `state.json`) is the WORKSPACE selection; `settings["layer_mask"]` follows the panel being shown (`MainWindow.sync_layer_mask`), `Session.layers_off()` is what applies. It reaches the vectors only through `MX.within(active, off)` (during `_apply_levers` / `lever_vectors`), so lens, read gains and calibration stay on every layer. Changed through the TO DO `layers` operation; written in reply configs, traces (`layers_off`), export manifest and name; presets only get a `note`. Trained LoRA adapters are not cut.
 - **Mix state**: `Session.mix_state()` (mode + STRENGTH ×) goes into `pendulum.json`, presets and the reply history; `MainWindow.use_mix_state` sets them back; `export.with_mix` adds `_sum_x2` to export names when `export_mix_tag` is on.
 - **Image levers**: an `images_*` entry is a file name in the lever's folder or an absolute path (images kept in place, `store_images(link=True)`). `image_mix` (share of the images, 0 to 1) makes it an images + words lever (`Session.mixed_extract`); `image_auto` lists the fields filled from the images. `imagewords.EDITS` says which kind an edit may turn a lever into (never one that drops a part): greyed tabs in `TraitDialog`, refused again in `Session.update_trait` (an edit can wait in TO DO). A bad image raises `ImageError` and is skipped (`Session.read_image`).
+- **Image pairs**: `image_pairs` = rows `[plus entry or null, minus entry or null]` next to the `images_*` lists; absent = groups. Pairs go by name of entry, never by position: always read them through `imagewords.pair_paths` (cleaned by `imagepairs.clean_rows`), and `usable` drops an incomplete pair whole, even when a saved reading of the missing file exists. `extract_pairs` is separate from `extract`, which groups still use. In the dialog both `ImageList` show the same `Board`.
 - **mtmd**: only `mtmd_bitmap_init` takes the images (raw RGB); the `mtmd_helper_bitmap_init_*` signatures change between llama.cpp builds and a wrong one reads garbage memory.
 - **Working folder**: never fall back to another folder silently (`config.DATA_DIR_ERROR` → `ui/workfolder.py`).
 - **Iris**: shows the active levers only (`MainWindow.iris_keep`), the default ones when none is active; its indices are those of `iris.state["traits"]`, not `snap["traits"]`.

@@ -16,18 +16,19 @@ from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QButtonGroup, QChe
 import config
 from audio.bank import SOUNDS
 from engine.gpus import FLASH, KV_TYPES, LOAD_DEFAULTS, SPLIT_MODES
-from engine.images import EXT as IMAGE_EXT, ImageError, load_rgb
 from lens.fit import GGUF_ARCHS, OWN_ARCHS, QUANT, hf_repo, own_loader, precisions, slug
 from lens.fit import plan as fit_plan
 from hypno.lorakeys import STYLES as LORA_STYLES, example_key
 from persona.coherence import EXTRA_DEFAULTS, threshold
 from persona.coherence import PROMPTS as COH_PROMPTS
 from persona import layout as LO
+from persona import imagepairs as IP
 from persona.imagewords import EDITS, SHARE, auto_keys
 from persona.target import HARD as DOSE_HARD
 from ui import cardtext as CT
 from ui import eva, evahud, theme
 from ui.errtext import where
+from ui.imagelist import ImageList
 from ui.frame import EdgeFilter, Frameless
 from ui.iris import CLICKS
 from ui.sfx import GROUPS as SOUND_GROUPS
@@ -5157,133 +5158,10 @@ def split_words(text):
 	return list(dict.fromkeys(w.strip() for w in text.split(",") if w.strip()))
 
 
-POLE_ROLE = Qt.ItemDataRole.UserRole + 1
-BAD_ROLE = Qt.ItemDataRole.UserRole + 2
-
-
-class ImageDelegate(QStyledItemDelegate):
-	def paint(self, p, opt, index):
-		super().paint(p, opt, index)
-		bad = index.data(BAD_ROLE)
-		if not bad and not index.data(POLE_ROLE):
-			return
-		color, text = (theme.ERR, "UNREADABLE") if bad else (theme.ACCENT, "POLE")
-		r = QRectF(opt.rect).adjusted(1.5, 1.5, -1.5, -1.5)
-		p.save()
-		p.setPen(QPen(QColor(color), 2))
-		p.setBrush(Qt.BrushStyle.NoBrush)
-		p.drawRect(r)
-		f = theme.mono(6.5, True)
-		fm = QFontMetrics(f)
-		tag = QRectF(r.left(), r.bottom() - fm.height() - 1, fm.horizontalAdvance(text) + 8, fm.height() + 1)
-		p.fillRect(tag, QColor(color))
-		p.setFont(f)
-		p.setPen(QColor(theme.ON_ACCENT))
-		p.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
-		p.restore()
-
-
-class ImageList(QListWidget):
-	changed = Signal()
-	THUMB = 84
-
-	def __init__(self, parent=None):
-		super().__init__(parent)
-		self.setViewMode(QListWidget.ViewMode.IconMode)
-		self.setIconSize(QSize(self.THUMB, self.THUMB))
-		self.setGridSize(QSize(self.THUMB + 10, self.THUMB + 10))
-		self.setResizeMode(QListWidget.ResizeMode.Adjust)
-		self.setMovement(QListWidget.Movement.Static)
-		self.setMinimumHeight(self.THUMB + 26)
-		self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-		self.setAcceptDrops(True)
-		self.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
-		self.setItemDelegate(ImageDelegate(self))
-		self.setToolTip("drop images here, or double-click an empty spot to pick some\nclick an image: POLE or not · Delete removes the selected ones")
-		self.itemClicked.connect(self.toggle_pole)
-		for sig in (self.model().rowsInserted, self.model().rowsRemoved, self.model().modelReset):
-			sig.connect(lambda *_a: self.changed.emit())
-
-	def paths(self):
-		return [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count())]
-
-	def poles(self):
-		return [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count()) if self.item(i).data(POLE_ROLE)]
-
-	def bad(self):
-		return [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count()) if self.item(i).data(BAD_ROLE)]
-
-	def tip(self, it):
-		bad = it.data(BAD_ROLE)
-		it.setToolTip(it.data(Qt.ItemDataRole.UserRole) + (f"\nUNREADABLE, skipped: {bad}" if bad else "\nPOLE: the lever leans on it most" if it.data(POLE_ROLE) else ""))
-
-	def toggle_pole(self, it):
-		it.setData(POLE_ROLE, not it.data(POLE_ROLE))
-		self.tip(it)
-		self.changed.emit()
-
-	def thumb(self, path):
-		pm, bad = QPixmap(path), ""
-		if pm.isNull():
-			try:
-				w, h, rgb = load_rgb(path)
-				pm = QPixmap.fromImage(QImage(rgb, w, h, 3 * w, QImage.Format.Format_RGB888).copy())
-			except ImageError as exc:
-				bad = str(exc)
-				pm = QPixmap(self.THUMB, self.THUMB)
-				pm.fill(QColor(0, 0, 0, 0))
-		return pm, bad
-
-	def add(self, paths, poles=()):
-		have = set(self.paths())
-		marked = {os.path.normcase(os.path.normpath(p)) for p in poles}
-		for p in paths:
-			p = os.path.normpath(p)
-			if not p.lower().endswith(IMAGE_EXT) or p in have or not os.path.isfile(p):
-				continue
-			pm, bad = self.thumb(p)
-			icon = QIcon(pm.scaled(self.THUMB, self.THUMB, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)) if not pm.isNull() else QIcon()
-			it = QListWidgetItem(icon, "")
-			it.setData(Qt.ItemDataRole.UserRole, p)
-			it.setData(POLE_ROLE, os.path.normcase(p) in marked)
-			it.setData(BAD_ROLE, bad)
-			self.tip(it)
-			self.addItem(it)
-			have.add(p)
-
-	def browse(self):
-		files, _f = QFileDialog.getOpenFileNames(self, "Images", "", "Images (" + " ".join(f"*{e}" for e in IMAGE_EXT) + ")")
-		self.add(files)
-
-	def dragEnterEvent(self, e):
-		if e.mimeData().hasUrls():
-			e.acceptProposedAction()
-
-	def dragMoveEvent(self, e):
-		if e.mimeData().hasUrls():
-			e.acceptProposedAction()
-
-	def dropEvent(self, e):
-		self.add([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
-		e.acceptProposedAction()
-
-	def mouseDoubleClickEvent(self, e):
-		if self.itemAt(e.position().toPoint()) is None:
-			self.browse()
-			return
-		super().mouseDoubleClickEvent(e)
-
-	def keyPressEvent(self, e):
-		if e.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-			for it in self.selectedItems():
-				self.takeItem(self.row(it))
-			return
-		super().keyPressEvent(e)
-
-
 class TraitDialog(EvaDialog):
 	IMAGE_NOTES = {
 		"images": "click an image to make it a POLE: the lever leans on it most (every image counts, poles included)\nthe model only looks at them, no text is written · one side only: compared with no image",
+		"pairs": "drag an image onto another one to swap them, between two to move it there (Alt + arrows too, Ctrl + Z goes back) · pointing at an image lights up its pair\neach − image is taken away from its own + image · click an image to make its pair a POLE · an image without its pair is ignored",
 		"both": "click an image to make it a POLE: the images part leans on it most (every image counts, poles included)\nthe images part only looks at them, the words part is taken from short replies, as in a WORDS lever",
 	}
 	LOCKED = {
@@ -5410,24 +5288,27 @@ class TraitDialog(EvaDialog):
 		self.mix_fields = {}
 		self.mix_boxes = [self._mix_share()]
 		v.addWidget(self.mix_boxes[0])
+		self.board = self._make_board()
+		v.addLayout(self._pairs_row())
 		for pole, cap in (("plus", "PLUS IMAGES"), ("minus", "MINUS IMAGES")):
 			row = QHBoxLayout()
 			self.img_caps[pole] = self._caption(cap, "images of this side: drop them in, click one to make it a POLE")
 			row.addWidget(self.img_caps[pole])
 			row.addStretch(1)
-			lst = ImageList()
-			lst.changed.connect(self._count_images)
+			lst = ImageList(board=self.board, side=pole)
+			lst.changed.connect(self._images_changed)
+			lst.hovered.connect(lambda row, p=pole: self._show_pair(p, row))
 			add = button("ADD…", "pick images for this side (or drop them in the box)")
 			add.clicked.connect(lst.browse)
 			clr = button("CLEAR", "remove every image of this side")
-			clr.clicked.connect(lst.clear)
+			clr.clicked.connect(lst.wipe)
 			row.addWidget(add)
 			row.addWidget(clr)
 			v.addLayout(row)
 			self.mix_boxes.append(self._mix_words(pole))
 			v.addWidget(self.mix_boxes[-1])
 			v.addWidget(lst, 1)
-			lst.add(self._trait.get(f"images_{pole}") or [], self._trait.get(f"poles_{pole}") or [])
+			lst.load(self._trait.get(f"poles_{pole}") or [])
 			self.img_lists[pole] = lst
 		self.img_note = _note(self.IMAGE_NOTES["images"])
 		v.addWidget(self.img_note)
@@ -5440,6 +5321,62 @@ class TraitDialog(EvaDialog):
 		v.addWidget(self.img_total)
 		self._count_images()
 		return w
+
+	def _make_board(self):
+		path = lambda p: os.path.normpath(p) if p else None
+		rows = self._trait.get("image_pairs")
+		sides = {pole: [path(p) for p in self._trait.get(f"images_{pole}") or []] for pole in IP.SIDES}
+		if rows is None:
+			return IP.Board(*([p for p in sides[pole] if os.path.isfile(p)] for pole in IP.SIDES))
+		return IP.Board(sides["plus"], sides["minus"], [(path(p), path(m)) for p, m in rows])
+
+	def _pairs_row(self):
+		row = QHBoxLayout()
+		self.img_pairs = tab_focus(QCheckBox("compare by pairs"))
+		self.img_pairs.setFont(theme.mono(8))
+		self.img_pairs.setChecked(self.board.on)
+		self.img_pairs.setToolTip("checked: each − image is subtracted from its own + image, every difference counts the same, and the lever is their mean\nunchecked: the mean of the + images minus the mean of the − images\n\nthe pairs are first made by name when the names match, else by date (when the picture was taken if all of a side say it,\nelse the older of the two dates of the file: a copy changes one of them only)\nimages without a pair are ignored · the words read in the images still come from all the paired images together")
+		self.img_pairs.toggled.connect(self._toggle_pairs)
+		row.addWidget(self.img_pairs)
+		row.addStretch(1)
+		self.pair_buttons = {}
+		for key, label, tip in (("name", "BY NAME", "make every pair again: same names first, the others in the order of their names"), ("date", "BY DATE", "make every pair again: each side in the order of its dates"), ("undo", "UNDO", "go back one change of the images (Ctrl + Z in a list)")):
+			b = button(label, tip)
+			b.setAutoDefault(False)
+			b.clicked.connect(lambda _c=False, k=key: self._sort_images(k))
+			row.addWidget(b)
+			self.pair_buttons[key] = b
+		return row
+
+	def _toggle_pairs(self, on):
+		self.board.set_on(on)
+		self._images_changed()
+
+	def _sort_images(self, how):
+		if self.board.undo() if how == "undo" else self.board.sort(how):
+			self._images_changed()
+
+	def _images_changed(self):
+		for lst in self.img_lists.values():
+			lst.refresh()
+		self._count_images()
+		self._set_note()
+
+	def _show_pair(self, side, row):
+		facing = self.board.cols[IP.other(side)]
+		row = row if self.board.on and 0 <= row < len(facing) and facing[row] is not None else -1
+		for pole, lst in self.img_lists.items():
+			lst.set_mate(row, pole != side)
+
+	def _set_note(self):
+		self.img_note.setText(self.IMAGE_NOTES["pairs" if self.board.on else "both" if self.kind() == "both" else "images"])
+
+	def _pairs_text(self):
+		b = self.board
+		n, alone = len(b.pairs()), len(b.singles("plus")) + len(b.singles("minus"))
+		how = b.how or {}
+		made = " + ".join(f"{k} by {name}" for k, name in ((how.get("named"), "name"), (how.get("ranked"), f"{how.get('order')} order")) if k)
+		return f"{n} pair{'s' if n != 1 else ''}" + (f" ({made})" if made else "") + (f" · {alone} without a pair, ignored" if alone else "")
 
 	def _mix_share(self):
 		w = QWidget()
@@ -5503,21 +5440,26 @@ class TraitDialog(EvaDialog):
 			lst = self.img_lists.get(pole)
 			if lst is None or not hasattr(self, "img_total"):
 				return
-			n[pole], poles = lst.count(), len(lst.poles())
+			n[pole], poles = len(lst.paths()), len(lst.poles())
 			self.img_caps[pole].setText(label + (f" · {n[pole]}" + (f" · {poles} POLE{'S' if poles > 1 else ''}" if poles else "") if n[pole] else " · NONE"))
 			self.img_caps[pole].setStyleSheet(f"color: {theme.TEXT if n[pole] else theme.MUTED}; padding-top: 4px;")
 		total = n["plus"] + n["minus"]
 		bad = sum(len(lst.bad()) for lst in self.img_lists.values())
-		uneven = n["plus"] and n["minus"] and n["plus"] != n["minus"]
-		self.img_total.setText(f"{total} image{'s' if total != 1 else ''} to read: {n['plus']} on the + side, {n['minus']} on the − side" + (" · both sides weigh the same whatever their sizes" if uneven else "") + (f" · {bad} unreadable (red), skipped" if bad else "") if total else "no image yet")
+		self.pair_buttons["name"].setEnabled(self.board.on)
+		self.pair_buttons["date"].setEnabled(self.board.on)
+		self.pair_buttons["undo"].setEnabled(bool(self.board.past))
+		uneven = not self.board.on and n["plus"] and n["minus"] and n["plus"] != n["minus"]
+		if self.board.on:
+			n, total = dict.fromkeys(n, len(self.board.pairs())), 2 * len(self.board.pairs())
+		self.img_total.setText((self._pairs_text() + " · " if self.board.on else "") + f"{total} image{'s' if total != 1 else ''} to read: {n['plus']} on the + side, {n['minus']} on the − side" + (" · both sides weigh the same whatever their sizes" if uneven else "") + (f" · {bad} unreadable (red), skipped" if bad else "") if total else "no image yet")
 
 	def _page(self, key):
 		self.words_page.setVisible(key == "words")
 		self.images_page.setVisible(key in ("images", "both"))
 		for w in self.mix_boxes:
 			w.setVisible(key == "both")
-		self.img_note.setText(self.IMAGE_NOTES["both" if key == "both" else "images"])
 		self.switch.set_value(key)
+		self._set_note()
 
 	def kind(self):
 		return self.switch.value() or "words"
@@ -5525,7 +5467,7 @@ class TraitDialog(EvaDialog):
 	def _ok(self):
 		v = self.data()
 		if self.kind() in ("images", "both"):
-			missing = (["name"] if not v["name"] else []) + (["images on at least one side"] if not (v["images_plus"] or v["images_minus"]) else [])
+			missing = (["name"] if not v["name"] else []) + (["at least one pair of images (or uncheck 'compare by pairs')"] if self.board.on and not self.board.pairs() else []) + (["images on at least one side"] if not (v["images_plus"] or v["images_minus"]) else [])
 			if self.kind() == "both" and not missing:
 				missing = [f"a pole or words on the {sign} side (it has no image to read them from)" for p, sign in (("plus", "+"), ("minus", "−")) if not (v[f"images_{p}"] or v[p] or v[f"seeds_{p}"])]
 		else:
@@ -5549,6 +5491,7 @@ class TraitDialog(EvaDialog):
 				v[f"poles_{pole}"] = self.img_lists[pole].poles()
 			v["image_prompt"] = self.img_prompt.text().strip()
 			v["image_link"] = self.img_link.isChecked()
+			v["image_pairs"] = [list(row) for row in self.board.rows()] if self.board.on else None
 			return v
 		v = {k: e.text().strip() for k, e in self.fields.items()}
 		for k in ("seeds_plus", "seeds_minus"):

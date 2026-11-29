@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 import config
+from persona import imagepairs as IP
 from persona.coherence import check
 
 PROMPT = "Look at this image. What feeling, mood and qualities does it convey?"
@@ -36,6 +37,14 @@ def image_paths(trait, pole):
 def pole_paths(trait, pole):
 	folder = image_dir(trait["id"], pole)
 	return [os.path.join(folder, n) for n in trait.get(f"poles_{pole}") or []]
+
+
+def pair_paths(trait):
+	rows = trait.get("image_pairs")
+	if not isinstance(rows, list):
+		return None
+	full = {side: dict(zip(trait.get(f"images_{side}") or [], image_paths(trait, side))) for side in IP.SIDES}
+	return [(full["plus"].get(p), full["minus"].get(m)) for p, m in IP.clean_rows(rows, list(full["plus"]), list(full["minus"]))]
 
 
 def has_images(trait):
@@ -98,12 +107,14 @@ def stop_words(prompt):
 	return STOP | set(re.findall(r"[a-z]+", (prompt or "").lower()))
 
 
-def store_images(tid, pole, sources, link=False):
+def store_images(tid, pole, sources, link=False, known=None):
 	folder = image_dir(tid, pole)
 	pairs = []
 	for src in sources or []:
 		src = os.path.abspath(src)
 		if not os.path.isfile(src):
+			if IP.same_path(src) in (known or {}):
+				pairs.append((src, known[IP.same_path(src)]))
 			continue
 		if os.path.normcase(os.path.dirname(src)) == os.path.normcase(os.path.abspath(folder)):
 			pairs.append((src, os.path.basename(src)))
@@ -219,6 +230,58 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 		nn = float(np.linalg.norm(diff))
 		dirs[l] = (diff / nn).astype(np.float32) if nn > 1e-8 else np.zeros(engine.n_embd, dtype=np.float32)
 	return {"dirs": dirs, "sep": sep, "norm": mean_norm, "samples": {p: [os.path.basename(x) for x in paths] for p, paths in used.items() if paths}}
+
+
+def extract_pairs(read, pairs, layers, stop=None, on_progress=None, weights=None, on_drop=None):
+	units = {l: [] for l in layers}
+	diffs, norms = {l: 0.0 for l in layers}, {l: 0.0 for l in layers}
+	used, ws = [], []
+	for k, pair in enumerate(pairs):
+		aggs = []
+		for path in pair:
+			check(stop)
+			aggs.append(read(path))
+			if aggs[-1] is None or not aggs[-1]["n"]:
+				break
+		if on_progress:
+			on_progress((k + 1) / (len(pairs) + 1))
+		bad = next((i for i, agg in enumerate(aggs) if agg is None or not agg["n"]), None)
+		if bad is not None:
+			if on_drop:
+				on_drop(IP.SIDES[1 - bad], pair[1 - bad], f"its pair could not be read: {os.path.basename(pair[bad])}")
+			continue
+		a, b = aggs
+		d = {l: a["sums"][l] / a["n"] - b["sums"][l] / b["n"] for l in layers}
+		size = {l: float(np.linalg.norm(d[l])) for l in layers}
+		if not all(np.isfinite(v) for v in size.values()) or max(size.values()) < 1e-8:
+			if on_drop:
+				for side, path in zip(IP.SIDES, pair):
+					on_drop(side, path, "nothing differs inside this pair")
+			continue
+		w = max((weights or {}).get(path, 1.0) for path in pair)
+		used.append(pair)
+		ws.append(w)
+		for l in layers:
+			units[l].append((d[l] / max(size[l], 1e-12)).astype(np.float32))
+			diffs[l] = diffs[l] + w * d[l]
+			norms[l] += w * (a["norms"][l] / a["n"] + b["norms"][l] / b["n"])
+	if not used:
+		raise RuntimeError("none of its pairs of images can be used (the reasons are in TRACE)")
+	total, w = sum(ws), np.array(ws)
+	dirs, sep, norm, cos = {}, {}, {}, []
+	for l in layers:
+		u = np.stack(units[l])
+		mean = (w[:, None] * u).sum(0)
+		size = float(np.linalg.norm(mean))
+		dirs[l] = (mean / size).astype(np.float32) if size > 1e-8 else np.zeros_like(u[0])
+		norm[l] = norms[l] / (2 * total)
+		sep[l] = max(0.0, float(diffs[l] @ dirs[l]) / total) / max(norm[l], 1e-6)
+		cos.append(u @ dirs[l])
+	if on_progress:
+		on_progress(1.0)
+	against = [pair for pair, c in zip(used, np.mean(cos, axis=0)) if c < 0]
+	samples = {side: [os.path.basename(pair[i]) for pair in used] for i, side in enumerate(IP.SIDES)}
+	return {"dirs": dirs, "sep": sep, "norm": norm, "samples": samples}, used, against
 
 
 def rows_of(spans, where):

@@ -119,6 +119,8 @@ def signature(trait):
 		data["image_prompt"] = trait["image_prompt"]
 	if trait.get("image_mix") is not None:
 		data["image_mix"] = trait["image_mix"]
+	if trait.get("image_pairs") is not None:
+		data["image_pairs"] = trait["image_pairs"]
 	blob = json.dumps(data, ensure_ascii=False, sort_keys=True)
 	return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]
 
