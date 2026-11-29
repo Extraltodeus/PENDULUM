@@ -40,6 +40,10 @@ class Worker(QObject):
 	def emit(self, kind, payload):
 		self.event.emit(kind, payload)
 
+	def report(self, what, exc):
+		traceback.print_exc()
+		self.emit("log", {"text": f"{what}: {exc}", "level": "error", "trace": traceback.format_exc()})
+
 	def light(self, name, fn, label=""):
 		with self.cv:
 			self.seq += 1
@@ -78,8 +82,8 @@ class Worker(QObject):
 			if j["on_drop"] is not None:
 				try:
 					j["on_drop"]()
-				except Exception:
-					traceback.print_exc()
+				except Exception as exc:
+					self.report(f"{j['name']} (dropped)", exc)
 		self.emit("queue", self.snapshot())
 		return len(gone)
 
@@ -175,8 +179,8 @@ class Worker(QObject):
 				if getattr(exc, "stopped", False):
 					try:
 						self.session.after_stop()
-					except Exception:
-						traceback.print_exc()
+					except Exception as failed:
+						self.report(f"{name} (after the stop)", failed)
 					self.emit("done", {"name": name, "id": job["id"], "result": None, "stopped": True})
 				else:
 					self.emit("error", {"name": name, "id": job["id"], "text": str(exc), "trace": traceback.format_exc()})
@@ -257,7 +261,7 @@ class Planner(QObject):
 				self.cache[key] = res
 				self.planned.emit({"key": key, "result": res})
 			except Exception as exc:
-				self.planned.emit({"key": key, "error": str(exc)})
+				self.planned.emit({"key": key, "error": str(exc), "trace": traceback.format_exc()})
 			finally:
 				self.running = None
 

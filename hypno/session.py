@@ -173,8 +173,8 @@ class Session:
 		self.read_missing = set()
 		self.lever_source = ""
 
-	def log(self, text, level="info"):
-		self.emit("log", {"text": text, "level": level, "t": time.time()})
+	def log(self, text, level="info", trace=""):
+		self.emit("log", {"text": text, "level": level, "t": time.time(), "trace": trace})
 
 	def llama_dir(self):
 		d = find_llama_dir(self.settings.get("llama_dir", ""))
@@ -1397,9 +1397,10 @@ class Session:
 				raise
 			except Exception as exc:
 				failed[tid] = exc
+				trace = traceback.format_exc()
 				self.let_go(exc)
 				if len(ids) > 1:
-					self.log(f"{self.why(tid, exc)} · the other levers are not affected", "error")
+					self.log(f"{self.why(tid, exc)} · the other levers are not affected", "error", trace)
 		return changed, failed
 
 	def let_go(self, exc):

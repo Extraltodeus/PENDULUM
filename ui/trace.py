@@ -144,12 +144,16 @@ class TraceText(QTextBrowser):
 class TraceDialog(EvaDialog):
 	NEAR_END = 4
 	SIZE = QSize(1500, 900)
+	left = Signal()
 
-	def __init__(self, parent=None):
+	def __init__(self, parent=None, saved=None):
 		super().__init__(parent)
 		self.setWindowTitle("Trace")
 		self.setMinimumSize(1040, 620)
-		self.resize(self.SIZE.boundedTo((parent or self).screen().availableGeometry().size() - QSize(40, 40)))
+		self.saved = saved if isinstance(saved, dict) else {}
+		size = self.pair("size")
+		room = (parent or self).screen().availableGeometry().size()
+		self.resize(QSize(*size).boundedTo(room) if size else self.SIZE.boundedTo(room - QSize(40, 40)))
 		self.entries = []
 		self.shown = []
 		lay = QVBoxLayout(self)
@@ -177,7 +181,7 @@ class TraceDialog(EvaDialog):
 		top.addWidget(self.count)
 		lay.addLayout(top)
 		lay.addLayout(filters)
-		split = QSplitter(Qt.Orientation.Horizontal)
+		split = self.split = QSplitter(Qt.Orientation.Horizontal)
 		self.quiet = False
 		self.list = QListWidget()
 		self.list.setFont(theme.mono(8))
@@ -194,7 +198,7 @@ class TraceDialog(EvaDialog):
 		self.view.settled.connect(self.keep_end)
 		split.addWidget(self.list)
 		split.addWidget(self.view)
-		split.setSizes([520, 960])
+		split.setSizes(self.pair("split") or [520, 960])
 		lay.addWidget(split, 1)
 		btns = QHBoxLayout()
 		note = QLabel("kept for this run of the app (the last 1500 events), newest at the bottom: the list follows them while it is scrolled to the bottom · SAVE writes them to a JSON file")
@@ -212,6 +216,27 @@ class TraceDialog(EvaDialog):
 		for b in (b_copy, b_save, b_clear):
 			btns.addWidget(b)
 		lay.addLayout(btns)
+
+	def pair(self, key):
+		v = self.saved.get(key)
+		return v if isinstance(v, list) and len(v) == 2 and all(isinstance(x, int) and x > 0 for x in v) else None
+
+	def state(self):
+		g = self.normal_geom or self.geometry()
+		return {"size": [g.width(), g.height()], "maxed": self.maxed(), "split": self.split.sizes()}
+
+	def show_up(self):
+		first = self.saved.pop("maxed", False)
+		self.show()
+		if first and not self.maxed():
+			self.toggle_max()
+		self.raise_()
+		self.activateWindow()
+
+	def hideEvent(self, e):
+		super().hideEvent(e)
+		if not e.spontaneous():
+			self.left.emit()
 
 	def set_entries(self, entries):
 		self.entries = entries

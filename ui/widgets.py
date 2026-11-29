@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 from urllib.parse import quote
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
@@ -25,6 +26,7 @@ from persona import layout as LO
 from persona.imagewords import EDITS, SHARE, auto_keys
 from persona.target import HARD as DOSE_HARD
 from ui import eva, evahud, theme
+from ui.errtext import where
 from ui.frame import EdgeFilter, Frameless
 from ui.iris import CLICKS
 from ui.sfx import GROUPS as SOUND_GROUPS
@@ -3059,6 +3061,8 @@ class ConceptList(QWidget):
 
 class LogView(QTextBrowser):
 	trace_requested = Signal(str, float)
+	error_requested = Signal(object)
+	ERRORS = 400
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -3067,6 +3071,7 @@ class LogView(QTextBrowser):
 		self.restyle()
 		self.document().setMaximumBlockCount(400)
 		self.count = 0
+		self.errors = {}
 		self.corner = None
 		self.anchorClicked.connect(self._clicked)
 		self.highlighted.connect(self._hover)
@@ -3099,13 +3104,19 @@ class LogView(QTextBrowser):
 		super().resizeEvent(e)
 		self.place_corner()
 
-	def add(self, text, level="info", t=None, link=""):
+	def add(self, text, level="info", t=None, link="", trace=""):
 		self.count += 1
 		t = t or time.time()
+		if level == "error" and not trace and sys.exc_info()[0] is not None:
+			trace = traceback.format_exc()
 		stamp = time.strftime("%H:%M:%S", time.localtime(t))
 		color = {"warn": theme.WARN, "error": theme.ERR, "ok": theme.OK}.get(level, theme.TEXT)
 		body = html.escape(text)
-		if link:
+		if trace:
+			self.errors[self.count] = {"t": t, "text": text, "trace": trace}
+			self.errors.pop(next(iter(self.errors)) if len(self.errors) > self.ERRORS else None, None)
+			body = f'<a href="error:{self.count}" style="color:{color}; text-decoration:none">{body}<br><span style="color:{theme.MUTED}">{html.escape(where(trace))}</span> <span style="color:{theme.CYAN}">⌕ details</span></a>'
+		elif link:
 			body = f'<a href="trace:{link}:{t!r}" style="color:{color}; text-decoration:none">{body} <span style="color:{theme.CYAN}">⌕</span></a>'
 		else:
 			body = f'<span style="color:{color}">{body}</span>'
@@ -3114,6 +3125,11 @@ class LogView(QTextBrowser):
 
 	def _clicked(self, url):
 		parts = url.toString().split(":")
+		if parts[0] == "error" and parts[-1].isdigit():
+			e = self.errors.get(int(parts[-1]))
+			if e is not None:
+				self.error_requested.emit(e)
+			return
 		if len(parts) == 3 and parts[0] == "trace":
 			try:
 				self.trace_requested.emit(parts[1], float(parts[2]))
@@ -3123,6 +3139,8 @@ class LogView(QTextBrowser):
 	def _hover(self, url):
 		if url.toString().startswith("trace:"):
 			QToolTip.showText(QCursor.pos(), "open TRACE on this event: the judge's tests, scores and decision", self)
+		elif url.toString().startswith("error:"):
+			QToolTip.showText(QCursor.pos(), "open the whole error, with the lines of code it went through", self)
 
 
 class ChatPanel(QWidget):

@@ -25,6 +25,7 @@ from ui.frame import EDGE, EdgeFilter, Frameless
 from ui.dock import Dock
 from ui.lensgrid import LensGridBox
 from ui.card import CardBox
+from ui.errors import Catcher, ErrorDialog
 from ui.cloud import CloudBox
 from ui.shutdown import DELAYS, Shutdown
 from ui.snap import Snapper
@@ -450,6 +451,11 @@ class MainWindow(Frameless, QMainWindow):
 		self.log_panel = Panel("RUN LOG")
 		self.log = LogView()
 		self.log.trace_requested.connect(self.open_trace_at)
+		self.log.error_requested.connect(self.open_error)
+		self.error_dlg = None
+		self.catcher = Catcher(self)
+		self.catcher.caught.connect(self.show_caught)
+		self.catcher.install()
 		self.log_panel.body.addWidget(self.log)
 		self.b_trace = button("TRACE", "every test of the judge in detail: the test prompts, the steered replies, the judge's answers and scores, what the guard and the calibrations decided (Ctrl+T)")
 		self.b_trace.clicked.connect(self.open_trace)
@@ -908,6 +914,8 @@ class MainWindow(Frameless, QMainWindow):
 		if not self.persist_ui:
 			return
 		g = self.normal_geom or self.geometry()
+		if getattr(self, "trace_dlg", None) is not None:
+			self.ui["trace_win"] = self.trace_dlg.state()
 		self.ui.update({"geom": [g.x(), g.y(), g.width(), g.height()], "maxed": self.maxed(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols(), "lens_cell": self.heat.cell, "grid_cell": self.grid.cell, "snap": self.snapper.dump(), "dock": self.dock.dump()})
 		self.ui.pop("geometry", None)
 		os.makedirs(config.DATA_DIR, exist_ok=True)
@@ -1675,7 +1683,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if p.get("error"):
 			self.drawer.plan.set_pending("")
-			self.log.add(f"planning failed: {p['error']}", "warn")
+			self.log.add(f"planning failed: {p['error']}", "warn", trace=p.get("trace") or "")
 			return
 		self.drawer.set_plan(p["result"], self.plan_gpus())
 
@@ -2776,7 +2784,7 @@ class MainWindow(Frameless, QMainWindow):
 	def on_light(self, p):
 		name, res = p.get("name"), p.get("result")
 		if p.get("error"):
-			self.log.add(f"{name}: {p['error']}", "error")
+			self.log.add(f"{name}: {p['error']}", "error", trace=p.get("trace") or "")
 			return
 		if name == "goal_offers":
 			self.offer_reuse(res)
@@ -3224,11 +3232,23 @@ class MainWindow(Frameless, QMainWindow):
 
 	def open_trace(self):
 		if self.trace_dlg is None:
-			self.trace_dlg = TraceDialog(self)
+			self.trace_dlg = TraceDialog(self, self.ui.get("trace_win"))
+			self.trace_dlg.left.connect(self.keep_trace_win)
 		self.trace_dlg.set_entries(self.traces)
-		self.trace_dlg.show()
-		self.trace_dlg.raise_()
-		self.trace_dlg.activateWindow()
+		self.trace_dlg.show_up()
+
+	def keep_trace_win(self):
+		if not getattr(self, "closing", False):
+			self.save_ui()
+
+	def open_error(self, e):
+		if self.error_dlg is None:
+			self.error_dlg = ErrorDialog(self)
+		self.error_dlg.open_error(e)
+
+	def show_caught(self, text, trace):
+		self.log.add(text, "error", trace=trace)
+		self.log_panel.set_info(str(self.log.count))
 
 	def open_trace_at(self, family, t):
 		kinds = next((k for f, k, _rx in TRACE_LINKS if f == family), ())
@@ -3253,7 +3273,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if kind == "log":
 			text = p["text"].strip()
-			self.log.add(p["text"], p.get("level", "info"), p.get("t"), next((f for f, _k, rx in TRACE_LINKS if rx.search(text)), ""))
+			self.log.add(p["text"], p.get("level", "info"), p.get("t"), next((f for f, _k, rx in TRACE_LINKS if rx.search(text)), ""), p.get("trace") or "")
 			self.log_panel.set_info(str(self.log.count))
 			return
 		if kind == "light":
@@ -3357,7 +3377,7 @@ class MainWindow(Frameless, QMainWindow):
 		if kind == "error":
 			if p.get("name") == "load":
 				self.carry = None
-			self.log.add(f"{p.get('name') or ''}: {p['text']}", "error")
+			self.log.add(f"{p.get('name') or ''}: {p['text']}", "error", trace=p.get("trace") or "")
 			self.set_status("ERROR", theme.ERR)
 			SFX.play("error")
 			if self.goals_dlg is not None and str(p.get("name") or "").startswith("goal_"):
