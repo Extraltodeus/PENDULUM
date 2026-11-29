@@ -5336,7 +5336,7 @@ class TraitDialog(EvaDialog):
 		self.img_pairs = tab_focus(QCheckBox("compare by pairs"))
 		self.img_pairs.setFont(theme.mono(8))
 		self.img_pairs.setChecked(self.board.on)
-		self.img_pairs.setToolTip("checked: each − image is subtracted from its own + image, every difference counts the same, and the lever is their mean\nunchecked: the mean of the + images minus the mean of the − images\n\nthe pairs are first made by name when the names match, else by date (when the picture was taken if all of a side say it,\nelse the older of the two dates of the file: a copy changes one of them only)\nimages without a pair are ignored · the words read in the images still come from all the paired images together")
+		self.img_pairs.setToolTip("checked: each − image is subtracted from its own + image, and the larger the difference of a pair, the more it counts\nunchecked: the mean of the + images minus the mean of the − images\n\nthe pairs are first made by name when the names match, else by date (when the picture was taken if all of a side say it,\nelse the older of the two dates of the file: a copy changes one of them only)\nimages without a pair are ignored · the words read in the images still come from all the paired images together")
 		self.img_pairs.toggled.connect(self._toggle_pairs)
 		row.addWidget(self.img_pairs)
 		row.addStretch(1)

@@ -234,7 +234,7 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 
 def extract_pairs(read, pairs, layers, stop=None, on_progress=None, weights=None, on_drop=None):
 	units = {l: [] for l in layers}
-	diffs, norms = {l: 0.0 for l in layers}, {l: 0.0 for l in layers}
+	diffs, big, norms = ({l: 0.0 for l in layers} for _ in range(3))
 	used, ws = [], []
 	for k, pair in enumerate(pairs):
 		aggs = []
@@ -264,16 +264,16 @@ def extract_pairs(read, pairs, layers, stop=None, on_progress=None, weights=None
 		for l in layers:
 			units[l].append((d[l] / max(size[l], 1e-12)).astype(np.float32))
 			diffs[l] = diffs[l] + w * d[l]
+			big[l] = big[l] + w * size[l] * d[l]
 			norms[l] += w * (a["norms"][l] / a["n"] + b["norms"][l] / b["n"])
 	if not used:
 		raise RuntimeError("none of its pairs of images can be used (the reasons are in TRACE)")
-	total, w = sum(ws), np.array(ws)
+	total = sum(ws)
 	dirs, sep, norm, cos = {}, {}, {}, []
 	for l in layers:
 		u = np.stack(units[l])
-		mean = (w[:, None] * u).sum(0)
-		size = float(np.linalg.norm(mean))
-		dirs[l] = (mean / size).astype(np.float32) if size > 1e-8 else np.zeros_like(u[0])
+		length = float(np.linalg.norm(big[l]))
+		dirs[l] = (big[l] / length).astype(np.float32) if length > 0 else np.zeros_like(u[0])
 		norm[l] = norms[l] / (2 * total)
 		sep[l] = max(0.0, float(diffs[l] @ dirs[l]) / total) / max(norm[l], 1e-6)
 		cos.append(u @ dirs[l])
