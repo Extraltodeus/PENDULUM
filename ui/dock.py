@@ -701,6 +701,8 @@ class Dock(QObject):
 			if zone in ("top", "bottom"):
 				slot = self.slot_with(b)
 				slot.insert(slot.index(b) + (zone == "bottom"), a)
+				if len(slot) == 2 and "+".join(slot) not in self.stack_h:
+					QTimer.singleShot(0, lambda k=tuple(slot): self.halve(k))
 			else:
 				row, _i = self.where(b)
 				slots = self.slots[row]
@@ -833,6 +835,14 @@ class Dock(QObject):
 		else:
 			c.setSizes([1000, 1000])
 		return c
+
+	def halve(self, k):
+		c = self.stacks.get(k)
+		if c is None or not c.isVisible():
+			return
+		total = sum(c.sizes())
+		c.setSizes([total - total // 2, total // 2])
+		self.keep_heights(k)
 
 	def keep_heights(self, k):
 		c = self.stacks.get(k)

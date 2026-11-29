@@ -1,11 +1,16 @@
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QTextCharFormat, QTextCursor, QTextFrameFormat, QTextLength, QTextOption, QTextTableFormat
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QTextEdit, QToolButton, QVBoxLayout, QWidget
 
 from ui import eva, evahud, theme
 
 HINT = "hover a lever, a concept or a band edge of the iris, or pin one: its card shows here"
 NARROW = 320
+
+
+class CardText(QTextEdit):
+	def minimumSizeHint(self):
+		return QSize(40, 26)
 
 
 class CardBox(QWidget):
@@ -16,32 +21,18 @@ class CardBox(QWidget):
 		self.card = None
 		self.live = False
 		self.narrow = None
+		self.title = ""
 		root = QVBoxLayout(self)
 		root.setContentsMargins(0, 0, 0, 0)
-		root.setSpacing(4)
-		line = QHBoxLayout()
-		line.setContentsMargins(0, 0, 0, 0)
-		line.setSpacing(6)
-		self.title = QLabel()
-		self.title.setTextFormat(Qt.TextFormat.PlainText)
-		self.title.setWordWrap(True)
-		self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 		self.b_close = QToolButton()
 		self.b_close.setText("×")
 		self.b_close.setToolTip("release the pinned card")
 		self.b_close.setCursor(Qt.CursorShape.PointingHandCursor)
 		self.b_close.setFixedSize(20, 20)
 		self.b_close.clicked.connect(self.closed)
-		keep = self.b_close.sizePolicy()
-		keep.setRetainSizeWhenHidden(True)
-		self.b_close.setSizePolicy(keep)
-		line.addWidget(self.title, 1)
-		line.addWidget(self.b_close, 0, Qt.AlignmentFlag.AlignTop)
-		root.addLayout(line)
-		self.view = QTextEdit()
+		self.view = CardText()
 		self.view.setReadOnly(True)
 		self.view.setUndoRedoEnabled(False)
-		self.view.setMinimumSize(0, 0)
 		self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 		self.view.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
 		self.view.document().setDocumentMargin(0)
@@ -51,7 +42,6 @@ class CardBox(QWidget):
 	def restyle(self):
 		self.view.setStyleSheet("QTextEdit, QTextEdit:focus { background: transparent; border: none; padding: 0; }")
 		self.b_close.setStyleSheet(f"QToolButton {{ background: transparent; border: 1px solid {theme.LINE2}; color: {theme.MUTED}; padding: 0; }} QToolButton:hover {{ color: {theme.ACCENT2}; border-color: {theme.ACCENT}; }}")
-		self.title.setFont(evahud.card_fonts()[2])
 		self.draw()
 
 	def set_card(self, card, keep=True):
@@ -74,23 +64,24 @@ class CardBox(QWidget):
 		pinned = bool(card) and self.live and card["pinned"]
 		self.b_close.setVisible(pinned)
 		title = card["title"] if card else ""
-		same = bool(card) and title == self.title.text()
-		self.title.setText(title)
-		self.title.setStyleSheet(f"color: {theme.ACCENT if pinned else theme.COOL2 if self.live else theme.MUTED}; background: transparent;")
+		same = bool(card) and title == self.title
+		self.title = title
 		bar = self.view.verticalScrollBar()
 		at = bar.value() if same else 0
-		self.fill(card["rows"] if card else [("", HINT, theme.MUTED)])
+		self.fill(card["rows"] if card else [("", HINT, theme.MUTED)], theme.ACCENT if pinned else theme.COOL2 if self.live else theme.MUTED)
 		bar.setValue(at)
 
-	def fill(self, rows):
-		kf, vf = evahud.card_fonts()[:2]
+	def fill(self, rows, title_color):
+		kf, vf, tf = evahud.card_fonts()[:3]
 		key_color = evahud.dim_accent(0.78).name() if eva.on() else theme.MUTED
 		doc = self.view.document()
 		doc.clear()
 		cur = QTextCursor(doc)
+		if self.title:
+			cur.insertText(self.title, self.look(tf, title_color))
 		keys = not self.narrow and any(k for k, _v, _c in rows)
 		if not keys:
-			first = True
+			first = not self.title
 			for k, v, c in rows:
 				for text, font, color in ((k, kf, key_color), (v, vf, self.readable(c))):
 					if not text:

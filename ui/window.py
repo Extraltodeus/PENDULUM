@@ -442,6 +442,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.card_panel = Panel("IRIS CARD")
 		self.card_box = CardBox()
 		self.card_panel.body.addWidget(self.card_box)
+		self.card_panel.set_corner(self.card_box.b_close)
 		self.concept_panel = Panel("CONCEPTS")
 		self.concepts = ConceptList()
 		self.concept_panel.body.addWidget(self.concepts)
@@ -573,7 +574,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels = [{"key": k, "label": label, "panel": p, "row": row, "stretch": s, "minw": mw, "menu": menu} for k, label, p, row, s, mw, menu in spots]
 		panels.insert(2, {"key": "cloud", "label": "CONCEPT CLOUD", "panel": self.cloud_panel, "row": "top", "stretch": 1, "minw": 300, "menu": "", "hidden": True})
 		panels.append({"key": "status", "label": "STATUS", "panel": self.status_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
-		panels.append({"key": "card", "label": "IRIS CARD", "panel": self.card_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
+		panels.append({"key": "card", "label": "IRIS CARD", "panel": self.card_panel, "row": "top", "stretch": 1, "minw": 130, "menu": "", "hidden": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
