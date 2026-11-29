@@ -162,6 +162,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.superseded = set()
 		self.requeue = {}
 		self.carry = None
+		self.previewed = []
 		self.ref_odds = None
 		self.catalog = []
 		self.lens_index = []
@@ -2699,7 +2700,7 @@ class MainWindow(Frameless, QMainWindow):
 
 	def retry_chat(self, now=None):
 		planned = any(i["kind"] == "chat" and i["params"].get("text") and i["state"] in ("pending", "running") for i in self.todo_plan.items)
-		if not planned and not (self.snap.get("loaded") and any(m[0] == "user" for m in self.chat.msgs)):
+		if not planned and not ((self.snap.get("loaded") or self.previewed) and any(m[0] == "user" for m in self.chat.msgs)):
 			self.chat.add_note("nothing to retry yet: send a message first")
 			return
 		now = self.nothing_waits() if now is None else now
@@ -3041,9 +3042,26 @@ class MainWindow(Frameless, QMainWindow):
 		self.ws_chart.set_data(self.snap.get("workspace"), self.snap.get("band"))
 		self.update_header()
 
+	def show_saved_chat(self, history):
+		before, self.previewed = self.previewed, []
+		talk = lambda h: [(m.get("role"), m.get("content")) for m in h]
+		if self.chat.streaming or (before and talk(before) == talk(history)):
+			return
+		if before:
+			self.log.add("the dialogue that came back with the model is not the one shown while it loaded: it is shown now", "warn")
+		if before or history:
+			self.chat.show_history(history)
+
 	def use_preview(self, p):
 		if self.snap.get("loaded") or not isinstance(p, dict):
 			return
+		self.previewed = list(p.get("history") or [])
+		if self.previewed and not self.chat.streaming:
+			self.chat.show_history(self.previewed)
+		if not p.get("keep", True):
+			return
+		self.applied_system = p.get("system_prompt") or ""
+		self.chat.system.setText(self.system_intent())
 		saved = dict(p.get("strengths") or {})
 		self.strengths, self.applied = dict(saved), dict(saved)
 		self.apply_pending = set()
@@ -3393,7 +3411,7 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if kind == "error":
 			if p.get("name") == "load":
-				self.carry = None
+				self.carry, self.previewed = None, []
 			self.log.add(f"{p.get('name') or ''}: {p['text']}", "error", trace=p.get("trace") or "")
 			self.set_status("ERROR", theme.ERR)
 			SFX.play("error")
@@ -3416,6 +3434,7 @@ class MainWindow(Frameless, QMainWindow):
 		if kind in ("loaded", "unloaded"):
 			self.calib_pending.clear()
 			if kind == "unloaded":
+				self.previewed = []
 				if self.pending_fit:
 					QTimer.singleShot(500, lambda f=self.pending_fit: self.launch_fit(f))
 					self.pending_fit = None
@@ -3460,8 +3479,7 @@ class MainWindow(Frameless, QMainWindow):
 				self.lever_table.hidden = list(p.get("hidden") or [])
 				self.applied_system = p.get("system_prompt") or ""
 				self.chat.system.setText(self.system_intent())
-				if p.get("history") and not self.chat.streaming:
-					self.chat.show_history(p["history"])
+				self.show_saved_chat(p.get("history") or [])
 				if self.carry is not None and (self.todo_plan.running() or {}).get("kind") == "load":
 					carry, self.carry = self.carry, None
 					QTimer.singleShot(0, lambda c=carry: self.apply_carry(c))

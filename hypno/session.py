@@ -794,8 +794,8 @@ class Session:
 
 	def load(self, path, lens_entry="auto", n_ctx=None, on_progress=None, cancel=None, keep=True):
 		self.unload()
-		if keep and not stconvert.is_source(path):
-			self.emit("state_preview", self.peek_state(path))
+		if not stconvert.is_source(path):
+			self.emit("state_preview", dict(self.peek_state(path), keep=keep))
 		if stconvert.is_source(path):
 			path = self.convert_source(path, cancel)
 		self.log(f"planning {os.path.basename(path)}")
@@ -949,11 +949,12 @@ class Session:
 				state = json.load(f)
 		except (OSError, ValueError):
 			return empty
+		empty.update(history=state.get("history") or [], system_prompt=state.get("system_prompt") or "")
 		if state.get("version") != LV.VERSION:
 			return empty
 		known = {d["id"] for d in self.defs} | {GO.lever_id(g) for g in self.goals}
 		ok = {tid for tid, lv in (state.get("levers") or {}).items() if tid in known and lv.get("sig", signature(self.trait_by_id(tid) or {})) == signature(self.trait_by_id(tid) or {})}
-		return {"path": path, "strengths": {k: float(v) for k, v in (state.get("strengths") or {}).items() if GO.base_id(k) in ok and v}, "targets": {k: float(v) for k, v in (state.get("targets") or {}).items() if k in known}}
+		return {**empty, "strengths": {k: float(v) for k, v in (state.get("strengths") or {}).items() if GO.base_id(k) in ok and v}, "targets": {k: float(v) for k, v in (state.get("targets") or {}).items() if k in known}}
 
 	def swap_lens_state(self):
 		d = self.state_dir()
