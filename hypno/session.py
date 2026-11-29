@@ -1655,17 +1655,23 @@ class Session:
 		self.engine.set_steering(None)
 		self.emit("lever", _jsonable({"id": tid, "layers": lever["layers"], "shape": self.shape(lever), "gain": lever["gain"], "gen_mult": lever["gen_mult"], **self.shown_words(tid, lever), "reads_as": lever.get("reads_as", []), "reads_as_minus": lever.get("reads_as_minus", []), "sep": lever.get("sep", {})}))
 
-	def calibrate_all(self, ids, stop=None):
-		self.build_all(ids, stop)
+	def calibrate_all(self, ids, stop=None, values=None):
+		self.build_all(ids, stop, values=values)
 
-	def build_all(self, ids, stop=None, again=False):
+	def build_all(self, ids, stop=None, again=False, values=None):
 		self.misplaced = {m for m in self.misplaced if m[0] not in ids}
 		try:
 			_changed, failed = self.ready_levers(ids, stop, again=again)
 		finally:
 			self.persist()
+		before = dict(self.strengths)
+		self.strengths.update({t: v for t, v in (values or {}).items() if t in self.levers and t not in failed and t not in self.strengths})
 		if any(self.strengths.values()):
-			self.apply_levers()
+			try:
+				self.apply_levers()
+			except Stopped:
+				self.strengths = before
+				raise
 		self.report_failed(failed, len(ids))
 
 	def inactive(self):
@@ -2557,8 +2563,8 @@ class Session:
 		had = self.strengths.get(tid, 0.0)
 		self.drop_lever(tid)
 		self.reload_traits()
-		self.log(f"lever '{t['name']}' edited" + (": its strength was reset" if had else ""))
-		return t
+		self.log(f"lever '{t['name']}' edited" + (f": its value ({had:+.2f}) comes back once it is rebuilt" if had else ""))
+		return dict(t, kept=had)
 
 	def duplicate_trait(self, tid, values=None):
 		src = next((d for d in self.defs if d["id"] == tid), None)

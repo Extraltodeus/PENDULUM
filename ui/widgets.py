@@ -5238,7 +5238,7 @@ class TraitDialog(EvaDialog):
 		if lever_kind(t) in ("images", "both"):
 			self._page(lever_kind(t))
 		if mode == "edit":
-			lay.addWidget(_note("saving rebuilds the lever: it goes back to 0 and is extracted again right after (with a model loaded)"))
+			lay.addWidget(_note("saving extracts the lever again right after (with a model loaded), then its value comes back"))
 		elif mode == "new":
 			lay.addWidget(_note("its slider shows up at once and can be set right away: with a model loaded the lever is built right after CREATE and the value is applied once it is built"))
 		elif mode == "duplicate":

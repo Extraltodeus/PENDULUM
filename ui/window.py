@@ -2115,7 +2115,17 @@ class MainWindow(Frameless, QMainWindow):
 		self.log.add(f"lens folder remembered: {d} · reading its lenses…")
 		self.worker.light("catalog_refresh", job)
 
-	def calibrate_all(self, only=None, now=False):
+	def show_kept(self, tid, value):
+		if tid in self.strengths:
+			return
+		staged = next((i for i in reversed(self.todo_plan.pending()) if i["kind"] == "levers"), None)
+		self.strengths[tid] = float((staged["params"]["strengths"] if staged else {}).get(tid, value))
+		if abs(self.strengths[tid] - self.applied.get(tid, 0.0)) > 1e-6:
+			self.apply_pending.add(tid)
+		self.sync_pending()
+		self.refresh_iris()
+
+	def calibrate_all(self, only=None, now=False, values=None):
 		gen = config.load_settings()["coherence"]["calibrate"]
 		todo = [t["id"] for t in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if t["id"] not in self.inactive and (only is None or t["id"] in only) and (t["id"] not in self.levers or (gen and self.levers[t["id"]].get("gen_mult") is None))]
 		if only is not None and not todo:
@@ -2127,7 +2137,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.sync_pending()
 
 		def job(s, ids=todo):
-			s.calibrate_all(ids, self.worker.stop)
+			s.calibrate_all(ids, self.worker.stop, values)
 			return len(ids)
 
 		names = ", ".join(self.lever_name(t) for t in todo[:4]) + ("…" if len(todo) > 4 else "")
@@ -3352,7 +3362,7 @@ class MainWindow(Frameless, QMainWindow):
 				self.lever_table.aligning = False
 				self.lever_table.update()
 				self.update_mode_hint()
-		if kind in ("done", "error") and p.get("name") == "levers" and not self.planned("levers"):
+		if kind in ("done", "error") and p.get("name") in ("levers", "build") and not self.planned("levers"):
 			self.reconcile_levers()
 		if kind in ("done", "error") and p.get("name") in ("calibrate", "recalibrate", "levers", "build") and not (self.planned("calibrate") or self.planned("recalibrate") or self.planned("build")):
 			self.calib_pending.clear()
@@ -3401,7 +3411,10 @@ class MainWindow(Frameless, QMainWindow):
 			elif name in ("add_trait", "trait_edit") and self.snap.get("loaded"):
 				if isinstance(res, dict) and res.get("id") and (p.get("params") or {}).get("build") and res["id"] not in self.inactive and not self.build_planned(res["id"]):
 					self.log.add(f"'{res.get('name', res['id'])}': built right away, its slider is ready as soon as this is done")
-					self.calibrate_all([res["id"]], now=True)
+					kept = {res["id"]: res["kept"]} if res.get("kept") else None
+					self.calibrate_all([res["id"]], now=True, values=kept)
+					if kept and self.build_planned(res["id"]):
+						self.show_kept(res["id"], res["kept"])
 				if "baseline" not in self.summaries and not self.planned("profile"):
 					self.log.add("the set of levers changed: profiling the model again")
 					self.reprofile()
