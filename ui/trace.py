@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QSplitter, QTextBrowser, QVBoxLayout
 
 import config
@@ -117,11 +117,39 @@ def headline(e):
 	return ""
 
 
+def same(a, b):
+	return a is b or bool(a and b and a.get("id") and a["id"] == b.get("id"))
+
+
+class TraceText(QTextBrowser):
+	settled = Signal()
+
+	def __init__(self, parent=None):
+		super().__init__(parent)
+		self.settling = False
+
+	def settle(self, handler, e):
+		self.settling = True
+		handler(e)
+		self.settling = False
+		self.settled.emit()
+
+	def resizeEvent(self, e):
+		self.settle(super().resizeEvent, e)
+
+	def showEvent(self, e):
+		self.settle(super().showEvent, e)
+
+
 class TraceDialog(EvaDialog):
+	NEAR_END = 4
+	SIZE = QSize(1500, 900)
+
 	def __init__(self, parent=None):
 		super().__init__(parent)
 		self.setWindowTitle("Trace")
 		self.setMinimumSize(1040, 620)
+		self.resize(self.SIZE.boundedTo((parent or self).screen().availableGeometry().size() - QSize(40, 40)))
 		self.entries = []
 		self.shown = []
 		lay = QVBoxLayout(self)
@@ -155,11 +183,18 @@ class TraceDialog(EvaDialog):
 		self.list.setFont(theme.mono(8))
 		self.list.currentRowChanged.connect(self.show_entry)
 		self.list.verticalScrollBar().valueChanged.connect(self._scrolled)
-		self.view = QTextBrowser()
+		self.view = TraceText()
 		self.view.setFont(theme.mono(8.5))
+		self.seen = None
+		self.text = ""
+		self.follow = False
+		self.moving = False
+		self.view.verticalScrollBar().valueChanged.connect(self._text_scrolled)
+		self.view.verticalScrollBar().rangeChanged.connect(lambda _lo, _hi: self.keep_end())
+		self.view.settled.connect(self.keep_end)
 		split.addWidget(self.list)
 		split.addWidget(self.view)
-		split.setSizes([430, 610])
+		split.setSizes([520, 960])
 		lay.addWidget(split, 1)
 		btns = QHBoxLayout()
 		note = QLabel("kept for this run of the app (the last 1500 events), newest at the bottom: the list follows them while it is scrolled to the bottom · SAVE writes them to a JSON file")
@@ -229,8 +264,9 @@ class TraceDialog(EvaDialog):
 			it.setToolTip((e.get("context") or "") + ("\n" + headline(e)))
 			it.setForeground(theme.qc((theme.ERR if e["state"] == "failed" else theme.WARN) if lost else tone(v) if v is not None else (theme.TEXT if k != "judge" else (theme.OK if e.get("accepted") else theme.ERR))))
 			self.list.addItem(it)
-		row = next((i for i, e in enumerate(self.shown) if e is cur), -1)
-		if self.shown and (row < 0 or (keep_last and follow and cur is last)):
+		row = next((i for i, e in enumerate(self.shown) if same(e, cur)), -1)
+		reading = cur is not None and cur.get("kind") == "build" and not self.follow
+		if self.shown and (row < 0 or (keep_last and follow and cur is last and not reading)):
 			row = len(self.shown) - 1
 		if self.shown:
 			self.list.setCurrentRow(row)
@@ -261,9 +297,50 @@ class TraceDialog(EvaDialog):
 			self.list.scrollToItem(self.list.item(i), QAbstractItemView.ScrollHint.PositionAtCenter)
 			self.quiet = False
 
+	def _text_scrolled(self, v):
+		if not self.moving and not self.view.settling:
+			self.follow = (self.seen or {}).get("kind") == "build" and v >= self.view.verticalScrollBar().maximum() - self.NEAR_END
+
+	def keep_end(self):
+		if self.follow and not self.moving:
+			self.moving = True
+			self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
+			self.moving = False
+
+	def place(self):
+		block = self.view.cursorForPosition(QPoint(0, 0)).block()
+		top = self.view.document().documentLayout().blockBoundingRect(block).top()
+		at = self.view.verticalScrollBar().value()
+		return block.text(), block.blockNumber(), at - top, at
+
+	def back_to(self, place):
+		text, number, shift, at = place
+		doc = self.view.document()
+		found = [n for n in range(doc.blockCount()) if text and doc.findBlockByNumber(n).text() == text]
+		if not found:
+			return at
+		block = doc.findBlockByNumber(min(found, key=lambda n: abs(n - number)))
+		return round(doc.documentLayout().blockBoundingRect(block).top() + shift)
+
 	def show_entry(self, _i=-1):
 		e = self.current()
-		self.view.setHtml(self.render(e) if e is not None else f'<p style="color:{theme.MUTED}">nothing yet: the events show up as the levers are built, applied, calibrated or checked by the judge</p>')
+		text = self.render(e) if e is not None else f'<p style="color:{theme.MUTED}">nothing yet: the events show up as the levers are built, applied, calibrated or checked by the judge</p>'
+		kept = same(e, self.seen)
+		self.seen = e
+		if kept and text == self.text:
+			return
+		self.text = text
+		place = self.place() if kept else None
+		if not kept:
+			self.follow = e is not None and e.get("kind") == "build" and e.get("state") == "running"
+		bar, doc = self.view.verticalScrollBar(), self.view.document()
+		self.moving = True
+		try:
+			self.view.setHtml(text)
+			doc.documentLayout().blockBoundingRect(doc.lastBlock())
+			bar.setValue(bar.maximum() if self.follow else self.back_to(place) if place else 0)
+		finally:
+			self.moving = False
 
 	def render(self, e):
 		k = e.get("kind")
