@@ -51,7 +51,7 @@ class ActiveLeversDialog(EvaDialog):
 				it = QTreeWidgetItem([r["name"] + (f"   ·   dose {d:+.2f}" if abs(d) > 1e-9 else "")])
 				it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
 				it.setCheckState(0, Qt.CheckState.Unchecked if r["id"] in self.before else Qt.CheckState.Checked)
-				it.setToolTip(0, f"{r['name']}\n+ {r.get('plus', '')}   ↔   − {r.get('minus', '')}" + ("\nunchecked, its dose goes back to 0" if abs(d) > 1e-9 else ""))
+				it.setToolTip(0, f"{r['name']}\n− {r.get('minus', '')}   ↔   + {r.get('plus', '')}" + ("\nunchecked, its dose goes back to 0" if abs(d) > 1e-9 else ""))
 				top.addChild(it)
 				self.items[r["id"]] = it
 			top.setExpanded(True)

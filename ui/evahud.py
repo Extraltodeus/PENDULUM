@@ -471,7 +471,7 @@ def sub_lines(p, x, y, tr):
 	f = eva.font(12, 600, False)
 	p.setFont(f)
 	p.setPen(theme.qc(theme.MUTED))
-	p.drawText(QPointF(x, y + 14), f"+ {tr.get('plus', '')}   − {tr.get('minus', '')}")
+	p.drawText(QPointF(x, y + 14), f"− {tr.get('minus', '')}   + {tr.get('plus', '')}")
 	reads = tr.get("reads")
 	if reads:
 		p.setPen(theme.qc(theme.ACCENT2, 200))

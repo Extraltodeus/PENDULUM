@@ -1940,7 +1940,7 @@ class LeverTable(QWidget):
 		b, c = self.base.get(tid), self.current.get(tid)
 		dose = self.values.get(tid, 0.0)
 		m = self.mult(tid)
-		rows = [("", f"+ {t.get('plus', '')}   ↔   − {t.get('minus', '')}", theme.TEXT)]
+		rows = [("", f"− {t.get('minus', '')}   ↔   + {t.get('plus', '')}", theme.TEXT)]
 		rows.append(("target", f"{tv:+.2f}   (the measured value you want)" if tv is not None else "free: no target, its lever keeps its dose", theme.CYAN if tv is not None else theme.MUTED))
 		rows.append(("measured", (f"{c:+.2f} now" if c is not None else "not measured with levers yet") + (f"   · baseline {b:+.2f}" if b is not None else ""), theme.TEXT))
 		if tv is not None and c is not None:
@@ -1951,15 +1951,20 @@ class LeverTable(QWidget):
 		rows.append(("dose", f"{dose:+.2f}" + (f"   → applied {dose * m:+.2f} (lowered by the coherence guard: red)" if cut else "") + (f"   · the maximum dose (±{self.range:.2f}, settings): ALIGN cannot push this lever further" if capped else "   · the lever strength the alignment chose"), theme.ALARM if cut else (theme.WARN if capped else (theme.ACCENT2 if abs(dose) > 1e-3 else theme.MUTED))))
 		if tid in self.pending or self.aligning:
 			rows.append(("", "aligning: quick measures in progress", theme.NEON))
-		rows.append(("controls", f"click or drag: set the target (steps of {self.STEP:g}) · wheel on the selected row: ±{self.STEP:g} · double-click the name: free · right-click: more", theme.DIM))
-		return {"title": f"{t['name'].upper()} · TARGET", "rows": rows}
+		scales = {"dose": {"span": self.range, "value": dose * m, "mark": dose}}
+		if c is not None or b is not None:
+			scales["measured"] = {"span": self.measured_scale(), "ref": b if c is not None else None, "value": c if c is not None else b, "goal": tv}
+		return self.with_poles(t, {"title": f"{t['name'].upper()} · TARGET", "rows": rows}, scales)
+
+	def with_poles(self, t, card, scales):
+		return dict(card, poles=(t.get("minus", ""), t.get("plus", "")), scales=scales)
 
 	def sub_card(self, t):
 		v = self.values.get(t["id"], 0.0)
-		rows = [("dose", f"{v:+.2f}", theme.ACCENT2 if abs(v) > 1e-3 else theme.MUTED), ("", "strength of the goal's trained LoRA weights · the row above doses its vector part", theme.TEXT), ("controls", f"click or drag on the slider: set (steps of {self.STEP:g}) · double-click the name: 0 · right-click: more", theme.DIM)]
+		rows = [("dose", f"{v:+.2f}", theme.ACCENT2 if abs(v) > 1e-3 else theme.MUTED), ("", "strength of the goal's trained LoRA weights · the row above doses its vector part", theme.TEXT)]
 		if t["id"] in self.pending:
 			rows.insert(1, ("", "applying…", theme.NEON))
-		return {"title": f"{t.get('parent_name', '').upper()} · LoRA PART", "rows": rows}
+		return {"title": f"{t.get('parent_name', '').upper()} · LoRA PART", "rows": rows, "scales": {"dose": {"span": self.range, "value": v}}}
 
 	def peek_card(self, i, part):
 		t = self.traits[i]
@@ -1971,7 +1976,7 @@ class LeverTable(QWidget):
 		info = self.info.get(tid) or {}
 		v = self.values.get(tid, 0.0)
 		words = lambda items: " · ".join(dict.fromkeys(s.strip() for s in items if s.strip()).keys())
-		rows = [("", f"+ {t.get('plus', '')}   ↔   − {t.get('minus', '')}", theme.TEXT)]
+		rows = [("", f"− {t.get('minus', '')}   ↔   + {t.get('plus', '')}", theme.TEXT)]
 		if part == "measured":
 			b, c = self.base.get(tid), self.current.get(tid)
 			if t.get("goal"):
@@ -1979,20 +1984,24 @@ class LeverTable(QWidget):
 				if c is not None:
 					rows.append(("last check", f"{c:.0%} match", theme.ACCENT2))
 				rows.append(("", "scored by the judge: who are you? what do you want? who am I to you? · GOALS window", theme.DIM))
-				return {"title": f"{t['name'].upper()} · GOAL", "rows": rows}
+				return self.with_poles(t, {"title": f"{t['name'].upper()} · GOAL", "rows": rows}, {})
 			if t.get("lever_only"):
 				rows.append(("", "not measured: " + ("its words give no lexicon on this model (none is a single token on one side): add more words, or English ones" if t.get("no_lexicon") else "a lever made from a goal has no word list the lens can read" if t.get("from_goal") else "it needs words on both sides (right-click → EDIT…)"), theme.MUTED))
-				return {"title": f"{t['name'].upper()} · MEASURED", "rows": rows}
+				return self.with_poles(t, {"title": f"{t['name'].upper()} · MEASURED", "rows": rows}, {})
 			rows.append(("baseline", f"{b:+.2f}   (no lever)" if b is not None else "not measured yet", theme.TEXT))
 			if c is not None:
 				rows.append(("now", f"{c:+.2f}   ({c - (b or 0):+.2f} vs baseline, with the active levers)", theme.ACCENT2))
 			rows.append(("", "read-only: measured by the lens on the profile battery", theme.DIM))
-			return {"title": f"{t['name'].upper()} · MEASURED", "rows": rows}
+			span = self.measured_scale()
+			scales = {"baseline": {"span": span, "value": b}} if b is not None else {}
+			if c is not None:
+				scales["now"] = {"span": span, "ref": b, "value": c}
+			return self.with_poles(t, {"title": f"{t['name'].upper()} · MEASURED", "rows": rows}, scales)
 		b, c = self.base.get(tid), self.current.get(tid)
 		if self.unplaced(t):
 			rows.append(("not placed", "this goal has no lever on the model loaded now: it was placed on another model, or not yet", theme.WARN))
 			rows.append(("", "open GOALS (right-click → OPEN GOALS…) and TRAIN it here, or ALIGN it; the slider stays inactive until then", theme.TEXT))
-			return {"title": f"{t['name'].upper()} · GOAL", "rows": rows}
+			return self.with_poles(t, {"title": f"{t['name'].upper()} · GOAL", "rows": rows}, {})
 		if t.get("lever_only"):
 			prof = "not measured (" + ("its words give no lexicon on this model" if t.get("no_lexicon") else "made from a goal's character" if t.get("from_goal") else "no words on both sides") + ")"
 		elif t.get("goal"):
@@ -2034,8 +2043,10 @@ class LeverTable(QWidget):
 			rows.append(("lever", "not calibrated yet: moving the slider extracts it (~10-40 s)", theme.WARN))
 		if t.get("edited"):
 			rows.append(("definition", "edited by you · right-click: RESTORE DEFAULT", theme.AMBER))
-		rows.append(("controls", f"click or drag on the slider: set (steps of {self.STEP:g}) · wheel on the slider of the selected row: ±{self.STEP:g} · double-click the name: 0 · right-click: more", theme.DIM))
-		return {"title": t["name"].upper(), "rows": rows}
+		scales = {"your setting": {"span": self.range, "value": 0.0 if tid in self.pending else v * m, "mark": v}}
+		if not t.get("goal") and not t.get("lever_only") and (b is not None or c is not None):
+			scales["profile"] = {"span": self.measured_scale(), "ref": b if c is not None else None, "value": c if c is not None else b}
+		return self.with_poles(t, {"title": t["name"].upper(), "rows": rows}, scales)
 
 	def _emit_peek(self, x=None):
 		if x is not None:
@@ -2259,7 +2270,7 @@ class LeverTable(QWidget):
 		sub.setFont(theme.ui(8))
 		sub.setToolTipsVisible(True)
 		for h in self.hidden:
-			act = sub.addAction(f"{h['name'].upper()}   ·   {h.get('plus', '')} ↔ {h.get('minus', '')}")
+			act = sub.addAction(f"{h['name'].upper()}   ·   − {h.get('minus', '')} ↔ + {h.get('plus', '')}")
 			act.setData(("restore", h["id"]))
 			act.setToolTip("bring this default lever back (as edited, if you had edited it)")
 

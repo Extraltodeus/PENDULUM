@@ -854,7 +854,7 @@ class IrisView(QWidget):
 
 	def trait_card(self, tr):
 		fmt = lambda v: "—" if v is None else f"{v:+.2f}"
-		rows = [("", f"+ {tr.get('plus') or '?'}   ↔   − {tr.get('minus') or '?'}", theme.TEXT)] + ([("built from", tr["kind"], theme.MUTED)] if tr.get("kind") else [])
+		rows = [("", f"− {tr.get('minus') or '?'}   ↔   + {tr.get('plus') or '?'}", theme.TEXT)] + ([("built from", tr["kind"], theme.MUTED)] if tr.get("kind") else [])
 		vb, vn = tr.get("v_base"), tr.get("v_now")
 		meas = f"base {fmt(vb)}" + (f"   now {fmt(vn)}   ({'▲' if vn - (vb or 0) >= 0 else '▼'}{abs(vn - (vb or 0)):.2f})" if vn is not None else "")
 		rows.append(("measured", meas if vb is not None or vn is not None else "not profiled yet", theme.TEXT))
@@ -877,7 +877,13 @@ class IrisView(QWidget):
 			rows.append(("measured with −", ", ".join(self._words(tr["lex_minus"], 24)), theme.MUTED))
 		if tr.get("concepts"):
 			rows.append(("model concepts", " · ".join(tr["concepts"][:14]), theme.MUTED))
-		return {"title": tr["name"].upper(), "rows": rows}
+		seen = [abs(t[k]) for t in self.state.get("traits") or [] for k in ("v_base", "v_now") if t.get(k) is not None]
+		scales = {}
+		if vb is not None or vn is not None:
+			scales["measured"] = {"span": max(1.0, math.ceil(max(seen, default=0.0) * 2 - 1e-9) / 2), "ref": vb if vn is not None else None, "value": vn if vn is not None else vb}
+		if tr.get("layers"):
+			scales["lever"] = {"span": float(tr.get("range") or 1.5), "value": tr.get("applied") or 0.0, "mark": tr.get("setting") or 0.0}
+		return {"title": tr["name"].upper(), "rows": rows, "poles": (tr.get("minus") or "?", tr.get("plus") or "?"), "scales": scales}
 
 	def arm_point(self, th, inner):
 		for step in range(24, 2, -1):
@@ -1131,7 +1137,7 @@ class IrisView(QWidget):
 				p.setPen(theme.qc(theme.ACCENT2))
 				p.drawText(QPointF(xx, y), lev)
 			if k == self.hover:
-				sub = f"+ {tr.get('plus', '')}   − {tr.get('minus', '')}"
+				sub = f"− {tr.get('minus', '')}   + {tr.get('plus', '')}"
 				p.setPen(theme.qc(theme.MUTED))
 				p.drawText(QPointF(x, y + 14), sub)
 				reads = tr.get("reads")
@@ -1448,7 +1454,7 @@ class IrisView(QWidget):
 			self.lines_dirty = self.ov_dirty = True
 			self.traitHovered.emit(best)
 		tr = self.state["traits"][best] if 0 <= best < len(self.state["traits"]) else None
-		self.setToolTip(f"{tr['name']}: {tr.get('plus', '')} ↔ {tr.get('minus', '')}" if tr else self._tip_at(e.position()))
+		self.setToolTip(f"{tr['name']}: − {tr.get('minus', '')} ↔ + {tr.get('plus', '')}" if tr else self._tip_at(e.position()))
 
 	def over_card(self, pos):
 		return self.has_pin() and self.card_rect is not None and self.card_rect.adjusted(-2, -2, 2, 2).contains(pos)
