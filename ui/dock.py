@@ -11,6 +11,7 @@ EDGE_V = 0.3
 EDGE_H = 0.2
 FLOOR = 90
 REST = -1
+STACK_MIN = 30
 ZONE = 34
 WINDOW_ROWS = 3
 ROW_WORDS = ("TOP", "MIDDLE", "BOTTOM")
@@ -524,9 +525,28 @@ class Dock(QObject):
 		b, zone = hit
 		if zone in ("top", "bottom"):
 			slot = self.slot_with(b)
-			if len(slot) == 2 and a not in slot:
+			if len(slot) > 1 and a not in slot and not self.tall_ok(self.where(b)[0], slot + [a]):
 				return b, "center"
 		return hit
+
+	def low(self, key):
+		p = self.panels[key]
+		return max(p.minimumHeight(), p.minimumSizeHint().height())
+
+	def tall_ok(self, name, slot):
+		if name in self.cols:
+			return True
+		host = self.host_of(name)
+		win = self.host_win(host)
+		split = self.windows[host].split if host in self.windows else self.area
+		screen = win.screen()
+		if split is None or screen is None:
+			return True
+		others = [self.boxes[n] for n in self.host_rows(host) if n != name and not self.boxes[n].isHidden()]
+		room = split.height() + max(0, screen.availableGeometry().bottom() - win.frameGeometry().bottom())
+		room -= sum(max(b.minimumHeight(), b.minimumSizeHint().height()) + split.handleWidth() for b in others)
+		room -= max(0, self.boxes[name].height() - self.rows[name].height())
+		return sum(self.low(k) for k in slot) + 6 * (len(slot) - 1) <= room
 
 	def eventFilter(self, obj, e):
 		t = e.type()
@@ -688,11 +708,15 @@ class Dock(QObject):
 			return
 		before = before if before is not None else self.all_widths()
 		src = self.where(a)
+		tall = self.all_heights()
+		same = src is not None and b in self.slot_with(a)
 		if zone == "center":
 			if src is None:
 				return
 			sa, sb = self.slot_with(a), self.slot_with(b)
-			sa[sa.index(a)], sb[sb.index(b)] = b, a
+			ia, ib = sa.index(a), sb.index(b)
+			sa[ia], sb[ib] = b, a
+			tall[a], tall[b] = tall.get(b, 0), tall.get(a, 0)
 		else:
 			if src is not None:
 				self.slot_with(a).remove(a)
@@ -700,16 +724,16 @@ class Dock(QObject):
 				zone = "right" if zone in ("bottom", "right") else "left"
 			if zone in ("top", "bottom"):
 				slot = self.slot_with(b)
+				if not same:
+					tall[a] = tall[b] = tall.get(b, 0) / 2
 				slot.insert(slot.index(b) + (zone == "bottom"), a)
-				if len(slot) == 2 and "+".join(slot) not in self.stack_h:
-					QTimer.singleShot(0, lambda k=tuple(slot): self.halve(k))
 			else:
 				row, _i = self.where(b)
 				slots = self.slots[row]
 				i = next(i for i, s in enumerate(slots) if b in s)
 				slots.insert(i + (zone == "right"), [a])
 			self.prune()
-		self.layout_all(before)
+		self.layout_all(before, tall)
 		self.panels[a].show()
 		self.sync_boxes()
 		self.changed()
@@ -829,36 +853,70 @@ class Dock(QObject):
 			self.stacks[k] = c
 		for n, key in enumerate(slot):
 			c.insertWidget(n, self.panels[key])
-		h = self.stack_h.get("+".join(slot))
-		if h and len(h) == 2 and min(h) > 40:
-			c.setSizes(h)
-		else:
-			c.setSizes([1000, 1000])
+		h = self.saved_heights(slot)
+		c.setSizes([int(h[key]) or 1000 for key in slot] if h else [1000] * len(slot))
 		return c
 
-	def halve(self, k):
+	def saved_heights(self, slot):
+		h = self.stack_h.get("+".join(slot))
+		if not h or len(h) != len(slot) or not any(v >= STACK_MIN for v in h):
+			return None
+		return dict(zip(slot, h))
+
+	def all_heights(self):
+		out = {}
+		for slot in (s for slots in self.slots.values() for s in slots):
+			out.update(self.saved_heights(slot) or {})
+			out.update({k: self.panels[k].height() for k in slot if self.panels[k].isVisible()})
+		return out
+
+	def share(self, k, want, first=None):
 		c = self.stacks.get(k)
 		if c is None or not c.isVisible():
 			return
+		on = [key for key in k if not self.panels[key].isHidden()]
 		total = sum(c.sizes())
-		c.setSizes([total - total // 2, total // 2])
-		self.keep_heights(k)
+		if not on or total <= 0:
+			return
+		known = [want[key] for key in on if want.get(key, 0) >= STACK_MIN]
+		each = sum(known) / len(known) if known else 1.0
+		want = {key: want[key] if want.get(key, 0) >= STACK_MIN else each for key in on}
+		out = {}
+		if first in want and len(on) > 1 and known:
+			out[first] = min(want.pop(first), total - sum(self.low(key) for key in on if key != first))
+			out[first] = max(self.low(first), int(out[first]))
+		room = total - sum(out.values())
+		whole = sum(want.values())
+		out.update({key: int(room * v / whole) for key, v in want.items()})
+		out[next(key for key in reversed(on) if key in want)] += total - sum(out.values())
+		c.setSizes([out.get(key, 0) for key in k])
+		self.remember(k)
+		self.changed()
+
+	def remember(self, k):
+		c = self.stacks.get(k)
+		if c is None or not c.isVisible():
+			return
+		last = self.saved_heights(k) or {}
+		now = dict(zip(k, c.sizes()))
+		on = [key for key in k if not self.panels[key].isHidden()]
+		if all(now[key] >= STACK_MIN for key in on):
+			self.stack_h["+".join(k)] = [now[key] if key in on else last.get(key, 0) for key in k]
 
 	def keep_heights(self, k):
-		c = self.stacks.get(k)
-		if c is not None:
-			self.stack_h["+".join(k)] = c.sizes()
-			self.changed()
+		self.remember(k)
+		self.changed()
 
-	def layout_all(self, before=None):
+	def layout_all(self, before=None, tall=None):
 		old = dict(self.stacks)
+		tall = tall or self.all_heights()
 		placed = {}
 		for name, sp in self.rows.items():
 			holders = [self.panels[s[0]] if len(s) == 1 else self.stack_for(s) for s in self.slots[name]]
 			for n, h in enumerate(holders):
 				sp.insertWidget(n, h)
 			placed[name] = holders
-		live = {tuple(s) for slots in self.slots.values() for s in slots if len(s) == 2}
+		live = {tuple(s) for slots in self.slots.values() for s in slots if len(s) > 1}
 		for k, c in old.items():
 			if k in live:
 				continue
@@ -873,11 +931,14 @@ class Dock(QObject):
 		for name, sp in self.rows.items():
 			for n, (slot, h) in enumerate(zip(self.slots[name], placed[name])):
 				sp.setStretchFactor(n, max(self.stretch[k] for k in slot))
-				if len(slot) == 2:
+				if len(slot) > 1:
 					h.setVisible(any(not self.panels[k].isHidden() for k in slot))
 			self.fit_mins(name)
 			if before is not None:
 				self.keep_widths(name, placed[name], before.get(name) or {})
+		if before is not None:
+			for k in live - set(old):
+				QTimer.singleShot(0, lambda k=k, want=self.saved_heights(k) or tall: self.share(k, want))
 
 	def keep_widths(self, name, holders, before):
 		sp = self.rows[name]
@@ -1044,9 +1105,9 @@ class Dock(QObject):
 			a = m.addAction(f"MOVE {name} TO A NEW WINDOW")
 			a.setToolTip("opens an extra window and puts this panel in it")
 			a.triggered.connect(lambda _c=False, k=key: (m.close(), self.bring(k, self.add_window().key)))
-			if at is not None and len(self.slots[at[0]][at[1]]) == 2:
+			if at is not None and len(self.slots[at[0]][at[1]]) > 1:
 				u = m.addAction(f"UNSTACK {name}")
-				u.setToolTip("put it back in its own place, right of the other one\n(dragging its title onto the left or right edge of a panel does it too)")
+				u.setToolTip("put it back in its own place, right of the stack\n(dragging its title onto the left or right edge of a panel does it too)")
 				u.triggered.connect(lambda _c=False, k=key: (m.close(), self.unstack(k)))
 		m.addSeparator()
 		n = m.addAction("NEW WINDOW")
@@ -1082,13 +1143,14 @@ class Dock(QObject):
 		p = self.panels[key]
 		name, i = self.where(key)
 		slot = self.slots[name][i]
-		if len(slot) == 2:
+		if len(slot) > 1:
 			c = self.stacks[tuple(slot)]
 			was = not c.isHidden()
+			self.remember(tuple(slot))
+			want = self.saved_heights(slot) or {}
 			p.setVisible(on)
 			now = any(not self.panels[k].isHidden() for k in slot)
-			if on and min(c.sizes()) < 40:
-				c.setSizes([1000, 1000])
+			QTimer.singleShot(0, lambda k=tuple(slot): self.share(k, want, key if on else None))
 			if now != was:
 				p.setVisible(True)
 				self.place(name, c, now)
@@ -1131,9 +1193,8 @@ class Dock(QObject):
 			QTimer.singleShot(0, self.on_change)
 
 	def dump(self):
-		for k, c in self.stacks.items():
-			if c.isVisible() and min(c.sizes()) > 40:
-				self.stack_h["+".join(k)] = c.sizes()
+		for k in self.stacks:
+			self.remember(k)
 		geom = dict(self.float_geom)
 		for k, fw in self.floats.items():
 			if k in self.unplaced:
@@ -1165,7 +1226,7 @@ class Dock(QObject):
 		rows = {name: [] for name in self.rows}
 		for name in self.rows:
 			for s in d["rows"].get(name) or []:
-				s = [k for k in (s if isinstance(s, list) else []) if k in self.panels and k not in seen][:2]
+				s = [k for k in (s if isinstance(s, list) else []) if k in self.panels and k not in seen]
 				seen.update(s)
 				if s:
 					rows[name].append(s)
@@ -1191,7 +1252,7 @@ class Dock(QObject):
 				p.setVisible(k not in hidden)
 		for name in self.rows:
 			for slot in self.slots[name]:
-				if len(slot) == 2:
+				if len(slot) > 1:
 					self.stacks[tuple(slot)].setVisible(any(k not in hidden for k in slot))
 		for k in floating:
 			self.float_out(k, shown=k not in hidden)
