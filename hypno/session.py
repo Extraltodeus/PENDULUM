@@ -20,7 +20,7 @@ from engine.runtime import LORA, Engine
 from engine import stconvert, torchload
 from hypno import catalog
 from hypno import history as HI
-from hypno.buildtrace import BuildTrace
+from hypno.buildtrace import BuildTrace, LiveTrace
 from hypno import modelkey as MK
 from hypno import transfer as TF
 from hypno import presets as PS
@@ -2812,6 +2812,24 @@ class Session:
 		if not self.engine or not self.engine.loaded:
 			raise RuntimeError("load a model first")
 
+	def goal_live(self, kind, goal, what, **data):
+		return LiveTrace(lambda **d: self.trace(kind, **d), goal=goal["name"], goal_id=goal["id"], context=f"{what}: {goal['name']} · {self.info['name']}", **data)
+
+	def ask_goal(self, goal, judge, what, stop=None, on_row=None, **how):
+		total = len(list(GO.items(goal, GO.LANGS)))
+		with self.goal_live("goal", goal, what, strength=self.strengths.get(GO.lever_id(goal), 0.0), total=total, rows=[]) as live:
+			def seen(row):
+				row["model"] = self.info["name"]
+				live.data["rows"].append(row)
+				live.push()
+				if on_row:
+					on_row(len(live.data["rows"]) / max(total, 1))
+
+			res = GO.check(self.engine, judge, goal, self.system_prompt, stop=stop, on_row=seen, **how)
+			if res is not None:
+				live.end("done", **{k: res.get(k) for k in ("rows", "match", "sense", "vs_base", "pull")})
+		return res
+
 	def check_goal(self, gid, stop=None, compare=None):
 		self.need_model()
 		goal = self.goal(gid)
@@ -2820,17 +2838,9 @@ class Session:
 		vectors = self.active_vectors()
 		n = len(list(GO.items(goal, GO.LANGS)))
 		self.log(f"goal '{goal['name']}' on {self.info['name']}: asking {n} questions" + (" with the active levers" if self.active_vectors() else "") + (f" · judge {judge.name}" if judge else " · no judge: answers only"))
-		rows = []
-
-		def on_row(r):
-			r["model"] = self.info["name"]
-			rows.append(r)
-			self.emit("goal_row", {"goal": gid, "row": r})
-			self.emit("progress", {"task": f"goal:{gid}", "value": len(rows) / max(n, 1)})
-
 		self.resteer()
 		reader = self.goal_reader(goal, stop) if GO.read_settings(self.settings)["pull"] else None
-		res = GO.check(self.engine, judge, goal, self.system_prompt, stop=stop, on_row=on_row, vectors=vectors if compare and vectors else None, compare_base=compare and bool(vectors), reader=reader)
+		res = self.ask_goal(goal, judge, "goal check", stop, lambda v: self.emit("progress", {"task": f"goal:{gid}", "value": v}), vectors=vectors if compare and vectors else None, compare_base=compare and bool(vectors), reader=reader)
 		self.resteer()
 		return self.goal_result(goal, res) if res is not None else None
 
@@ -2903,12 +2913,10 @@ class Session:
 			self.strengths[lid] = s
 			self.apply_levers()
 			self.log(f"goal '{goal['name']}' on {self.info['name']}: trying the goal lever at {s:+.2f}" + (f" (guard ×{self.guard_scale:.2f})" if s and self.guard_scale < 0.999 else "") + "…")
-			res = GO.check(self.engine, judge, goal, self.system_prompt, stop=stop)
+			res = self.ask_goal(goal, judge, f"goal alignment, goal lever at {s:+.2f}", stop)
 			if res is None:
 				break
 			res.update(strength=s, scale=self.guard_scale, model=self.info["name"])
-			for r in res.get("rows") or []:
-				r["model"] = self.info["name"]
 			trials.append(res)
 			self.emit("goal_trial", _jsonable({"goal": gid, **res}))
 			self.emit("progress", {"task": f"goal:{gid}", "value": (i + 1) / len(steps)})
@@ -2964,7 +2972,7 @@ class Session:
 			stopped = True
 			seek = 0.0
 		self.emit("goal_scan", _jsonable({"goal": gid, "scan": scan, "done": True}))
-		self.trace("goal_scan", context=f"goal alignment by reading: {goal['name']} · {self.info['name']}", goal=goal["name"], scan=scan, mode=mode)
+		self.trace("goal_scan", context=f"goal alignment by reading: {goal['name']} · {self.info['name']}", goal=goal["name"], goal_id=gid, scan=scan, mode=mode)
 		trials = []
 		best = None
 		if mode == "read_judge" and seek > 0:
@@ -2975,14 +2983,12 @@ class Session:
 				self.strengths[lid] = s
 				self.apply_levers()
 				self.log(f"goal '{goal['name']}' on {self.info['name']}: the judge checks the goal lever at {s:+.2f}" + (f" (guard ×{self.guard_scale:.2f})" if self.guard_scale < 0.999 else "") + "…")
-				res = GO.check(self.engine, judge, goal, self.system_prompt, stop=stop, reader=self.goal_reader(goal, stop))
+				res = self.ask_goal(goal, judge, f"goal alignment, goal lever at {s:+.2f}", stop, reader=self.goal_reader(goal, stop))
 				self.resteer()
 				if res is None:
 					stopped = True
 					break
 				res.update(strength=s, scale=self.guard_scale, model=self.info["name"])
-				for r in res.get("rows") or []:
-					r["model"] = self.info["name"]
 				trials.append(res)
 				self.emit("goal_trial", _jsonable({"goal": gid, **res}))
 				self.emit("progress", {"task": f"goal:{gid}", "value": min(1.0, (len(scan) + j + 1) / total)})
@@ -3164,7 +3170,13 @@ class Session:
 		room = self.train_room()
 		if torchload.train_plan(need, {i: v + 2**29 for i, v in room.items()}) is None:
 			raise RuntimeError(self.train_short(need, room))
-		pairs, match = self.teach(goal, cfg, stop)
+		with self.goal_live("train", goal, "goal training", answers=[], steps=[]) as live:
+			done = self.train_goal(goal, lid, trait, cfg, layers, source, live, stop)
+		return self.check_goal(gid, stop) if done else None
+
+	def train_goal(self, goal, lid, trait, cfg, layers, source, live, stop=None):
+		gid = goal["id"]
+		pairs, match = self.teach(goal, cfg, stop, live)
 		if not pairs:
 			return None
 		t = time.time()
@@ -3181,6 +3193,9 @@ class Session:
 				self.emit("progress", {"task": f"goal:{gid}", "value": 0.25 + 0.65 * (i + 1) / n})
 				if i % 10 == 0 or i == n - 1:
 					self.emit("goal_step", {"goal": gid, "step": i + 1, "steps": n, "ce": ce, "kl": kl})
+					live.data["steps"].append([i + 1, float(ce), float(kl)])
+					live.data["step_total"] = n
+					live.push()
 
 			out = OPT.distill(model, pairs, lambda p: prompt_ids[p], kl_ids, layers, cfg, stop=stop, on_step=on_step)
 		finally:
@@ -3196,9 +3211,13 @@ class Session:
 		lever["trained"] = {"steps": cfg["steps"], "lam": cfg["lam"], "layers": cfg["layers"], "carrier": cfg["carrier"], "rank": cfg["rank"] if cfg["carrier"] != "vector" else None, "ce": hist[-1][0], "kl_train": hist[-1][1], "seconds": round(time.time() - t, 1), "pairs": len(pairs), "teacher_match": match}
 		if source:
 			lever["transferred"] = {"from": os.path.basename(source), "how": "trained on its weights"}
-		return self.settle_goal(goal, lid, lever, pairs, f"{what} trained in {time.time() - t:.0f} s", ": the LoRA carrier learns this kind of goal better" if cfg["carrier"] == "vector" else ": try more steps or more preservation", stop)
+		return self.settle_goal(goal, lid, lever, pairs, f"{what} trained in {time.time() - t:.0f} s", ": the LoRA carrier learns this kind of goal better" if cfg["carrier"] == "vector" else ": try more steps or more preservation", live)
 
-	def teach(self, goal, cfg, stop=None):
+	def show_answers(self, live, pairs, **more):
+		live.data.update(answers=[{"key": p.get("key"), "prompt": p["prompt"], "text": p.get("text", ""), "score": p.get("score") if p.get("key") else None} for p in pairs], **more)
+		live.push()
+
+	def teach(self, goal, cfg, stop, live):
 		gid = goal["id"]
 		pick_on = int(cfg.get("draws") or 0) > int(cfg["samples"]) and bool(self.coh_settings()["judge"])
 		key = self.teach_key(goal, cfg)
@@ -3206,6 +3225,7 @@ class Session:
 		if pairs:
 			self.log(f"goal '{goal['name']}': reusing the {len(pairs)} teaching answers of the previous training (same goal, model and answer options)")
 			kept = [p["score"] for p in pairs if p.get("key")]
+			self.show_answers(live, pairs, reused=True, scored=bool(pick), answer_total=len(pairs))
 		else:
 			self.engine.set_steering(None)
 			variants = {c["q"]: GO.rephrase(self.engine, c["q"], stop=stop) for c in goal.get("custom") or []}
@@ -3216,7 +3236,7 @@ class Session:
 			pick = GO.picker(judge) if judge is not None else None
 			self.engine.set_steering(None)
 			self.log(f"goal '{goal['name']}': the character answers {len(items)} prompts to teach the goal lever" + (f" (the judge keeps its best {cfg['samples']} of {cfg['draws']} answers to each identity question)" if pick else "") + "…")
-			pairs = OPT.teacher(self.engine, items, GO.system(goal), cfg, stop, on_progress=lambda v: self.emit("progress", {"task": f"goal:{gid}", "value": 0.2 * v}), pick=pick)
+			pairs = OPT.teacher(self.engine, items, GO.system(goal), cfg, stop, on_progress=lambda v: self.emit("progress", {"task": f"goal:{gid}", "value": 0.2 * v}), pick=pick, on_pairs=lambda got: self.show_answers(live, got, scored=pick is not None, answer_total=len(items) * cfg["samples"]))
 			if not pairs:
 				self.resteer()
 				return None, None
@@ -3253,7 +3273,12 @@ class Session:
 		self.ensure_band(stop)
 		self.log(f"goal '{goal['name']}': reusing the {GO.carrier_name(lever)} trained on {offer['model']} (its file there is only copied); {self.info['name']} writes its own teaching answers to measure it")
 		cfg = {**OPT.DEFAULTS, **(self.settings.get("optimize") or {})}
-		pairs, _match = self.teach(goal, cfg, stop)
+		with self.goal_live("train", goal, f"goal training reused from {offer['model']}", answers=[], steps=[]) as live:
+			done = self.reuse_training(goal, lid, lever, offer, cfg, live, stop)
+		return self.check_goal(gid, stop) if done else None
+
+	def reuse_training(self, goal, lid, lever, offer, cfg, live, stop=None):
+		pairs, _match = self.teach(goal, cfg, stop, live)
 		if not pairs:
 			return None
 		check(stop)
@@ -3265,9 +3290,9 @@ class Session:
 				shutil.copyfileobj(src, dst)
 			lever["lora"] = dict(lever["lora"], file=fname)
 		lever["transferred"] = {"from": offer["model"], "how": "reused as it is", "closed": offer["closed"], "kl": offer["kl"]}
-		return self.settle_goal(goal, lid, lever, pairs, f"{GO.carrier_name(lever)} of {offer['model']} measured on {self.info['name']}", ": TRAIN it on this model instead", stop)
+		return self.settle_goal(goal, lid, lever, pairs, f"{GO.carrier_name(lever)} of {offer['model']} measured on {self.info['name']}", ": TRAIN it on this model instead", live)
 
-	def settle_goal(self, goal, lid, lever, pairs, done, hint, stop=None):
+	def settle_goal(self, goal, lid, lever, pairs, done, hint, live):
 		gid = goal["id"]
 		self.levers[lid] = lever
 		full = LV.unit_vectors(lever)
@@ -3288,8 +3313,9 @@ class Session:
 			self.log(f"goal '{goal['name']}': the {GO.carrier_name(lever)} did not take" + (f", it closes only {closed:.0%} of the gap" if closed is not None and closed < 0.15 else "") + (f", it drifts on neutral text (KL {lever['kl']:.2f})" if lever["kl"] > 0.5 else "") + hint, "warn")
 		self.log(f"goal '{goal['name']}': {done}" + (f", closes {closed:.0%} of the gap to the character" if closed is not None else "") + (f" ({moved['closed']:.0%} on {moved['from']})" if moved.get("closed") is not None else "") + f" · KL on neutral text {lever['kl']:.2f}" + (f" · reads as: {' '.join(s.strip() for s in lever['reads_as'][:6])}" if lever["reads_as"] else ""), "ok")
 		self.emit("goal_optimized", _jsonable({"goal": gid, "lever": lid, "closed": closed, "kl": lever["kl"], "layers": lever["layers"], "trained": lever.get("trained") or {}, "transferred": lever.get("transferred")}))
+		live.end("done", what=done, closed=closed, kl=lever["kl"], layers=lever["layers"])
 		self.apply_levers()
-		return self.check_goal(gid, stop)
+		return True
 
 	def teach_key(self, goal, cfg):
 		data = {"goal": {k: goal.get(k) for k in GO.KEYS + ("custom",)}, "system": GO.system(goal), "cfg": {k: cfg.get(k) for k in ("samples", "draws", "max_tokens", "topk")}, "judge": os.path.basename(self.coh_settings()["judge"] or "")}

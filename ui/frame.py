@@ -1,9 +1,18 @@
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
 
 EDGE = 5
 SHAPES = {Qt.Edge.LeftEdge: Qt.CursorShape.SizeHorCursor, Qt.Edge.RightEdge: Qt.CursorShape.SizeHorCursor, Qt.Edge.TopEdge: Qt.CursorShape.SizeVerCursor, Qt.Edge.BottomEdge: Qt.CursorShape.SizeVerCursor, Qt.Edge.LeftEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeFDiagCursor, Qt.Edge.RightEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeFDiagCursor, Qt.Edge.RightEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeBDiagCursor, Qt.Edge.LeftEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeBDiagCursor}
+
+
+def saved_pair(v):
+	return v if isinstance(v, list) and len(v) == 2 and all(type(x) is int and x > 0 for x in v) else None
+
+
+def first_size(widget, saved, default):
+	room = widget.screen().availableGeometry().size() - QSize(40, 60)
+	return (QSize(*saved) if saved_pair(saved) else default).boundedTo(room)
 
 
 class EdgeFilter(QObject):

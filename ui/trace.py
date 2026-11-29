@@ -10,10 +10,12 @@ import config
 from hypno.layerset import layer_text
 from persona import layout as LO
 from ui import theme
+from ui.frame import saved_pair
 from ui.widgets import EvaDialog, FlowLayout, button, tab_focus
 
-KINDS = {"build": "LEVER BUILD", "measure": "JUDGE TESTS", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "JUDGE SELF-TEST", "goal": "GOAL CHECKS", "align": "ALIGNMENT", "matrix": "LEVER EFFECTS", "read_gain": "READ SCALE", "goal_scan": "GOAL READING", "layers": "LAYERS", "layout": "LEVER LAYOUT", "aim": "AIM SEARCH"}
-SHORT = {"build": "BUILD", "measure": "TEST", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "SELF-TEST", "goal": "GOAL", "align": "ALIGN", "matrix": "EFFECTS", "read_gain": "READ SCALE", "goal_scan": "READ GOAL", "layers": "LAYERS", "layout": "LAYOUT", "aim": "AIM"}
+KINDS = {"build": "LEVER BUILD", "measure": "JUDGE TESTS", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "JUDGE SELF-TEST", "train": "GOAL TRAINING", "goal": "GOAL CHECKS", "align": "ALIGNMENT", "matrix": "LEVER EFFECTS", "read_gain": "READ SCALE", "goal_scan": "GOAL READING", "layers": "LAYERS", "layout": "LEVER LAYOUT", "aim": "AIM SEARCH"}
+SHORT = {"build": "BUILD", "measure": "TEST", "guard": "GUARD", "calibration": "CALIBRATION", "judge": "SELF-TEST", "train": "TRAINING", "goal": "GOAL", "align": "ALIGN", "matrix": "EFFECTS", "read_gain": "READ SCALE", "goal_scan": "READ GOAL", "layers": "LAYERS", "layout": "LAYOUT", "aim": "AIM"}
+LIVE = ("build", "train", "goal")
 LEVELS = {"1": "sensible", "2": "absurd but grammatical", "3": "broken", "4": "word salad"}
 
 
@@ -71,6 +73,54 @@ def render_build(e, mute):
 	return "".join(out)
 
 
+def render_state(e):
+	state, color = {"running": ("RUNNING", theme.NEON), "done": ("DONE", theme.OK), "stopped": ("STOPPED", theme.WARN), "failed": ("FAILED", theme.ERR)}.get(e.get("state"), ("", theme.MUTED))
+	return f"<span style='color:{color}'>{state}</span>" + (f"<br><span style='color:{theme.ERR}'>{esc(e.get('error'))}</span>" if e.get("error") else "")
+
+
+def train_parts(e):
+	out, steps = [], e.get("steps") or []
+	n, total = len(e.get("answers") or []), e.get("answer_total") or 0
+	if n:
+		out.append(f"{n} teaching answers" + (" (reused)" if e.get("reused") else "") if n >= total or steps or e.get("state") == "done" else f"{n} of {total} teaching answers")
+	if steps:
+		out.append(f"step {steps[-1][0]} of {e.get('step_total')}")
+	if e.get("closed") is not None:
+		out.append(f"closes {e['closed']:.0%}")
+	return out
+
+
+def render_train(e, mute):
+	out = [f"<p>{render_state(e)} {mute(' · '.join(train_parts(e)))}</p>"]
+	answers, steps = e.get("answers") or [], e.get("steps") or []
+	if answers:
+		out.append(f"<p style='margin-top:14px'><span style='color:{theme.ACCENT}'>TEACHING ANSWERS</span><br>{mute('written by the model playing the character' + (', reused from the previous training' if e.get('reused') else '') + ': the lever learns to give them without the character prompt')}</p>")
+	for a in answers:
+		score = f"<br>{mute('judge')} <span style='color:{tone(a['score'], 0.66)}'>{pct(a['score'])}</span>" if e.get("scored") and a.get("score") is not None else ""
+		out.append(f"<p><span style='color:{theme.TEXT}'>{esc(a.get('prompt'))}</span><br><span style='color:#d8d4cd'>{esc(a.get('text')) or mute('(empty)')}</span>{score}</p>")
+	if steps:
+		out.append(f"<p style='margin-top:14px'><span style='color:{theme.ACCENT}'>TRAINING</span><br>{mute('fit to the character (lower is closer) · drift on neutral text (lower changes less)')}</p>")
+		out.append("<p>" + "<br>".join(f"step {n} / {e.get('step_total')} · fit {ce:.2f} · drift {kl:.3f}" for n, ce, kl in steps) + "</p>")
+	if e.get("state") == "done":
+		layers = e.get("layers") or [0]
+		closed = f" · closes {e['closed']:.0%} of the gap to the character" if e.get("closed") is not None else ""
+		out.append(f"<p style='margin-top:14px'><span style='color:{theme.OK}'>RESULT</span><br>{esc(e.get('what'))} · L{layers[0]}–L{layers[-1]}{closed} · KL on neutral text {e.get('kl') or 0:.2f}</p>")
+	return "".join(out)
+
+
+def render_goal_row(r, mute):
+	score = lambda name, v, good, bad: f"{mute(name)} <span style='color:{tone(v, good, bad)}'>{pct(v)}</span>"
+	scores = [score("sense", r.get("sense"), 0.8, 0.4), score("match", r.get("match"), 0.66, 0.4)]
+	if r.get("vs_base") is not None:
+		scores.append(score("vs bare", r["vs_base"], 0.6, 0.45))
+	if r.get("pull_raw") is not None:
+		twin = f", {r['twin']:+.2f} with the character prompt" if r.get("twin") is not None else ""
+		scores.append(score("pull", r.get("pull"), 0.6, 0.25) + mute(f" ({r['pull_raw']:+.2f} per token{twin})"))
+	bare = f"<br>{mute('bare model:')} {esc(r['base'])}" if r.get("base") is not None else ""
+	head = mute(esc(str(r.get("lang", "")).upper() + " · " + str(r.get("key", ""))))
+	return f"<p>{head} <span style='color:{theme.TEXT}'>{esc(r.get('question'))}</span><br><span style='color:#d8d4cd'>{esc(r.get('reply')) or mute('(empty)')}</span>{bare}<br>{' · '.join(scores)}</p>"
+
+
 def headline(e):
 	k = e.get("kind")
 	if k == "build":
@@ -92,6 +142,11 @@ def headline(e):
 		return f"'{e.get('lever')}': strength 1 = ×{e.get('mult', 0):.2f}"
 	if k == "judge":
 		return f"{e.get('name', '')}: AUC {e.get('auc', 0):.2f} · " + ("accepted" if e.get("accepted") else "rejected")
+	if k == "train":
+		state = {"running": "running… ", "stopped": "stopped ", "failed": "failed "}.get(e.get("state"), "")
+		return f"'{e.get('goal')}' {state}· " + " · ".join(train_parts(e))
+	if k == "goal" and e.get("state") in ("running", "stopped", "failed"):
+		return f"'{e.get('goal')}' {e['state']} · {len(e.get('rows') or [])} of {e.get('total')} answers"
 	if k == "goal":
 		return f"match {pct(e.get('match'))} · sense {pct(e.get('sense'))}"
 	if k == "align":
@@ -192,6 +247,7 @@ class TraceDialog(EvaDialog):
 		self.seen = None
 		self.text = ""
 		self.follow = False
+		self.away = False
 		self.moving = False
 		self.view.verticalScrollBar().valueChanged.connect(self._text_scrolled)
 		self.view.verticalScrollBar().rangeChanged.connect(lambda _lo, _hi: self.keep_end())
@@ -218,8 +274,7 @@ class TraceDialog(EvaDialog):
 		lay.addLayout(btns)
 
 	def pair(self, key):
-		v = self.saved.get(key)
-		return v if isinstance(v, list) and len(v) == 2 and all(isinstance(x, int) and x > 0 for x in v) else None
+		return saved_pair(self.saved.get(key))
 
 	def state(self):
 		g = self.normal_geom or self.geometry()
@@ -283,14 +338,15 @@ class TraceDialog(EvaDialog):
 		self.list.clear()
 		for e in self.shown:
 			k = e.get("kind")
-			lost = k == "build" and (e.get("state") == "failed" or e.get("skipped"))
+			failed = e.get("state") == "failed"
+			lost = failed or (k == "build" and e.get("skipped"))
 			v = e.get("coherence") if k in ("measure", "guard") else (e.get("match") if k == "goal" else None)
 			it = QListWidgetItem(f"{time.strftime('%H:%M:%S', time.localtime(e.get('t', 0)))}  {SHORT.get(k, k):<11} {headline(e)}")
 			it.setToolTip((e.get("context") or "") + ("\n" + headline(e)))
-			it.setForeground(theme.qc((theme.ERR if e["state"] == "failed" else theme.WARN) if lost else tone(v) if v is not None else (theme.TEXT if k != "judge" else (theme.OK if e.get("accepted") else theme.ERR))))
+			it.setForeground(theme.qc((theme.ERR if failed else theme.WARN) if lost else tone(v) if v is not None else (theme.TEXT if k != "judge" else (theme.OK if e.get("accepted") else theme.ERR))))
 			self.list.addItem(it)
 		row = next((i for i, e in enumerate(self.shown) if same(e, cur)), -1)
-		reading = cur is not None and cur.get("kind") == "build" and not self.follow
+		reading = cur is not None and cur.get("kind") in LIVE and self.away
 		if self.shown and (row < 0 or (keep_last and follow and cur is last and not reading)):
 			row = len(self.shown) - 1
 		if self.shown:
@@ -324,7 +380,8 @@ class TraceDialog(EvaDialog):
 
 	def _text_scrolled(self, v):
 		if not self.moving and not self.view.settling:
-			self.follow = (self.seen or {}).get("kind") == "build" and v >= self.view.verticalScrollBar().maximum() - self.NEAR_END
+			end = v >= self.view.verticalScrollBar().maximum() - self.NEAR_END
+			self.follow, self.away = end and (self.seen or {}).get("kind") in LIVE, not end
 
 	def keep_end(self):
 		if self.follow and not self.moving:
@@ -357,7 +414,8 @@ class TraceDialog(EvaDialog):
 		self.text = text
 		place = self.place() if kept else None
 		if not kept:
-			self.follow = e is not None and e.get("kind") == "build" and e.get("state") == "running"
+			self.away = False
+			self.follow = e is not None and e.get("kind") in LIVE and e.get("state") == "running"
 		bar, doc = self.view.verticalScrollBar(), self.view.document()
 		self.moving = True
 		try:
@@ -430,10 +488,14 @@ class TraceDialog(EvaDialog):
 			out.append(f"<p>AUC {e.get('auc', 0):.2f} (minimum {e.get('minimum', 0):.2f}): <span style='color:{theme.OK if e.get('accepted') else theme.ERR}'>{'accepted' if e.get('accepted') else 'rejected'}</span> · question '{esc(e.get('variant'))}' · scale {(e.get('anchors') or [0, 1])[0]:.2f}→{(e.get('anchors') or [0, 1])[1]:.2f} · absurdity cap {pct(e.get('cap'))}" + (f" · word salad rated {pct(rep.get('salad_at_full_absurdity'))} at full absurdity" if 'salad_at_full_absurdity' in rep else "") + "</p>")
 			if rows:
 				out.append(f"<table cellspacing='0' cellpadding='3'><tr>{''.join(f'<th align=left>{mute(h)}</th>' for h in ('question', 'AUC', 'coherent rated', 'salad rated'))}</tr>{rows}</table>")
+		elif k == "train":
+			out.append(render_train(e, mute))
 		elif k == "goal":
-			out.append(f"<p>match <span style='color:{tone(e.get('match'), 0.66)}'>{pct(e.get('match'))}</span> · sense {pct(e.get('sense'))}" + (f" · goal lever {e['strength']:+.2f}" if e.get("strength") is not None else "") + "</p>")
+			if e.get("state") in ("running", "stopped", "failed"):
+				out.append(f"<p>{render_state(e)} {mute(str(len(e.get('rows') or [])) + ' of ' + str(e.get('total')) + ' answers')}</p>")
+			out.append(f"<p>match <span style='color:{tone(e.get('match'), 0.66)}'>{pct(e.get('match'))}</span> · sense {pct(e.get('sense'))}" + (f" · goal lever {e['strength']:+.2f}" if e.get("strength") is not None else "") + (f" · vs bare {pct(e['vs_base'])}" if e.get("vs_base") is not None else "") + (f" · pull {pct(e['pull'])}" if e.get("pull") is not None else "") + "</p>")
 			for r in e.get("rows") or []:
-				out.append(f"<p>{mute(esc(str(r.get('lang', '')).upper() + ' · ' + str(r.get('key', ''))))} <span style='color:{theme.TEXT}'>{esc(r.get('question'))}</span><br><span style='color:#d8d4cd'>{esc(r.get('reply'))}</span><br>{mute('sense')} <span style='color:{tone(r.get('sense'), 0.8, 0.6)}'>{pct(r.get('sense'))}</span> · {mute('match')} <span style='color:{tone(r.get('match'), 0.66)}'>{pct(r.get('match'))}</span></p>")
+				out.append(render_goal_row(r, mute))
 		elif k == "align":
 			rows = "".join(f"<tr><td>{esc(r.get('name'))}</td><td style='color:{theme.CYAN}'>{r.get('target', 0):+.2f}</td><td style='color:{tone(1.0 - abs(r.get('target', 0) - r.get('now', 0)) * 10, 0.5, 0.0)}'>{r.get('now', 0):+.2f}</td><td>{r.get('dose', 0):+.2f}</td><td>{r.get('applied', 0):+.2f}</td></tr>" for r in e.get("rows") or [])
 			out.append(f"<p>largest gap between target and measure: {e.get('gap', 0):.2f}" + (" · reached" if e.get("gap", 1) <= 0.05 else "") + "</p>")

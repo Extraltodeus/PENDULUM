@@ -53,7 +53,8 @@ TRACE_LINKS = (
 	("guard", ("guard",), re.compile(r"checking coherence|^coherence \d|levers only lowered|^blame:|^worst lever:|^INDIVIDUAL: (checking|coherence)|^scaling the levers|coherence guard cut|^JUDGE: (checking|coherence)", re.I)),
 	("calibration", ("calibration",), re.compile(r"^calibrating '|strength 1 = ", re.I)),
 	("judge", ("judge",), re.compile(r"^judge (ready|rejected)|rates word salad", re.I)),
-	("goal", ("goal",), re.compile(r"^goal '.*': (asking|match|goal lever)", re.I)),
+	("train", ("train",), re.compile(r"^goal '.*': (the character answers|the kept teaching|reusing the|training the|training on)", re.I)),
+	("goal", ("goal",), re.compile(r"^goal '.*': (match|goal lever)|^goal '.*: (asking|trying the goal lever|the judge checks)", re.I)),
 	("align", ("align",), re.compile(r"^aligning|^round \d+:|^targets (partly )?reached|closest result was round", re.I)),
 	("matrix", ("matrix",), re.compile(r"^measuring what '", re.I)),
 )
@@ -2511,10 +2512,15 @@ class MainWindow(Frameless, QMainWindow):
 		mm = pick_mmproj(self.model_path(), config.load_settings().get("mmproj")) if loaded else ""
 		why = "" if mm else ("load a model first: its mmproj*.gguf (next to it) lets it see images" if not loaded else "this model has no mmproj*.gguf next to it: it cannot see images")
 		from persona.imagewords import PROMPT
-		dlg = TraitDialog(self, t, mode, {"mmproj": os.path.basename(mm) if mm else "", "why": why, "prompt": PROMPT, "link": bool(self.ui.get("image_link", False))})
+		dlg = TraitDialog(self, t, mode, {"mmproj": os.path.basename(mm) if mm else "", "why": why, "prompt": PROMPT, "link": bool(self.ui.get("image_link", False))}, self.ui.get("trait_win"))
 		self.trait_dlg = dlg
 		try:
-			if not dlg.exec():
+			done = dlg.exec()
+			g = dlg.normalGeometry() if dlg.isMaximized() else dlg.geometry()
+			if self.ui.get("trait_win") != [g.width(), g.height()]:
+				self.ui["trait_win"] = [g.width(), g.height()]
+				self.save_ui()
+			if not done:
 				return None
 			if dlg.kind() in ("images", "both") and bool(self.ui.get("image_link", False)) != dlg.img_link.isChecked():
 				self.ui["image_link"] = dlg.img_link.isChecked()
@@ -2877,6 +2883,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.goals_dlg.delete.connect(self.delete_goal)
 			self.goals_dlg.stop.connect(self.cancel)
 			self.goals_dlg.as_lever.connect(self.goal_as_lever)
+			self.goals_dlg.trace_wanted.connect(self.open_goal_trace)
 		self.goals_dlg.set_judge(self.judge_state, config.load_settings()["coherence"].get("judge", ""))
 		self.goals_dlg.set_busy(str(self.busy or "").startswith("goal_"))
 		self.goals_dlg.set_sources(self.goal_sources())
@@ -3252,12 +3259,22 @@ class MainWindow(Frameless, QMainWindow):
 
 	def open_trace_at(self, family, t):
 		kinds = next((k for f, k, _rx in TRACE_LINKS if f == family), ())
-		after = [e for e in self.traces if e.get("kind") in kinds and t - 1.0 <= e.get("t", 0) <= t + 1800]
+		mine = [e for e in self.traces if e.get("kind") in kinds]
+		within = [e for e in mine if e.get("start") and e["start"] - 1.0 <= t and (e.get("state") == "running" or t <= e.get("t", 0) + 1.0)]
+		after = [max(within, key=lambda e: e["start"])] if within else [e for e in mine if t - 1.0 <= e.get("t", 0) <= t + 1800]
 		if not after:
 			self.log.add("not in TRACE yet: the check is still running (TRACE keeps the events of this run only)", "warn")
 			return
 		self.open_trace()
 		self.trace_dlg.focus(min(after, key=lambda e: e.get("t", 0)))
+
+	def open_goal_trace(self, gid):
+		e = next((e for e in reversed(self.traces) if gid and e.get("goal_id") == gid), None)
+		if e is None:
+			self.goals_dlg.set_status("nothing in TRACE for this goal yet (it keeps what happens while the app is open)", theme.MUTED)
+			return
+		self.open_trace()
+		self.trace_dlg.focus(e)
 
 	def dispatch(self, kind, p):
 		if kind == "trace":
@@ -3588,10 +3605,6 @@ class MainWindow(Frameless, QMainWindow):
 			self.refresh_iris()
 			return
 		lid = "goal_" + p.get("goal", "")
-		if kind == "goal_row":
-			if dlg is not None and p["goal"] == dlg.current:
-				dlg.add_row(p["row"])
-			return
 		if kind == "goal_scan":
 			if dlg is not None:
 				dlg.set_scan(p)
@@ -3603,8 +3616,6 @@ class MainWindow(Frameless, QMainWindow):
 				dlg.add_trial(p)
 			return
 		if kind == "goal_result":
-			name = next((g.get("name") for g in self.goal_defs if g.get("id") == p.get("goal")), p.get("goal"))
-			self.add_trace({"kind": "goal", "t": time.time(), "context": f"goal check: {name}" + (f" · {p['model']}" if p.get("model") else ""), "match": p.get("match"), "sense": p.get("sense"), "strength": p.get("strength"), "rows": p.get("rows") or []})
 			sc = self.goal_scores.setdefault(lid, {})
 			sc["now"] = p.get("match")
 			if not p.get("strength") and p.get("match") is not None:

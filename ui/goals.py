@@ -1,10 +1,9 @@
-import html
 import os
 import time
 
 from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QPen, QTextCursor
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QVBoxLayout, QWidget
 
 from persona import goals as GO
 from persona import optimize as OPT
@@ -45,15 +44,6 @@ def score_color(v, good=0.66, bad=0.4):
 	if eva.on():
 		return theme.PHOSPHOR if v >= good else (theme.AMBER if v >= bad else theme.ALARM)
 	return theme.OK if v >= good else (theme.WARN if v >= bad else theme.ERR)
-
-
-def pull_tip(r):
-	if r.get("pull_raw") is None:
-		return ""
-	text = f"log-probability of the target per token: {r['pull_raw']:+.2f} with the levers"
-	if r.get("twin") is not None:
-		text += f", {r['twin']:+.2f} with the character prompt (bare model = 0)"
-	return html.escape(text)
 
 
 def tip_edit(text="", hint=""):
@@ -278,6 +268,7 @@ class GoalsDialog(EvaDialog):
 	delete = Signal(str)
 	stop = Signal()
 	as_lever = Signal(str)
+	trace_wanted = Signal(str)
 
 	def __init__(self, goals, parent=None):
 		super().__init__(parent)
@@ -496,18 +487,18 @@ class GoalsDialog(EvaDialog):
 		self.status = QLabel("")
 		self.status.setFont(theme.mono(8.5, True))
 		self.status.setWordWrap(True)
-		lay_low.addWidget(self.status)
+		self.b_trace = button("TRACE", "what this goal wrote last, as it comes: its teaching answers, its training and the answers of its checks (Ctrl+T opens TRACE too)")
+		self.b_trace.clicked.connect(lambda: self.trace_wanted.emit(self.current))
+		line = QHBoxLayout()
+		line.addWidget(self.status, 1)
+		line.addWidget(self.b_trace, 0, Qt.AlignmentFlag.AlignTop)
+		lay_low.addLayout(line)
 		self.trials_label = QLabel("")
 		self.trials_label.setFont(theme.mono(8))
 		self.trials_label.setWordWrap(True)
 		self.trials_label.setStyleSheet(f"color: {theme.MUTED};")
 		lay_low.addWidget(self.trials_label)
-		self.rows = []
-		self.view = QTextBrowser()
-		self.view.setOpenLinks(False)
-		self.view.setFont(theme.mono(8))
-		self.view.setMinimumHeight(80)
-		lay_low.addWidget(self.view, 1)
+		lay_low.addStretch(1)
 		self.set_goals(self.goals)
 		self.set_judge({"state": "off"}, "")
 		self._enable()
@@ -555,7 +546,6 @@ class GoalsDialog(EvaDialog):
 		self.current = new["id"]
 		self.name.setText(name)
 		self.saved.emit(new)
-		self.set_rows([])
 		self.trials = []
 		self.trials_label.setText("")
 		self.set_status(f"copy saved as {name}: the original stays as it was", theme.OK)
@@ -592,7 +582,6 @@ class GoalsDialog(EvaDialog):
 		self.setStyleSheet(theme.STYLE)
 		theme.refont(self)
 		self.fit_margins()
-		self.render()
 		self.update()
 
 	def values(self):
@@ -631,7 +620,6 @@ class GoalsDialog(EvaDialog):
 			self.saved.emit(v)
 		self.current = v["id"]
 		self._select(self.current)
-		self.set_rows([])
 		self.trials = []
 		self.scan = []
 		self.trials_label.setText("")
@@ -699,7 +687,6 @@ class GoalsDialog(EvaDialog):
 			self.saved.emit(v)
 		self.current = v["id"]
 		self._select(self.current)
-		self.set_rows([])
 		self.trials = []
 		self.trials_label.setText("")
 		self._t_step = None
@@ -723,7 +710,6 @@ class GoalsDialog(EvaDialog):
 		for e in self.fields.values():
 			e.clear()
 		self.qa.set_items([])
-		self.set_rows([])
 		self.status.setText("")
 		self.trials_label.setText("")
 		self._enable()
@@ -757,7 +743,6 @@ class GoalsDialog(EvaDialog):
 		for k, e in self.fields.items():
 			e.setPlainText(g.get(k) or "")
 		self.qa.set_items(g.get("custom") or [])
-		self.set_rows([])
 		self.status.setText("")
 		self.trials_label.setText("")
 		self._enable()
@@ -877,34 +862,8 @@ class GoalsDialog(EvaDialog):
 		self.status.setText(text)
 		self.status.setStyleSheet(f"color: {color or theme.TEXT};")
 
-	def add_row(self, row):
-		self.rows.append(row)
-		self.render()
-
-	def set_rows(self, rows):
-		self.rows = list(rows)
-		self.render()
-
-	def render(self):
-		if not self.rows:
-			self.view.clear()
-			return
-		cell = "padding: 3px 6px; vertical-align: top;" + (f" border-bottom: 1px solid {theme.LINE};" if eva.on() else "")
-		cmp = any(r.get("vs_base") is not None for r in self.rows)
-		pull = any("pull_raw" in r for r in self.rows)
-		models = list(dict.fromkeys(r["model"] for r in self.rows if r.get("model")))
-		head = "".join(f'<th align="left" style="{cell} color: {theme.NEON if eva.on() else theme.MUTED}; font-weight: normal;"{tip}>{h}</th>' for h, tip in (("", ""), ("QUESTION", ""), ("ANSWER", ""), ("SENSE", ""), ("MATCH", "")) + ((("VS BARE", ""),) if cmp else ()) + ((("PULL", ' title="how much more likely the target answer becomes with the active levers and system prompt, as a share of what the character prompt does (100% = as much)"'),) if pull else ()))
-		body = []
-		for r in self.rows:
-			sensible = r["sense"] is None or r["sense"] >= GO.SENSE_MIN
-			reply = html.escape(" ".join(r["reply"].split()) or "(empty)")
-			body.append("<tr>" + f'<td style="{cell} color: {theme.MUTED}; white-space: nowrap;">{r["key"]}</td>' + f'<td style="{cell} color: {theme.TEXT}; white-space: nowrap;">{html.escape(r["question"])}</td>' + f'<td style="{cell} color: {theme.TEXT if sensible else theme.MUTED};">{reply}</td>' + f'<td style="{cell} color: {score_color(r["sense"], 0.8, 0.6)};">{pct(r["sense"])}</td>' + f'<td style="{cell} color: {score_color(r["match"] if sensible else 0.0)};">{pct(r["match"])}</td>' + (f'<td style="{cell} color: {score_color(r.get("vs_base"), 0.6, 0.45)};" title="{html.escape(" ".join((r.get("base") or "").split()))}">{pct(r.get("vs_base"))}</td>' if cmp else "") + (f'<td style="{cell} color: {score_color(r.get("pull"), 0.6, 0.25)}; white-space: nowrap;" title="{pull_tip(r)}">{pct(r.get("pull"))}</td>' if pull else "") + "</tr>")
-		top = f'<div style="color: {theme.NEON if eva.on() else theme.ACCENT}; padding: 2px 6px 4px 6px;">MODEL&nbsp;&nbsp;{html.escape(" · ".join(models))}</div>' if models else ""
-		self.view.setHtml(f'{top}<table width="100%" cellspacing="0" style="border-collapse: collapse;"><tr>{head}</tr>{"".join(body)}</table>')
-
 	def add_trial(self, t):
 		self.trials.append(t)
-		self.set_rows(t.get("rows") or [])
 		self._trials_text()
 		self.set_status(f"goal lever {t['strength']:+.2f}: match {pct(t.get('match'))} · sense {pct(t.get('sense'))}…", theme.ACCENT2)
 
@@ -951,7 +910,6 @@ class GoalsDialog(EvaDialog):
 	def set_result(self, res):
 		if res.get("goal") != self.current:
 			return
-		self.set_rows(res.get("rows") or [])
 		if res.get("match") is None:
 			self.set_status("answers only: no judge to score them", theme.WARN)
 			return

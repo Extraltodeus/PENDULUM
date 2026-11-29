@@ -29,7 +29,7 @@ from ui import cardtext as CT
 from ui import eva, evahud, theme
 from ui.errtext import where
 from ui.imagelist import ImageList
-from ui.frame import EdgeFilter, Frameless
+from ui.frame import EdgeFilter, Frameless, first_size
 from ui.iris import CLICKS
 from ui.sfx import GROUPS as SOUND_GROUPS
 from ui.sfx import SFX
@@ -5169,16 +5169,17 @@ class TraitDialog(EvaDialog):
 		"images": "it would drop the words and characters of this lever: IMAGES + WORDS adds images and keeps them\nto make a separate lever from images only: DUPLICATE this one",
 		"both": "it would drop a part of this lever\nfor one part only, use SHARE OF THE IMAGES: 100 % = images only, 0 % = words only (nothing is lost)\nto make a separate lever: DUPLICATE this one",
 	}
+	SIZE = QSize(1100, 900)
 	MODES = {"new": ("New lever", "CREATE"), "edit": ("Edit lever", "SAVE"), "duplicate": ("Duplicate lever", "CREATE")}
 
-	def __init__(self, parent=None, trait=None, mode="new", vision=None):
+	def __init__(self, parent=None, trait=None, mode="new", vision=None, size=None):
 		super().__init__(parent)
 		title, verb = self.MODES.get(mode, self.MODES["new"])
 		self.mode = mode
 		self.setWindowTitle(title)
 		self.setStyleSheet(theme.STYLE)
 		self.setMinimumWidth(520)
-		self.resize(760, 760)
+		self.resize(first_size(parent or self, size, self.SIZE))
 		lay = QVBoxLayout(self)
 		lay.setSpacing(3)
 		lay.addWidget(DialogTitle(title.upper(), (trait or {}).get("name", "") if mode != "new" else ""))

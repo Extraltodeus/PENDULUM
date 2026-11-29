@@ -1,21 +1,49 @@
+import itertools
 import os
 import time
 
 from persona import imagewords as IW
 
 EVERY = 0.5
+COUNT = itertools.count()
 
 
-class BuildTrace:
-	def __init__(self, emit, trait):
+class LiveTrace:
+	def __init__(self, emit, **data):
 		self.emit = emit
 		self.sent = 0.0
-		self.data = {"id": f"b{time.time_ns()}", "lever": trait["name"], "context": f"building the '{trait['name']}' lever ({IW.KIND_NAMES[IW.kind_of(trait)]})", "state": "running", "told": {}, "replies": [], "total": 0, "images": {}, "skipped": []}
+		self.data = {"id": f"e{time.time_ns()}_{next(COUNT)}", "start": time.time(), "state": "running", **data}
 		self.push()
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, _kind, exc, _tb):
+		if self.data["state"] != "running":
+			return
+		if exc is None:
+			self.end("stopped")
+		else:
+			self.failed(exc)
 
 	def push(self):
 		self.sent = time.monotonic()
 		self.emit(**self.data)
+
+	def end(self, state, **more):
+		self.data.update(state=state, **more)
+		self.push()
+
+	def failed(self, exc):
+		if getattr(exc, "stopped", False):
+			self.end("stopped")
+			return
+		self.end("failed", error=f"{type(exc).__name__}: {exc}")
+
+
+class BuildTrace(LiveTrace):
+	def __init__(self, emit, trait):
+		super().__init__(emit, **{"lever": trait["name"], "context": f"building the '{trait['name']}' lever ({IW.KIND_NAMES[IW.kind_of(trait)]})", "state": "running", "told": {}, "replies": [], "total": 0, "images": {}, "skipped": []})
 
 	def expect(self, replies):
 		self.data["total"] = replies
@@ -36,13 +64,3 @@ class BuildTrace:
 	def skip(self, pole, path, why):
 		self.data["skipped"].append({"pole": pole, "name": os.path.basename(path), "path": path.replace("\\", "/"), "why": why})
 		self.push()
-
-	def end(self, state, **more):
-		self.data.update(state=state, **more)
-		self.push()
-
-	def failed(self, exc):
-		if getattr(exc, "stopped", False):
-			self.end("stopped")
-			return
-		self.end("failed", error=f"{type(exc).__name__}: {exc}")

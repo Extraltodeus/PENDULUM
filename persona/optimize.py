@@ -49,7 +49,7 @@ def targets(engine, prompt, ans, system, topk):
 	return torch.stack(ids), torch.stack(probs), float(np.mean(own))
 
 
-def teacher(engine, items, system, cfg, stop=None, on_progress=None, pick=None):
+def teacher(engine, items, system, cfg, stop=None, on_progress=None, pick=None, on_pairs=None):
 	pairs = []
 	items = [it if isinstance(it, dict) else {"prompt": it} for it in items]
 	draws = [max(cfg["samples"], int(cfg.get("draws") or 0)) if pick is not None and it.get("key") else cfg["samples"] for it in items]
@@ -70,6 +70,8 @@ def teacher(engine, items, system, cfg, stop=None, on_progress=None, pick=None):
 		for score, _k, r in got[:cfg["samples"]]:
 			ti, tp, own = targets(engine, it["prompt"], list(r["tokens"]), system, cfg["topk"])
 			pairs.append({"prompt": it["prompt"], "key": it.get("key"), "ans": list(r["tokens"]), "text": r["text"], "ti": ti, "tp": tp, "own": own, "score": score})
+		if on_pairs:
+			on_pairs(pairs)
 	return pairs
 
 
