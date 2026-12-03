@@ -3152,14 +3152,16 @@ class Session:
 		if cache and cache[0] == key:
 			return cache[1]
 		sysp = GO.system(goal)
+		own = GO.item_systems(goal)
 		out = {}
 		long = 0
 		try:
 			for _k, _l, q, t in GO.items(goal, GO.LANGS):
 				check(stop)
 				toks = self.engine.tokenize(t, parse_special=False)
-				long = max(long, len(self.engine.chat_tokens(OPT.msgs(q, sysp))) + len(toks))
-				out[(q, t)] = (toks, OPT.logprob(self.engine, q, toks), OPT.logprob(self.engine, q, toks, system=sysp))
+				sq = own.get(q, "")
+				long = max(long, len(self.engine.chat_tokens(OPT.msgs(q, GO.joined(sysp, sq)))) + len(toks))
+				out[(q, t)] = (toks, OPT.logprob(self.engine, q, toks, system=sq), OPT.logprob(self.engine, q, toks, system=GO.joined(sysp, sq)))
 		finally:
 			self.resteer()
 		if long > self.engine.n_ctx - 8:
@@ -3169,11 +3171,12 @@ class Session:
 
 	def goal_reader(self, goal, stop=None):
 		reads = self.goal_reads(goal, stop)
+		own = GO.item_systems(goal)
 
 		def read(q, t):
 			toks, bare, twin = reads.get((q, t)) or (self.engine.tokenize(t, parse_special=False), 0.0, 0.0)
 			try:
-				lp = OPT.logprob(self.engine, q, toks, system=self.system_prompt, vectors=self.active_vectors())
+				lp = OPT.logprob(self.engine, q, toks, system=own.get(q) or self.system_prompt, vectors=self.active_vectors())
 			finally:
 				self.resteer()
 			return float(lp - bare), float(twin - bare)
@@ -3496,7 +3499,7 @@ class Session:
 		if not pairs:
 			return None
 		t = time.time()
-		prompt_ids = {p["prompt"]: self.engine.chat_tokens(OPT.msgs(p["prompt"])) for p in pairs}
+		prompt_ids = {(p["prompt"], p.get("system") or ""): self.engine.chat_tokens(OPT.msgs(p["prompt"], p.get("system") or "")) for p in pairs}
 		kl_ids = self.engine.text_tokens(LV.KL_TEXT)[:160]
 		what = {"vector": "goal vector", "lora": f"goal LoRA (rank {cfg['rank']})", "both": f"goal vector + LoRA (rank {cfg['rank']})"}[cfg["carrier"]]
 		try:
@@ -3513,7 +3516,7 @@ class Session:
 					live.data["step_total"] = n
 					live.push()
 
-			out = OPT.distill(model, pairs, lambda p: prompt_ids[p], kl_ids, layers, cfg, stop=stop, on_step=on_step)
+			out = OPT.distill(model, pairs, lambda p: prompt_ids[(p["prompt"], p.get("system") or "")], kl_ids, layers, cfg, stop=stop, on_step=on_step)
 		finally:
 			model = None
 			if not cfg.get("keep_torch") or self.parked:

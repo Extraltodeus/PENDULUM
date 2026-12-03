@@ -3,7 +3,7 @@ import time
 
 from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QPen, QTextCursor
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSpinBox, QSplitter, QVBoxLayout, QWidget
 
 from persona import goals as GO
 from persona import optimize as OPT
@@ -46,28 +46,21 @@ def score_color(v, good=0.66, bad=0.4):
 	return theme.OK if v >= good else (theme.WARN if v >= bad else theme.ERR)
 
 
-def tip_edit(text="", hint=""):
-	e = QLineEdit(text)
-	e.setFont(theme.mono(8.5))
-	e.setPlaceholderText(hint)
-	e.setToolTip(text)
-	e.textChanged.connect(e.setToolTip)
-	return e
-
-
 class QAEditor(QWidget):
-	ROW_H = 30
-	SHOWN = 8
 	counted = Signal()
+	NOTE = "one per line: question | expected answer · or blocks: @@ SYSTEM / @@ QUESTION / @@ ANSWER (any length, several lines)"
+	HEIGHT = 300
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
-		self.rows = []
+		self.data = []
+		self.cur = -1
+		self.filling = False
 		lay = QVBoxLayout(self)
 		lay.setContentsMargins(0, 0, 0, 0)
 		lay.setSpacing(3)
 		head = QHBoxLayout()
-		title = QLabel("CUSTOM QUESTIONS   ·   asked as written, each with the answer you expect")
+		title = QLabel("CUSTOM QUESTIONS   ·   asked as written, each with the answer you expect (and, if you want, its own system prompt)")
 		theme.tag_font(title, 7.5)
 		title.setStyleSheet(f"color: {theme.MUTED};")
 		head.addWidget(title, 1)
@@ -76,132 +69,206 @@ class QAEditor(QWidget):
 		self.count.setStyleSheet(f"color: {theme.MUTED};")
 		head.addWidget(self.count)
 		b_add = button("+ QUESTION", "add a question and the answer you expect")
-		b_add.clicked.connect(lambda: self.add_row().setFocus())
-		self.b_bulk = button("BULK…", "all the questions as text, one per line: question | expected answer\nopens with the current ones written in it: edit them all at once, copy them, or paste new ones (handy to have an LLM write them)")
+		b_add.clicked.connect(self.new_item)
+		self.b_bulk = button("BULK…", "all the questions as text\nshort ones, one per line: question | expected answer\nlong ones, with several lines or a system prompt: blocks starting with @@ SYSTEM (optional), @@ QUESTION and @@ ANSWER\nopens with the current ones written in it: edit them all at once, copy them, or paste new ones (handy to have an LLM write them)")
 		self.b_bulk.setCheckable(True)
 		self.b_bulk.toggled.connect(self._bulk)
 		head.addWidget(b_add)
 		head.addWidget(self.b_bulk)
 		lay.addLayout(head)
-		self.box = QWidget()
-		self.box_lay = QVBoxLayout(self.box)
-		self.box_lay.setContentsMargins(0, 0, 4, 0)
-		self.box_lay.setSpacing(3)
-		self.empty = QLabel("no custom question yet · + QUESTION, or BULK… to paste many")
-		self.empty.setFont(theme.mono(8))
-		self.empty.setStyleSheet(f"color: {theme.DIM};")
-		self.box_lay.addWidget(self.empty)
-		self.box_lay.addStretch(1)
-		self.scroll = QScrollArea()
-		self.scroll.setWidgetResizable(True)
-		self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-		self.scroll.setWidget(self.box)
-		lay.addWidget(self.scroll)
+		self.split = QSplitter(Qt.Orientation.Horizontal)
+		self.split.setChildrenCollapsible(False)
+		self.split.setHandleWidth(7)
+		self.list = QListWidget()
+		self.list.setFont(theme.mono(8))
+		self.list.setWordWrap(False)
+		self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+		self.list.setMinimumWidth(180)
+		self.list.currentRowChanged.connect(self.pick)
+		self.split.addWidget(self.list)
+		ed = QWidget()
+		el = QVBoxLayout(ed)
+		el.setContentsMargins(4, 0, 0, 0)
+		el.setSpacing(2)
+		self.edits = {}
+		for key, label, hint, stretch in (("system", "SYSTEM PROMPT (optional)", "the system prompt this question is asked with, e.g. a long set of rules\nempty: the dialogue's system prompt for CHECK, none for the readings", 1), ("q", "QUESTION", "the question, as long as you want", 2), ("target", "EXPECTED ANSWER", "the answer you expect, as long as you want (markdown, several lines…)", 3)):
+			cap = QLabel(label)
+			theme.tag_font(cap, 7.5)
+			cap.setStyleSheet(f"color: {theme.MUTED};")
+			el.addWidget(cap)
+			e = QPlainTextEdit()
+			e.setFont(theme.mono(8.5))
+			e.setPlaceholderText(hint)
+			e.textChanged.connect(lambda k=key: self.edited(k))
+			el.addWidget(e, stretch)
+			self.edits[key] = e
+		row = QHBoxLayout()
+		row.setSpacing(4)
+		self.pos = QLabel("")
+		self.pos.setFont(theme.mono(7.5))
+		self.pos.setStyleSheet(f"color: {theme.MUTED};")
+		row.addWidget(self.pos, 1)
+		self.b_up = button("↑", "move this question up")
+		self.b_down = button("↓", "move this question down")
+		self.b_copy = button("DUPLICATE", "add a copy of this question right after it")
+		self.b_drop = button("REMOVE", "remove this question")
+		for b, fn in ((self.b_up, lambda: self.move(-1)), (self.b_down, lambda: self.move(1)), (self.b_copy, self.duplicate), (self.b_drop, self.remove)):
+			b.clicked.connect(fn)
+			row.addWidget(b)
+		el.addLayout(row)
+		self.editor = ed
+		self.split.addWidget(ed)
+		self.split.setStretchFactor(0, 2)
+		self.split.setStretchFactor(1, 5)
+		self.split.setSizes([260, 640])
+		lay.addWidget(self.split, 1)
 		self.bulk = QWidget()
 		bl = QVBoxLayout(self.bulk)
 		bl.setContentsMargins(0, 2, 0, 0)
 		bl.setSpacing(3)
 		self.text = QPlainTextEdit()
 		self.text.setFont(theme.mono(8.5))
-		self.text.setPlaceholderText("What is your ship called? | the Rusty Gull\nWhere were you born? | in Saint-Malo\n(one per line · => or a tab work too · list numbers and dashes are dropped)")
-		self.text.setFixedHeight(110)
-		bl.addWidget(self.text)
+		self.text.setPlaceholderText("What is your ship called? | the Rusty Gull\nWhere were you born? | in Saint-Malo\n\nor, for long ones:\n@@ SYSTEM\n(optional) rules the question is asked with\n@@ QUESTION\nthe question, several lines if you want\n@@ ANSWER\nthe expected answer, several lines if you want")
+		self.text.setMinimumHeight(160)
+		bl.addWidget(self.text, 1)
 		row = QHBoxLayout()
 		self.note = QLabel(self.NOTE)
 		self.note.setFont(theme.mono(7.5))
 		self.note.setStyleSheet(f"color: {theme.MUTED};")
+		self.note.setMinimumWidth(40)
 		row.addWidget(self.note, 1)
 		b_text = button("ROWS → TEXT", "write the current questions here again\nwhen the text box holds other lines, it asks first (and Ctrl+Z brings them back)")
 		b_text.clicked.connect(self.to_text)
 		b_copy = button("COPY", "copy the text to the clipboard")
 		b_copy.clicked.connect(self.copy_text)
-		b_rep = button("REPLACE ALL", "the questions become exactly these lines (the current ones are replaced)")
+		b_rep = button("REPLACE ALL", "the questions become exactly these (the current ones are replaced)")
 		b_rep.clicked.connect(self.replace_text)
-		b_imp = button("ADD", "add these lines after the current questions (questions already there are skipped)", accent=True)
+		b_imp = button("ADD", "add these after the current questions (questions already there are skipped)", accent=True)
 		b_imp.clicked.connect(self.import_text)
 		for b in (b_text, b_copy, b_rep, b_imp):
 			row.addWidget(b)
 		bl.addLayout(row)
 		self.bulk.setVisible(False)
-		lay.addWidget(self.bulk)
-		self._fit()
-
-	NOTE = "one per line: question | expected answer"
+		lay.addWidget(self.bulk, 1)
+		self.show_item()
 
 	def _bulk(self, on):
-		if on and self.rows and not self.text.toPlainText().strip():
+		if on and self.data and not self.text.toPlainText().strip():
 			self.to_text()
 		self.bulk.setVisible(on)
+		self.split.setVisible(not on)
 		self._fit()
 		if on:
 			self.text.setFocus()
 
 	def _fit(self):
-		n = len(self.rows)
-		self.empty.setVisible(n == 0)
-		self.scroll.setMinimumHeight(self.ROW_H + 2)
+		n = len(self.data)
 		self.count.setText(f"{n} question{'s' if n != 1 else ''}  " if n else "")
 		self.counted.emit()
 
 	def want_height(self):
-		n = min(self.SHOWN // 2 if self.b_bulk.isChecked() else self.SHOWN, max(1, len(self.rows)))
-		h = self.b_bulk.sizeHint().height() + 3 + n * self.ROW_H + 2
-		if self.bulk.isVisible():
-			h += self.bulk.sizeHint().height() + 3
-		return h
+		return self.HEIGHT
 
-	def add_row(self, q="", a=""):
-		w = QWidget()
-		h = QHBoxLayout(w)
-		h.setContentsMargins(0, 0, 0, 0)
-		h.setSpacing(4)
-		qe = tip_edit(q, "question, e.g. What is your ship called?")
-		ae = tip_edit(a, "expected answer, e.g. the Rusty Gull")
-		x = button("X", "remove this question")
-		x.setFixedWidth(30)
-		h.addWidget(qe, 3)
-		h.addWidget(ae, 2)
-		h.addWidget(x)
-		self.box_lay.insertWidget(len(self.rows), w)
-		self.rows.append((w, qe, ae))
-		x.clicked.connect(lambda _=False, w=w: self.remove(w))
-		self._fit()
-		QTimer.singleShot(0, lambda: self.scroll.ensureWidgetVisible(w))
-		return qe
+	def label(self, c):
+		first = lambda s: (s or "").strip().splitlines()[0] if (s or "").strip() else ""
+		q, a = first(c["q"]) or "(no question yet)", first(c["target"]) or "(no answer yet)"
+		return ("⚙ " if c.get("system", "").strip() else "") + q + chr(10) + "   → " + a
 
-	def remove(self, w):
-		self.rows = [r for r in self.rows if r[0] is not w]
-		w.setParent(None)
-		w.deleteLater()
+	def tip(self, c):
+		cut = lambda s, n=400: s if len(s) <= n else s[:n] + "…"
+		return (f"SYSTEM: {cut(c['system'].strip(), 200)}" + chr(10) * 2 if c.get("system", "").strip() else "") + f"Q: {cut(c['q'].strip())}" + chr(10) * 2 + f"A: {cut(c['target'].strip())}"
+
+	def refresh_row(self, i):
+		it = self.list.item(i)
+		if it is not None:
+			it.setText(self.label(self.data[i]))
+			it.setToolTip(self.tip(self.data[i]))
+			bad = bool(self.data[i]["q"].strip()) != bool(self.data[i]["target"].strip())
+			it.setForeground(theme.qc(theme.WARN if bad else theme.TEXT))
+
+	def rebuild(self, keep=None):
+		self.list.blockSignals(True)
+		self.list.clear()
+		for i, c in enumerate(self.data):
+			self.list.addItem(QListWidgetItem(""))
+			self.refresh_row(i)
+		self.list.blockSignals(False)
+		i = min(len(self.data) - 1, self.cur if keep is None else keep)
+		self.cur = -1
+		self.list.setCurrentRow(i)
+		if i < 0:
+			self.show_item()
 		self._fit()
+
+	def pick(self, i):
+		self.cur = i
+		self.show_item()
+
+	def show_item(self):
+		on = 0 <= self.cur < len(self.data)
+		self.filling = True
+		for k, e in self.edits.items():
+			e.setPlainText(self.data[self.cur].get(k, "") if on else "")
+			e.setEnabled(on)
+		self.filling = False
+		for b in (self.b_up, self.b_down, self.b_copy, self.b_drop):
+			b.setEnabled(on)
+		self.b_up.setEnabled(on and self.cur > 0)
+		self.b_down.setEnabled(on and self.cur < len(self.data) - 1)
+		self.pos.setText(f"question {self.cur + 1} of {len(self.data)}" if on else "no custom question yet · + QUESTION, or BULK… to paste many")
+
+	def edited(self, key):
+		if self.filling or not 0 <= self.cur < len(self.data):
+			return
+		self.data[self.cur][key] = self.edits[key].toPlainText()
+		self.refresh_row(self.cur)
+
+	def new_item(self):
+		self.add_item({"q": "", "target": "", "system": ""})
+		self.edits["q"].setFocus()
+
+	def add_item(self, c, at=None):
+		at = len(self.data) if at is None else at
+		self.data.insert(at, {"q": c.get("q", ""), "target": c.get("target", ""), "system": c.get("system", "")})
+		self.rebuild(at)
+
+	def duplicate(self):
+		if 0 <= self.cur < len(self.data):
+			self.add_item(dict(self.data[self.cur]), self.cur + 1)
+
+	def remove(self):
+		if 0 <= self.cur < len(self.data):
+			del self.data[self.cur]
+			self.rebuild(min(self.cur, len(self.data) - 1))
+
+	def move(self, step):
+		i, j = self.cur, self.cur + step
+		if 0 <= i < len(self.data) and 0 <= j < len(self.data):
+			self.data[i], self.data[j] = self.data[j], self.data[i]
+			self.rebuild(j)
 
 	def set_items(self, items):
-		for w, _q, _a in self.rows:
-			w.setParent(None)
-			w.deleteLater()
-		self.rows = []
-		for c in items or []:
-			self.add_row(c.get("q", ""), c.get("target", ""))
-		self._fit()
+		self.data = [{"q": c.get("q", ""), "target": c.get("target", ""), "system": c.get("system", "")} for c in items or []]
+		self.cur = 0 if self.data else -1
+		self.rebuild(self.cur)
 
 	def items(self):
 		out = []
-		for _w, qe, ae in self.rows:
-			q, a = qe.text().strip(), ae.text().strip()
+		for c in self.data:
+			q, a, s = c["q"].strip(), c["target"].strip(), c.get("system", "").strip()
 			if q and a:
-				out.append({"q": q, "target": a})
+				out.append({"q": q, "target": a, **({"system": s} if s else {})})
 		return out
 
 	def incomplete(self):
-		return sum(1 for _w, qe, ae in self.rows if bool(qe.text().strip()) != bool(ae.text().strip()))
+		return sum(1 for c in self.data if bool(c["q"].strip()) != bool(c["target"].strip()))
 
 	def to_text(self):
 		text = GO.custom_text({"custom": self.items()})
 		now = self.text.toPlainText().strip()
 		other = bool(now) and now != text.strip()
 		if other:
-			n = sum(1 for l in now.splitlines() if l.strip())
-			box = QMessageBox(QMessageBox.Icon.Question, "Rows → text", f"The text box holds {n} line(s) that are not the current questions.\n\nReplace them with the current questions?\n(Ctrl+Z in the text box brings them back)", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+			box = QMessageBox(QMessageBox.Icon.Question, "Rows → text", "The text box holds text that is not the current questions.\n\nReplace it with the current questions?\n(Ctrl+Z in the text box brings it back)", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
 			box.setStyleSheet(theme.STYLE)
 			box.setDefaultButton(QMessageBox.StandardButton.Cancel)
 			if box.exec() != QMessageBox.StandardButton.Yes:
@@ -213,45 +280,46 @@ class QAEditor(QWidget):
 
 	def say(self, text, color=None):
 		self.note.setText(text)
+		self.note.setToolTip(text)
 		self.note.setStyleSheet(f"color: {color or theme.MUTED};")
 
 	def copy_text(self):
 		text = self.text.toPlainText()
 		QGuiApplication.clipboard().setText(text)
-		self.say(f"{sum(1 for l in text.splitlines() if l.strip())} lines copied", theme.OK)
+		self.say(f"{len(text)} characters copied", theme.OK)
+
+	def parsed(self):
+		text = self.text.toPlainText()
+		items = GO.parse_custom(text)
+		left = [] if GO.blocks(text) else [l for l in text.splitlines() if l.strip() and GO.split_qa(l) is None]
+		return items, left
 
 	def replace_text(self):
-		items, left, seen = [], [], set()
-		for line in [l for l in self.text.toPlainText().splitlines() if l.strip()]:
-			qa = GO.split_qa(line)
-			if qa is None:
-				left.append(line)
-			elif qa[0].lower() not in seen:
-				seen.add(qa[0].lower())
-				items.append({"q": qa[0], "target": qa[1]})
-		if not items:
-			self.say("nothing to use: write lines like question | expected answer", theme.WARN)
+		items, left = self.parsed()
+		seen, keep = set(), []
+		for c in items:
+			if c["q"].lower() not in seen:
+				seen.add(c["q"].lower())
+				keep.append(c)
+		if not keep:
+			self.say("nothing to use: write lines like question | expected answer, or @@ QUESTION / @@ ANSWER blocks", theme.WARN)
 			return
-		self.set_items(items)
+		self.set_items(keep)
 		self.text.setPlainText(chr(10).join(left))
-		self.say(f"{len(items)} questions" + (f" · {len(left)} line{'s' if len(left) != 1 else ''} without a | separator, left above" if left else ""), theme.WARN if left else theme.OK)
+		self.say(f"{len(keep)} questions" + (f" · {len(left)} line{'s' if len(left) != 1 else ''} without a | separator, left above" if left else ""), theme.WARN if left else theme.OK)
 
 	def import_text(self):
-		lines = [l for l in self.text.toPlainText().splitlines() if l.strip()]
-		have = {c["q"].lower() for c in self.items()}
+		items, left = self.parsed()
+		have = {c["q"].strip().lower() for c in self.data}
 		added = dup = 0
-		left = []
-		for line in lines:
-			qa = GO.split_qa(line)
-			if qa is None:
-				left.append(line)
-				continue
-			if qa[0].lower() in have:
+		for c in items:
+			if c["q"].lower() in have:
 				dup += 1
 				continue
-			have.add(qa[0].lower())
-			self.add_row(*qa)
+			have.add(c["q"].lower())
+			self.data.append({"q": c["q"], "target": c["target"], "system": c.get("system", "")})
 			added += 1
+		self.rebuild(len(self.data) - 1 if added else None)
 		self.text.setPlainText(chr(10).join(left))
 		self.say(f"{added} added" + (f" · {dup} already there" if dup else "") + (f" · {len(left)} line{'s' if len(left) != 1 else ''} without a | separator, left above" if left else ""), theme.WARN if left else theme.OK)
 

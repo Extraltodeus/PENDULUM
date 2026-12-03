@@ -17,6 +17,10 @@ def msgs(prompt, system=""):
 	return ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
 
 
+def both(*parts):
+	return (chr(10) * 2).join(p for p in parts if p)
+
+
 def window(band, n_layer, mode="early", width=9):
 	lo, hi = band
 	first, last = max(1, lo - 2), min(n_layer - 1, hi)
@@ -69,7 +73,7 @@ def teacher(engine, items, system, cfg, stop=None, on_progress=None, pick=None, 
 		for k in range(draws[i]):
 			if stop is not None and stop.is_set():
 				return None
-			r = engine.generate(engine.chat_tokens(msgs(it["prompt"], system)), dict(TEACH, max_tokens=cfg["max_tokens"]), seed=100 + 7 * i + k)
+			r = engine.generate(engine.chat_tokens(msgs(it["prompt"], both(system, it.get("system")))), dict(TEACH, max_tokens=cfg["max_tokens"]), seed=100 + 7 * i + k)
 			n += 1
 			if on_progress:
 				on_progress(n / total)
@@ -77,8 +81,8 @@ def teacher(engine, items, system, cfg, stop=None, on_progress=None, pick=None, 
 				got.append((pick(it, r["text"]) if pick is not None and it.get("key") else 0.0, k, r))
 		got.sort(key=lambda g: (-g[0], g[1]))
 		for score, _k, r in got[:cfg["samples"]]:
-			ti, tp, own = targets(engine, it["prompt"], list(r["tokens"]), system, cfg["topk"])
-			pairs.append({"prompt": it["prompt"], "key": it.get("key"), "ans": list(r["tokens"]), "text": r["text"], "ti": ti, "tp": tp, "own": own, "score": score})
+			ti, tp, own = targets(engine, it["prompt"], list(r["tokens"]), both(system, it.get("system")), cfg["topk"])
+			pairs.append({"prompt": it["prompt"], "system": it.get("system") or "", "key": it.get("key"), "ans": list(r["tokens"]), "text": r["text"], "ti": ti, "tp": tp, "own": own, "score": score})
 		if on_pairs:
 			on_pairs(pairs)
 	return pairs
@@ -107,9 +111,9 @@ def logprob(engine, prompt, ans, system="", vectors=None):
 def closed(engine, pairs, vectors, base=None):
 	if not pairs:
 		return None
-	base = base if base is not None else float(np.mean([logprob(engine, p["prompt"], p["ans"]) for p in pairs]))
+	base = base if base is not None else float(np.mean([logprob(engine, p["prompt"], p["ans"], system=p.get("system") or "") for p in pairs]))
 	twin = float(np.mean([p["own"] for p in pairs]))
-	now = float(np.mean([logprob(engine, p["prompt"], p["ans"], vectors=vectors) for p in pairs]))
+	now = float(np.mean([logprob(engine, p["prompt"], p["ans"], system=p.get("system") or "", vectors=vectors) for p in pairs]))
 	return (now - base) / (twin - base) if abs(twin - base) > 1e-6 else None
 
 
@@ -246,7 +250,7 @@ def distill(model, pairs, prompt_tokens, kl_tokens, layers, cfg, pad=0, stop=Non
 	net = decoder(model)
 	dev = next(net.embed_tokens.parameters()).device
 	try:
-		seqs = [prompt_tokens(p["prompt"]) + p["ans"] for p in pairs]
+		seqs = [prompt_tokens(p) + p["ans"] for p in pairs]
 		xk = torch.tensor([kl_tokens], device=dev)
 		with torch.no_grad():
 			base = logits(model, net(xk, use_cache=False).last_hidden_state[0, LV.SKIP:]).log_softmax(-1)

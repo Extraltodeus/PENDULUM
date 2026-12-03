@@ -106,7 +106,37 @@ def split_qa(line):
 	return None
 
 
+BLOCK_RE = re.compile(r"^\s*@@\s*(SYSTEM|QUESTION|ANSWER)\s*$", re.I)
+FACT_MAX = 200
+
+
+def blocks(text):
+	return any(BLOCK_RE.match(l) for l in (text or "").splitlines())
+
+
+def parse_blocks(text):
+	out, cur, part = [], None, None
+	for line in (text or "").splitlines():
+		m = BLOCK_RE.match(line)
+		if m is None:
+			if cur is not None and part is not None:
+				cur[part].append(line)
+			continue
+		part = {"SYSTEM": "system", "QUESTION": "q", "ANSWER": "target"}[m.group(1).upper()]
+		if cur is None or (part == "system" and (cur["q"] or cur["target"])) or (part == "q" and cur["q"]) or (part == "target" and cur["target"]):
+			cur = {"system": [], "q": [], "target": []}
+			out.append(cur)
+	items = []
+	for c in out:
+		item = {k: chr(10).join(v).strip() for k, v in c.items()}
+		if item["q"] and item["target"]:
+			items.append({k: v for k, v in item.items() if v})
+	return items
+
+
 def parse_custom(text):
+	if blocks(text):
+		return parse_blocks(text)
 	out = []
 	for line in (text or "").splitlines():
 		qa = split_qa(line)
@@ -115,8 +145,30 @@ def parse_custom(text):
 	return out
 
 
+def simple(c):
+	return not c.get("system") and chr(10) not in c["q"] + c["target"] and "|" not in c["q"]
+
+
 def custom_text(goal):
-	return chr(10).join(f"{c['q']} | {c['target']}" for c in goal.get("custom") or [])
+	items = goal.get("custom") or []
+	if all(simple(c) for c in items):
+		return chr(10).join(f"{c['q']} | {c['target']}" for c in items)
+	parts = []
+	for c in items:
+		parts += (["@@ SYSTEM", c["system"]] if c.get("system") else []) + ["@@ QUESTION", c["q"], "@@ ANSWER", c["target"], ""]
+	return chr(10).join(parts).strip()
+
+
+def fact(c):
+	return simple(c) and len(c["target"]) <= FACT_MAX
+
+
+def item_systems(goal):
+	return {c["q"]: c.get("system", "") for c in goal.get("custom") or [] if c.get("system")}
+
+
+def joined(*parts):
+	return (chr(10) * 2).join(p for p in parts if p)
 
 
 def make(name, who, want, me, gid="", custom=None):
@@ -124,7 +176,7 @@ def make(name, who, want, me, gid="", custom=None):
 	gid = gid or re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:40] or "goal"
 	g = {"id": gid, "name": name or gid, "who": (who or "").strip(), "want": (want or "").strip(), "me": (me or "").strip()}
 	if custom:
-		g["custom"] = [{"q": c["q"], "target": c["target"]} for c in custom if c.get("q") and c.get("target")]
+		g["custom"] = [{"q": c["q"], "target": c["target"], **({"system": c["system"]} if (c.get("system") or "").strip() else {})} for c in custom if c.get("q") and c.get("target")]
 	return g
 
 
@@ -154,7 +206,7 @@ def is_goal(tid):
 
 def system(goal):
 	text = SYSTEM.format(**{k: goal.get(k) or "(free)" for k in KEYS})
-	facts = goal.get("custom") or []
+	facts = [c for c in goal.get("custom") or [] if fact(c)]
 	if facts:
 		text += chr(10) + "Facts about you, answer them this way when asked:" + "".join(chr(10) + f"- {c['q']} {c['target']}" for c in facts)
 	return text
@@ -180,7 +232,7 @@ def teach_items(goal, variants=None):
 		target = goal.get(key)
 		out += [{"prompt": p, "key": key if target else None, "target": target} for p in TEACH[key]]
 	for c in goal.get("custom") or []:
-		out += [{"prompt": q, "key": "custom", "target": c["target"]} for q in [c["q"]] + list((variants or {}).get(c["q"]) or [])]
+		out += [{"prompt": q, "key": "custom", "target": c["target"], "system": c.get("system", "")} for q in [c["q"]] + list((variants or {}).get(c["q"]) or [])]
 	out += [{"prompt": p} for p in TEACH["day"]]
 	return out
 
@@ -326,11 +378,13 @@ def candidates(scan, verify, reach):
 
 def check(engine, judge, goal, system_prompt="", langs=LANGS, stop=None, on_row=None, vectors=None, compare_base=False, reader=None):
 	rows = []
+	own = item_systems(goal)
 	for key, lang, q, target in items(goal, langs):
 		if stop is not None and stop.is_set():
 			return None
-		base = ask(engine, q, system_prompt, stop, {}) if compare_base and vectors else None
-		reply = ask(engine, q, system_prompt, stop, vectors)
+		sp = own.get(q) or system_prompt
+		base = ask(engine, q, sp, stop, {}) if compare_base and vectors else None
+		reply = ask(engine, q, sp, stop, vectors)
 		row = {"key": key, "lang": lang, "question": q, "reply": reply, "sense": None, "match": None, "target": target}
 		if reader is not None:
 			row["pull_raw"], row["twin"] = reader(q, target)
