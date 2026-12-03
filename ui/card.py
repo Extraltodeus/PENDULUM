@@ -12,7 +12,7 @@ from ui import eva, evahud, theme
 HINT = "hover a lever, a concept or a band edge of the iris, or pin one: its card shows here"
 NARROW = 320
 PAD = 2
-KEYS = ("measured with", "model concepts", "your setting", "closest axis")
+KEYS = ("measured with", "model concepts", "closest axis")
 GAUGE_H = 16
 NUMBER = re.compile(r"[+\-−]?\d+(?:\.\d+)?%?")
 

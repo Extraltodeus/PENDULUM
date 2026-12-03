@@ -2018,14 +2018,6 @@ class LeverTable(QWidget):
 		else:
 			prof = f"{b:+.2f}   (baseline, no lever active)" if b is not None else "not profiled yet"
 		rows.append(("profile", prof, theme.TEXT if b is not None or c is not None else theme.MUTED))
-		line = f"{v:+.2f}"
-		m = self.mult(tid)
-		if tid in self.pending:
-			line += "   · staged, not applied (APPLY below)" if self.staged else "   · applying…"
-		elif abs(v) > 1e-3 and abs(m - 1.0) > 1e-3:
-			why = ([f"coherence guard ×{self.scale:.2f}"] if tid not in self.free and self.scale < 0.999 else []) + ([f"cut ×{self.factors[tid]:.2f}"] if self.blamed(tid) else [])
-			line += f"   → applied {v * m:+.2f}   ({' · '.join(why)})"
-		rows.append(("your setting", line, theme.ACCENT2 if abs(v) > 1e-3 else theme.MUTED))
 		if abs(v) > 1e-3 and self.blamed(tid) and tid not in self.pending:
 			rows.append(("guard cut", f"×{self.factors[tid]:.2f}: the guard cut this lever (it hurt coherence the most, or it was judged on its own)", theme.ERR))
 		if abs(v) > 1e-3 and tid in self.free:
@@ -2050,10 +2042,10 @@ class LeverTable(QWidget):
 			rows.append(("lever", "not calibrated yet: moving the slider extracts it (~10-40 s)", theme.WARN))
 		if t.get("edited"):
 			rows.append(("definition", "edited by you · right-click: RESTORE DEFAULT", theme.AMBER))
-		scales = {"your setting": {"span": self.range, "value": 0.0 if tid in self.pending else v * m, "mark": v}}
+		scales = {}
 		if not t.get("goal") and not t.get("lever_only") and (b is not None or c is not None):
 			scales["profile"] = {"span": self.measured_scale(), "ref": b if c is not None else None, "value": c if c is not None else b}
-		return self.with_poles(t, {"title": t["name"].upper(), "rows": rows}, scales, ("profile", "your setting", "lever"), ("profile", "your setting"), [("reads as", minus, plus)])
+		return self.with_poles(t, {"title": t["name"].upper(), "rows": rows}, scales, ("profile", "lever"), ("profile",), [("reads as", minus, plus)])
 
 	def _emit_peek(self, x=None):
 		if x is not None:
