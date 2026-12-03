@@ -1329,6 +1329,24 @@ class LeverTable(QWidget):
 		self.mode = mode if mode in ("dose", "target") else "dose"
 		self.update()
 
+	def held(self):
+		if self.drag is None or not 0 <= self.drag < len(self.traits):
+			return None
+		t = self.traits[self.drag]
+		return t["id"], self.values.get(t["id"]), self.targets.get(t["id"])
+
+	def hold(self, held):
+		if held is None:
+			return
+		tid, v, tg = held
+		self.drag = next((k for k, t in enumerate(self.traits) if t["id"] == tid), None)
+		if self.drag is None:
+			return
+		if v is not None:
+			self.values[tid] = v
+		if tg is not None:
+			self.targets[tid] = tg
+
 	def set_at(self, i, x):
 		t = self.traits[i]
 		if self.unplaced(t):

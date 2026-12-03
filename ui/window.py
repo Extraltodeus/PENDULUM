@@ -3238,9 +3238,11 @@ class MainWindow(Frameless, QMainWindow):
 		if self.goals_dlg is not None:
 			self.goals_dlg.set_twins(self.goal_twins())
 		self.lever_table.custom_order = bool(self.ui.get("lever_order"))
+		held = self.lever_table.held()
 		self.lever_table.set_traits(rows)
 		self.lever_table.values = {t["id"]: self.strengths[t["id"]] if t["id"] in self.strengths else self.strengths.get(t["parent"], 0.0) if t.get("sub") and t["parent"] in self.levers else self.place_default(t["id"]) for t in rows}
 		self.lever_table.targets = dict(self.targets)
+		self.lever_table.hold(held)
 		self.lever_table.info = self.levers
 		self.lever_table.base = {t["id"]: t["value"] for t in ref["traits"]} if ref else {}
 		self.lever_table.current = {t["id"]: t["value"] for t in cur["traits"]} if cur else {}
