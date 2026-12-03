@@ -257,10 +257,30 @@ class TokenList(QWidget):
 
 
 class Header(QWidget):
+	sorted = Signal(str)
+	KEYS = ("token", "p", "lift", "crowd", "levers")
+
 	def __init__(self, view):
 		super().__init__()
 		self.view = view
 		self.setFixedHeight(HEAD)
+		self.sort = ("crowd", True)
+		self.spans = []
+
+	def sortable(self):
+		return self.view.mode == "profile" and self.view.side == "crowded"
+
+	def mousePressEvent(self, e):
+		if e.button() != Qt.MouseButton.LeftButton or not self.sortable():
+			return
+		x = e.position().x()
+		key = next((k for k, (a, w) in self.spans if a - 4 <= x <= a + w), None)
+		if key:
+			self.sorted.emit(key)
+
+	def mouseMoveEvent(self, e):
+		over = self.sortable() and any(a - 4 <= e.position().x() <= a + w for _k, (a, w) in self.spans)
+		self.setCursor(Qt.CursorShape.PointingHandCursor if over else Qt.CursorShape.ArrowCursor)
 
 	def paintEvent(self, e):
 		p = QPainter(self)
@@ -276,7 +296,15 @@ class Header(QWidget):
 			cols.append((c.graph, {"live": "per layer · last token", "avg": "per layer · mean over the reply"}.get(mode, "pulled back · levers · pushed" if self.view.side == "crowded" else "held back · vs neutral · pushed")))
 		if c.lever:
 			cols.append((c.lever, "LEVERS ON IT" if mode == "profile" and self.view.side == "crowded" else "CLOSEST LEVER"))
-		for (x, w), text in cols:
+		sortable = self.sortable()
+		self.setMouseTracking(sortable)
+		self.spans = [(k, span) for k, (span, _t) in zip(self.KEYS, cols)] if sortable else []
+		for n, ((x, w), text) in enumerate(cols):
+			if sortable and n < len(self.KEYS) and self.KEYS[n] == self.sort[0]:
+				text = ("▼ " if self.sort[1] else "▲ ") + text
+				p.setPen(theme.qc(theme.ACCENT2))
+			else:
+				p.setPen(theme.qc(theme.DIM))
 			p.drawText(QPointF(x, y), fm.elidedText(text, Qt.TextElideMode.ElideRight, w))
 		p.fillRect(QRectF(0, HEAD - 1, self.width(), 1), theme.qc(theme.LINE))
 		p.end()
@@ -482,6 +510,7 @@ class TokenBox(QWidget):
 		self.list.picked.connect(self.on_pick)
 		self.list.searched.connect(self.find.setText)
 		self.head = Header(self.list)
+		self.head.sorted.connect(self.on_sort)
 		lay.addWidget(self.head)
 		self.scroll = QScrollArea()
 		self.scroll.setWidgetResizable(True)
@@ -513,13 +542,16 @@ class TokenBox(QWidget):
 			w.update()
 
 	def state(self):
-		return {"mode": self.mode, "side": self.side, "lever": self.lever, "follow": self.list.followed}
+		return {"mode": self.mode, "side": self.side, "lever": self.lever, "follow": self.list.followed, "sort": list(self.head.sort)}
 
 	def load_state(self, d):
 		d = d if isinstance(d, dict) else {}
 		self.mode = d.get("mode") if d.get("mode") in ("profile", "live") else "profile"
 		self.side = d.get("side") if d.get("side") in ("pushed", "held") else "pushed"
 		self.lever = str(d.get("lever") or "")
+		s = d.get("sort")
+		if isinstance(s, list) and len(s) == 2 and s[0] in Header.KEYS:
+			self.head.sort = (s[0], bool(s[1]))
 		self.modes.set_value(self.mode)
 		self.sides.set_value(self.side)
 		self.sides.setVisible(self.mode == "profile")
@@ -552,7 +584,15 @@ class TokenBox(QWidget):
 		self.card_moved()
 
 	def query_args(self):
-		return {"side": self.side, "lever": self.lever, "query": self.query}
+		sort, desc = self.head.sort
+		return {"side": self.side, "lever": self.lever, "query": self.query, "sort": sort, "desc": desc}
+
+	def on_sort(self, key):
+		sort, desc = self.head.sort
+		self.head.sort = (key, not desc) if key == sort else (key, key != "token")
+		self.head.update()
+		self.want_rows()
+		self.changed.emit()
 
 	def want_rows(self):
 		self.stale = True
@@ -581,7 +621,9 @@ class TokenBox(QWidget):
 		if side == self.side:
 			return
 		self.side = side
+		self.profile_rows = []
 		self.want_rows()
+		self.show_rows()
 		self.changed.emit()
 
 	def on_lever(self, _i):
@@ -601,7 +643,7 @@ class TokenBox(QWidget):
 
 	def set_rows(self, res):
 		res = res or {}
-		if (res.get("side"), res.get("lever"), res.get("query")) != (self.side, self.lever, self.query):
+		if (res.get("side"), res.get("lever"), res.get("query")) != (self.side, self.lever, self.query) or (self.side == "crowded" and (res.get("sort"), res.get("desc")) != self.head.sort):
 			return
 		self.profile_rows = list(res.get("items") or [])
 		if res.get("why"):

@@ -1443,8 +1443,8 @@ class Session:
 		return E, on, act, E.abs().sum(0), act.sum(0), (E > 0).any(0) & (E < 0).any(0)
 
 	@torch.no_grad()
-	def token_rows(self, side="pushed", lever="", query="", n=120):
-		head = {"side": side, "lever": lever, "query": query, "items": []}
+	def token_rows(self, side="pushed", lever="", query="", n=120, sort="crowd", desc=True):
+		head = {"side": side, "lever": lever, "query": query, "sort": sort, "desc": desc, "items": []}
 		pr = (self.reference or {}).get("pmean")
 		now, base = self.token_tags()
 		if now is None or not isinstance(pr, torch.Tensor):
@@ -1479,8 +1479,19 @@ class Session:
 				ok = ok & act[on.index(k)] if k in on else torch.zeros_like(ok)
 			elif tb is not None and tb[0] is not None:
 				ok = ok & torch.as_tensor(tb[0] == k, device=dev) & torch.as_tensor(np.abs(tb[1]) >= 0.005, device=dev)
-		score = (total if crowd is not None else lift if side == "pushed" else -lift).masked_fill(~ok, -1e9)
-		vals, idx = score.topk(min(n * 4, score.shape[0]))
+		if crowd is not None:
+			score = {"p": pm, "lift": lift, "levers": count.float() + total / (float(total.max()) + 1e-6)}.get(sort, total)
+			score = score if desc else -score
+		else:
+			score = lift if side == "pushed" else -lift
+		score = score.masked_fill(~ok, -1e9)
+		if crowd is not None and sort == "token":
+			picks = [i for i in torch.nonzero(ok).flatten().tolist()]
+			picks.sort(key=lambda i: self.strings[i].strip().lower(), reverse=desc)
+			idx = torch.tensor(picks[:n * 4] or [0], device=dev, dtype=torch.long)
+			vals = torch.zeros(len(idx), device=dev) if picks else torch.full((1,), -1e9, device=dev)
+		else:
+			vals, idx = score.topk(min(n * 4, score.shape[0]))
 		if q:
 			order = sorted(range(len(idx)), key=lambda j: (self.strings[idx[j]].strip().lower() != q, not self.strings[idx[j]].strip().lower().startswith(q), -float(vals[j])))
 			vals, idx = vals[order], idx[order]
