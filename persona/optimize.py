@@ -29,8 +29,17 @@ def window(band, n_layer, mode="early", width=9):
 	return list(range(first, min(last, first + width - 1) + 1))
 
 
+def fit(engine, toks, ans):
+	room = int(engine.n_ctx) - 8
+	if len(toks) + len(ans) <= room:
+		return toks, ans
+	keep = min(len(toks), max(room // 2, room - len(ans)))
+	toks = toks[-keep:]
+	return toks, ans[:room - len(toks)]
+
+
 def targets(engine, prompt, ans, system, topk):
-	toks = engine.chat_tokens(msgs(prompt, system))
+	toks, ans = fit(engine, engine.chat_tokens(msgs(prompt, system)), ans)
 	full = toks + ans
 	s0 = len(toks) - 1
 	ids, probs, own = [], [], []
@@ -76,7 +85,7 @@ def teacher(engine, items, system, cfg, stop=None, on_progress=None, pick=None, 
 
 
 def logprob(engine, prompt, ans, system="", vectors=None):
-	toks = engine.chat_tokens(msgs(prompt, system))
+	toks, ans = fit(engine, engine.chat_tokens(msgs(prompt, system)), ans)
 	full = toks + ans
 	s0 = len(toks) - 1
 	lp = []

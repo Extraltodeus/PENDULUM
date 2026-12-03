@@ -344,6 +344,8 @@ class Engine:
 	def decode(self, tokens, logits="last", on_logits=None):
 		b = self._batch
 		n = len(tokens)
+		if self.n_past + n > self.n_ctx:
+			raise RuntimeError(f"{self.n_past + n} tokens do not fit in the context of {self.n_ctx} tokens: shorten the text, or load the model with a larger context")
 		for start in range(0, n, self.n_batch):
 			chunk = tokens[start:start + self.n_batch]
 			outs = []

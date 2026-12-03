@@ -3153,13 +3153,17 @@ class Session:
 			return cache[1]
 		sysp = GO.system(goal)
 		out = {}
+		long = 0
 		try:
 			for _k, _l, q, t in GO.items(goal, GO.LANGS):
 				check(stop)
 				toks = self.engine.tokenize(t, parse_special=False)
+				long = max(long, len(self.engine.chat_tokens(OPT.msgs(q, sysp))) + len(toks))
 				out[(q, t)] = (toks, OPT.logprob(self.engine, q, toks), OPT.logprob(self.engine, q, toks, system=sysp))
 		finally:
 			self.resteer()
+		if long > self.engine.n_ctx - 8:
+			self.log(f"goal '{goal['name']}': a question with its answer is {long} tokens, more than the context ({self.engine.n_ctx}): only what fits is read (the start of the question, then the end of the answer, are left out)", "warn")
 		self.pull_cache = (key, out)
 		return out
 
@@ -3201,12 +3205,22 @@ class Session:
 			mode = "read"
 		lid = GO.lever_id(goal)
 		start = self.strengths.get(lid, 0.0)
-		if self.ensure_lever(lid, stop) is None:
-			return None
-		if self.coh_settings()["calibrate"] and "gen_mult" not in self.levers[lid]:
-			self.calibrate_gen(lid, stop)
-		if mode != "judge":
-			return self.align_goal_read(goal, lid, start, judge, mode, rs, stop)
+		fresh = lid not in self.levers
+		try:
+			if self.ensure_lever(lid, stop) is None:
+				return None
+			if self.coh_settings()["calibrate"] and "gen_mult" not in self.levers[lid]:
+				self.calibrate_gen(lid, stop)
+			if mode != "judge":
+				return self.align_goal_read(goal, lid, start, judge, mode, rs, stop)
+		except Exception:
+			if fresh and lid in self.levers:
+				self.levers.pop(lid, None)
+				self.strengths.pop(lid, None)
+				self.apply_levers()
+				self.persist()
+				self.log(f"goal '{goal['name']}': its lever is taken back, the alignment failed before placing it", "warn")
+			raise
 		steps = (0.0,) + GO.GRID
 		trials = []
 		for i, s in enumerate(steps):
