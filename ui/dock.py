@@ -675,10 +675,6 @@ class Dock(QObject):
 			inside = test(e.position().toPoint()) if test is not None else e.position().y() < TITLE
 			if not inside:
 				return False
-			if t == QEvent.Type.MouseButtonDblClick:
-				self.press = None
-				QTimer.singleShot(0, lambda k=key: self.toggle_float(k))
-				return True
 			self.drag_start(key, e.globalPosition().toPoint())
 			return True
 		if self.press is None:
@@ -1252,7 +1248,7 @@ class Dock(QObject):
 				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.dock_in(k)))
 			else:
 				a = m.addAction(f"FLOAT {name}")
-				a.setToolTip("give it its own window, to put anywhere (another screen for instance)\n(double-clicking its title, or dragging it out of the window, does it too)")
+				a.setToolTip("give it its own window, to put anywhere (another screen for instance)\n(dragging its title out of the window does it too)")
 				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.float_out(k)))
 			for n, row in enumerate(self.host_rows(own)):
 				if at is not None and at[0] == row:
