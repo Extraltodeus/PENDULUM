@@ -413,13 +413,6 @@ class MainWindow(Frameless, QMainWindow):
 		self.heat.cell = float(self.ui.get("lens_cell", 7.0))
 		self.heat.zoomed.connect(self.on_heat_zoom)
 		self.lens_panel.body.addWidget(self.heat, 1)
-		lrow = QHBoxLayout()
-		lrow.setContentsMargins(0, 0, 0, 0)
-		lrow.addStretch(1)
-		self.b_grid = button("GRID", "the detailed lens: one cell per layer and per token, with the token each layer reads written in it\nhover a cell for its 10 next tokens, hover a lever to see the cells it leans on\nit opens in its own window (PANELS or its DOCK button put it in the main window)")
-		self.b_grid.clicked.connect(self.open_grid)
-		lrow.addWidget(self.b_grid)
-		self.lens_panel.body.addLayout(lrow)
 		bh.addWidget(self.lens_panel)
 		self.grid_panel = Panel("LENS GRID")
 		self.grid_box = LensGridBox()
@@ -908,9 +901,6 @@ class MainWindow(Frameless, QMainWindow):
 		if name and pick is not None:
 			self.ui["grid_pick"] = dict(self.ui.get("grid_pick") or {}, **{name: pick})
 		self.save_ui()
-
-	def open_grid(self):
-		self.dock.set_shown("grid", True)
 
 	def save_ui(self):
 		if not self.persist_ui:
