@@ -248,7 +248,7 @@ class CloudView(QWidget):
 				s = 1.0 if value > 0 else -1.0
 				gx, gy = c["x"] + dx + c["ux"] * c["r"] * 0.34 * s, c["y"] + dy + c["uy"] * c["r"] * 0.34 * s
 				g = QRadialGradient(QPointF(gx, gy), c["r"] * 0.85)
-				col = QColor(theme.ACCENT if s > 0 else theme.COOL)
+				col = QColor(theme.PLUS if s > 0 else theme.MINUS)
 				col.setAlphaF(min(0.6, strong * min(1.0, abs(value))))
 				g.setColorAt(0.0, col)
 				col = QColor(col)
@@ -264,7 +264,7 @@ class CloudView(QWidget):
 			if k < 0:
 				col, alpha = theme.TEXT, 70 + int(110 * wd["w"])
 			else:
-				col = (theme.ACCENT2 if wd["own"] else theme.ACCENT) if wd["tv"] > 0 else (theme.COOL2 if wd["own"] else theme.COOL)
+				col = (theme.PLUS2 if wd["own"] else theme.PLUS) if wd["tv"] > 0 else (theme.MINUS2 if wd["own"] else theme.MINUS)
 				alpha = (150 + int(105 * wd["w"])) if wd["own"] else 120
 			if dim:
 				alpha = int(alpha * 0.28)
@@ -293,7 +293,7 @@ class CloudView(QWidget):
 			if v is not None:
 				d = (now - base) if now is not None and base is not None else 0.0
 				p.setFont(theme.mono(7.5))
-				p.setPen(theme.qc(theme.ACCENT2 if d > 0.005 else (theme.COOL2 if d < -0.005 else theme.MUTED), 255 if not (focus >= 0 and not on) else 90))
+				p.setPen(theme.qc(theme.PLUS2 if d > 0.005 else (theme.MINUS2 if d < -0.005 else theme.MUTED), 255 if not (focus >= 0 and not on) else 90))
 				p.drawText(QRectF(r.x() - 30, r.bottom() + 1, r.width() + 60, 13), Qt.AlignmentFlag.AlignCenter, f"{v:+.2f}" + (f"  {'▲' if d >= 0 else '▼'}{abs(d):.2f}" if abs(d) > 0.005 else ""))
 		p.end()
 

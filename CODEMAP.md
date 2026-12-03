@@ -107,7 +107,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
 | `workfolder.py` | Startup dialog when the working folder cannot be reached |
-| `theme.py`, `eva.py` | Styles, accents, NERV drawing primitives |
+| `theme.py`, `eva.py` | Styles, accents (`ACCENTS`, `COOLS`, tinted grounds `GROUNDS`), + / − colours `PLUS` / `MINUS` apart from the chrome (`signs`: the redder of the two is always −), NERV drawing primitives |
 | `frame.py` | Frameless window helpers |
 | `splash.py`, `icon.py`, `qtlog.py` | Splash, drawn icon, Qt error log |
 | `shutdown.py` | Shutdown at the end of the list |

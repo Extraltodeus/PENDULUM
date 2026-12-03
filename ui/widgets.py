@@ -262,7 +262,8 @@ def swatches(p, name, left, cy):
 	a = theme.ACCENTS.get(name)
 	if not a:
 		return
-	colors = [a[0], a[1], theme.COOLS.get(name, theme.COOL_DEFAULT)[0]]
+	s = theme.signs(name)
+	colors = [a[0], s[2], s[0]]
 	x = left
 	for c in colors:
 		p.fillRect(QRectF(x, cy - 5, 11, 10), QColor(c))
@@ -1781,7 +1782,7 @@ class LeverTable(QWidget):
 		slider_bg = self._slider_bg(x_s0, x_s1, mid, one)
 		tslider_bg = self._slider_bg_target(x_s0, x_s1, mid, half) if self.mode == "target" else None
 		gauge_bg = self._gauge_bg(bw, smax)
-		lits = {True: self._gauge_lit(bw, theme.ACCENT), False: self._gauge_lit(bw, theme.COOL)}
+		lits = {True: self._gauge_lit(bw, theme.PLUS), False: self._gauge_lit(bw, theme.MINUS)}
 		n_seg = (int(bw) - 2 + 3) // 4
 		t_anim = time.perf_counter()
 		for i, t in enumerate(self.traits):
@@ -2035,9 +2036,9 @@ class LeverTable(QWidget):
 			gm = info.get("gen_mult")
 			rows.append(("lever", f"L{info['layers'][0]}–L{info['layers'][-1]} · gain {info.get('gain', 0) * (gm or 1.0):.3f}" + (f" · calibrated on generations (×{gm:.2f})" if gm else ""), theme.TEXT))
 			if plus:
-				rows.append(("reads as +", CT.joined(plus), theme.ACCENT2))
+				rows.append(("reads as +", CT.joined(plus), theme.PLUS2))
 			if minus:
-				rows.append(("reads as −", CT.joined(minus), theme.COOL2))
+				rows.append(("reads as −", CT.joined(minus), theme.MINUS2))
 		else:
 			rows.append(("lever", "not calibrated yet: moving the slider extracts it (~10-40 s)", theme.WARN))
 		if t.get("edited"):
@@ -2849,7 +2850,7 @@ class LensHeat(QWidget):
 		tv = fr["tv"][l][0]
 		inten = min(1.0, 0.18 + 2.2 * fr["p"][l][0])
 		k = abs(tv)
-		return theme.mix(theme.PANEL2, theme.ACCENT if tv >= 0 else theme.COOL, min(1.0, k * 3.0) * inten) if k > 0.05 else theme.mix(theme.PANEL2, theme.TEXT, 0.35 * inten)
+		return theme.mix(theme.PANEL2, theme.PLUS if tv >= 0 else theme.MINUS, min(1.0, k * 3.0) * inten) if k > 0.05 else theme.mix(theme.PANEL2, theme.TEXT, 0.35 * inten)
 
 	def restyle(self):
 		frames = list(self.frames)
@@ -3008,7 +3009,7 @@ class ConceptList(QWidget):
 		width = max(self.width(), 1)
 		for n, it, s, x, y, line, tw in placed:
 			v = it.get("tv", 0.0)
-			col = theme.mix(theme.TEXT, theme.ACCENT if v >= 0 else theme.COOL, min(1.0, abs(v) * 3)) if abs(v) > 0.05 else theme.qc(theme.TEXT)
+			col = theme.mix(theme.TEXT, theme.PLUS if v >= 0 else theme.MINUS, min(1.0, abs(v) * 3)) if abs(v) > 0.05 else theme.qc(theme.TEXT)
 			alpha = 0.35 + 0.65 * (it["lift"] - lo) / max(hi - lo, 1e-6) if self.fade else 1.0
 			if over and line == last:
 				alpha *= 1.0 - 0.75 * min(1.0, (x + tw / 2) / width)
@@ -4767,7 +4768,7 @@ class SettingsDialog(EvaDialog):
 		accent = AccentCombo()
 		accent.addItems(list(theme.ACCENTS))
 		accent.setMinimumWidth(accent.sizeHint().width() + 50)
-		accent.setCurrentText(self.prefs["accent"])
+		accent.setCurrentText(theme.accent_id(self.prefs["accent"]))
 		row("accent", "accent color", guard_wheel(accent), "previewed as you pick it · CANCEL restores the previous one")
 		reset = button("RESET THE LAYOUT")
 		reset.clicked.connect(self.reset_layout.emit)

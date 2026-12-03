@@ -124,12 +124,12 @@ class CardBox(QWidget):
 			if side and k:
 				self.line(table.cellAt(i, 0).firstCursorPosition(), k, kf, key_color, room - 2 * PAD)
 			if kind in ("poles", "words"):
-				for n, tint in enumerate((theme.COOL, theme.ACCENT)):
+				for n, tint in enumerate((theme.MINUS, theme.PLUS)):
 					cell = table.cellAt(i, at + n)
 					if kind == "poles":
 						self.pole(cell, data[0][n], data[1][n], n, vf, tint, half)
 					else:
-						self.words(cell, data[n], (theme.COOL2, theme.ACCENT2)[n], vf, tint, half)
+						self.words(cell, data[n], (theme.MINUS2, theme.PLUS2)[n], vf, tint, half)
 				continue
 			table.mergeCells(i, at, 1, 2)
 			c = table.cellAt(i, at).firstCursorPosition()

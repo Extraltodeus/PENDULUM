@@ -1,3 +1,4 @@
+import math
 from PySide6.QtGui import QColor, QFont, QFontDatabase
 from PySide6.QtWidgets import QWidget
 
@@ -28,6 +29,12 @@ BLUE = "#2f6bff"
 
 ACCENT_RGB = (1.0, 0.42, 0.10)
 COOL_RGB = (0.56, 0.49, 1.0)
+PLUS = "#ff6a1a"
+PLUS2 = "#ffb07a"
+MINUS = "#8f7dff"
+MINUS2 = "#c3b8ff"
+PLUS_RGB = (1.0, 0.42, 0.10)
+MINUS_RGB = (0.56, 0.49, 1.0)
 WHITE_RGB = (0.86, 0.85, 0.83)
 ACCENTS = {
 	"ember": ("#ff6a1a", "#ffb07a"),
@@ -49,14 +56,14 @@ ACCENTS = {
 	"mono": ("#d8d8dc", "#f2f2f4"),
 	"abyss": ("#13a89a", "#8fe0d6"),
 	"synthwave": ("#ff2bd6", "#ff9cee"),
-	"rose": ("#f09898", "#fcd0cc"),
-	"lilac": ("#b9a0ff", "#e0d4ff"),
-	"lemon": ("#f8ec00", "#fffcd0"),
-	"bone": ("#d8bc8c", "#f0e2c8"),
-	"steel": ("#6a8cb4", "#b4cae4"),
-	"moss": ("#8ca83a", "#c8e08c"),
-	"copper": ("#c06a30", "#e8b088"),
-	"plum": ("#9c3c78", "#d890bc"),
+	"cherenkov": ("#3d7bff", "#9fc0ff"),
+	"ultraviolet": ("#a100ff", "#d08cff"),
+	"sulfur": ("#f2ff00", "#faffa0"),
+	"blood-moon": ("#d10a0a", "#ff5a4a"),
+	"oscilloscope": ("#00ffc8", "#9dffe9"),
+	"plasma": ("#ff00aa", "#ff8fd4"),
+	"nixie": ("#ff5a00", "#ffa66b"),
+	"xenon": ("#ffffff", "#c8c8d0"),
 	"hacker": ("#00ff00", "#ffff00")
 	}
 COOLS = {
@@ -73,16 +80,33 @@ COOLS = {
 	"mono": ("#8a8a92", "#b8b8c0"),
 	"abyss": ("#ff7a5c", "#ffbfae"),
 	"synthwave": ("#2ee6ff", "#a8f4ff"),
-	"rose": ("#6fa8e8", "#bcd8f8"),
-	"lilac": ("#ffb85c", "#ffdcae"),
-	"lemon": ("#a070ff", "#d2bcff"),
-	"bone": ("#6f9fd0", "#b8d2ec"),
-	"steel": ("#f0a050", "#f8d0a4"),
-	"moss": ("#d060c0", "#eeb0e4"),
-	"copper": ("#3cc8c0", "#a8ece6"),
-	"plum": ("#f0c860", "#fae6b0"),
+	"cherenkov": ("#ffb84d", "#ffdca0"),
+	"ultraviolet": ("#ff8a3d", "#ffc49e"),
+	"sulfur": ("#ff3fae", "#ff9fd6"),
+	"blood-moon": ("#ff1f1f", "#ff8a80"),
+	"oscilloscope": ("#ffa21a", "#ffd08a"),
+	"plasma": ("#ffd23d", "#ffe99e"),
+	"nixie": ("#4dd2ff", "#a6e9ff"),
+	"xenon": ("#ff2bd6", "#ff9cee"),
 	"hacker": ("#d700b2", "#ff0000")
 	}
+PLUSES = {
+	"cherenkov": ("#5ee0ff", "#b8f2ff"),
+	"ultraviolet": ("#d4ff3a", "#ecff9e"),
+	"blood-moon": ("#f2e6cc", "#fff8ea"),
+	"plasma": ("#00ffa2", "#9dffd6"),
+	"xenon": ("#ffffff", "#ffffff")
+	}
+GROUNDS = {
+	"cherenkov": "#03060d",
+	"ultraviolet": "#0a0410",
+	"sulfur": "#0b0b02",
+	"blood-moon": "#140101",
+	"oscilloscope": "#020b09",
+	"plasma": "#0d020a",
+	"nixie": "#080706"
+	}
+RENAMED = {"rose": "plasma", "lilac": "ultraviolet", "lemon": "sulfur", "bone": "nixie", "steel": "cherenkov", "moss": "oscilloscope", "copper": "nixie", "plum": "blood-moon"}
 COOL_DEFAULT = ("#8f7dff", "#c3b8ff")
 STYLES = {"nerv": "NERV · neon terminal", "plain": "plain · sober"}
 STYLE_NAME = "nerv"
@@ -189,10 +213,11 @@ def _palette():
 		BG, PANEL, PANEL2, LINE, LINE2, HANDLE, MUTED, DIM = (PLAIN[k] for k in ("BG", "PANEL", "PANEL2", "LINE", "LINE2", "HANDLE", "MUTED", "DIM"))
 		return
 	lift = 0.32 if luma(ACCENT) < 0.2 else 0.0
-	BG, PANEL, PANEL2 = "#000000", "#020203", "#09090b"
-	LINE = mix("#000000", ACCENT, 0.24 + lift).name()
-	LINE2 = mix("#000000", ACCENT, 0.4 + lift).name()
-	HANDLE = mix("#000000", ACCENT, 0.62 + lift * 0.5).name()
+	ground = GROUNDS.get(ACCENT_NAME)
+	BG, PANEL, PANEL2 = (ground, mix(ground, "#ffffff", 0.008).name(), mix(ground, "#ffffff", 0.03).name()) if ground else ("#000000", "#020203", "#09090b")
+	LINE = mix(BG, ACCENT, 0.24 + lift).name()
+	LINE2 = mix(BG, ACCENT, 0.4 + lift).name()
+	HANDLE = mix(BG, ACCENT, 0.62 + lift * 0.5).name()
 	MUTED, DIM = "#86828a", "#4d4a52"
 
 
@@ -203,15 +228,35 @@ def apply_style(name):
 	STYLE = _style()
 
 
+def accent_id(name):
+	name = RENAMED.get(name, name)
+	return name if name in ACCENTS else "ember"
+
+
+def rgb(c):
+	q = QColor(c)
+	return (q.redF(), q.greenF(), q.blueF())
+
+
+def redness(c):
+	q = QColor(c)
+	h = q.hsvHue()
+	return 0.0 if h < 0 else q.hsvSaturationF() * q.valueF() * math.cos(math.radians(h))
+
+
+def signs(name):
+	name = accent_id(name)
+	plus, minus = PLUSES.get(name, ACCENTS[name]), COOLS.get(name, COOL_DEFAULT)
+	return minus + plus if redness(plus[0]) > redness(minus[0]) else plus + minus
+
+
 def apply_accent(name):
-	global ACCENT, ACCENT2, ACCENT_RGB, COOL, COOL2, COOL_RGB, ON_ACCENT, NEON, ACCENT_NAME, STYLE
-	ACCENT_NAME = name if name in ACCENTS else "ember"
+	global ACCENT, ACCENT2, ACCENT_RGB, COOL, COOL2, COOL_RGB, PLUS, PLUS2, MINUS, MINUS2, PLUS_RGB, MINUS_RGB, ON_ACCENT, NEON, ACCENT_NAME, STYLE
+	ACCENT_NAME = accent_id(name)
 	ACCENT, ACCENT2 = ACCENTS[ACCENT_NAME]
 	COOL, COOL2 = COOLS.get(ACCENT_NAME, COOL_DEFAULT)
-	c = QColor(ACCENT)
-	ACCENT_RGB = (c.redF(), c.greenF(), c.blueF())
-	k = QColor(COOL)
-	COOL_RGB = (k.redF(), k.greenF(), k.blueF())
+	PLUS, PLUS2, MINUS, MINUS2 = signs(ACCENT_NAME)
+	ACCENT_RGB, COOL_RGB, PLUS_RGB, MINUS_RGB = rgb(ACCENT), rgb(COOL), rgb(PLUS), rgb(MINUS)
 	ON_ACCENT = "#000000" if luma(ACCENT) > 0.3 else "#ffffff"
 	NEON = ACCENT if luma(ACCENT) >= 0.22 else ACCENT2
 	_palette()

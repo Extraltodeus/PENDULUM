@@ -504,7 +504,7 @@ class TraceDialog(EvaDialog):
 		elif k == "matrix":
 			moves = sorted((e.get("moves") or {}).items(), key=lambda kv: -abs(kv[1]))
 			out.append(f"<p>lever <span style='color:{theme.TEXT}'>{esc(e.get('lever'))}</span> alone at {e.get('dose', 0):+.2f}: change of each measured trait</p>")
-			out.append("<p>" + "<br>".join(f"<span style='color:{theme.TEXT if abs(v) >= 0.03 else theme.MUTED}'>{esc(n)}</span> <span style='color:{theme.ACCENT2 if v >= 0 else theme.COOL2}'>{v:+.3f}</span>" for n, v in moves) + "</p>")
+			out.append("<p>" + "<br>".join(f"<span style='color:{theme.TEXT if abs(v) >= 0.03 else theme.MUTED}'>{esc(n)}</span> <span style='color:{theme.PLUS2 if v >= 0 else theme.MINUS2}'>{v:+.3f}</span>" for n, v in moves) + "</p>")
 			out.append(f"<p>{mute('its own trait should move most; the others are the interactions the alignment accounts for · kept per model, measured again when the lever changes')}</p>")
 		elif k == "goal_scan":
 			out.append(f"<p>goal <span style='color:{theme.TEXT}'>{esc(e.get('goal'))}</span>: the model reads your target answers with the goal lever at each strength, in the order tried (nothing is written)</p>")

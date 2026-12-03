@@ -240,7 +240,7 @@ class MixDialog(EvaDialog):
 			it.setData(3, Qt.ItemDataRole.UserRole, ratio or 0.0)
 			for k in range(5):
 				it.setToolTip(k, "" if k in (1, 2, 3) else f"{r['name']} × {o['name']}\noverlap {c:+.2f} · after decoupling {left:+.2f}" + (f" · DECOUPLED pushes ×{ratio:.2f} as hard as SUM" if ratio is not None else "") + f"\n{text}")
-			tone = theme.qc(theme.ACCENT if c > 0 else theme.COOL) if abs(c) >= ALONE else theme.qc(theme.DIM)
+			tone = theme.qc(theme.PLUS if c > 0 else theme.MINUS) if abs(c) >= ALONE else theme.qc(theme.DIM)
 			it.setForeground(1, QBrush(tone))
 			it.setForeground(4, QBrush(theme.qc(color)))
 			if ratio is not None and ratio > 1.05:
@@ -253,7 +253,7 @@ class MixDialog(EvaDialog):
 		self.words_title.setText(f"WHAT {r['name'].upper()} READS AS · {r['kept']:.0%} ITS OWN · AT L{r['layer']}")
 		m = theme.MUTED
 		out = [f'<p style="color:{m}">the tokens its direction reads as through the lens, alone and once what it shares is removed · <span style="color:{theme.ACCENT2}"><b>new</b></span> ones appear, the <s>gone</s> ones were carried by what it shared<br>a decoupled reading shows the lever without its neighbours: it is never applied on its own, so odd words here do not mean they get pushed</p>']
-		for sign, color, alone, mixed in (("+ " + r["plus"], theme.ACCENT, r["alone"], r["mixed"]), ("− " + r["minus"], theme.COOL, r["alone_minus"], r["mixed_minus"])):
+		for sign, color, alone, mixed in (("+ " + r["plus"], theme.PLUS, r["alone"], r["mixed"]), ("− " + r["minus"], theme.MINUS, r["alone_minus"], r["mixed_minus"])):
 			out.append(f'<p><span style="color:{color}"><b>{html.escape(sign)}</b></span><br><span style="color:{m}">alone </span>{" · ".join(html.escape(w) for w in alone)}<br><span style="color:{m}">decoupled </span>{self.words(alone, mixed)}</p>')
 		self.view.setHtml("".join(out))
 

@@ -435,7 +435,7 @@ class IrisView(QWidget):
 		for k, tr in enumerate(st["traits"]):
 			th = self.arm(k, K)
 			v = float(tr.get("value", 0.0))
-			color = np.array(theme.ACCENT_RGB if v >= 0 else theme.COOL_RGB)
+			color = np.array(theme.PLUS_RGB if v >= 0 else theme.MINUS_RGB)
 			r0, r1 = R_LN + 0.08, value_radius(v)
 			self._dendrite(add, rng, th, r0, r1, color, k, 1.0, depth=0)
 		n = 2600
@@ -767,8 +767,8 @@ class IrisView(QWidget):
 		self.prog["act"].value = 0
 		self.prog["K"].value = self.K
 		self.prog["L"].value = self.L
-		self.prog["c_plus"].value = theme.ACCENT_RGB
-		self.prog["c_minus"].value = theme.COOL_RGB
+		self.prog["c_plus"].value = theme.PLUS_RGB
+		self.prog["c_minus"].value = theme.MINUS_RGB
 		self.prog["hover"].value = self.focus()
 		self.vao.render(moderngl.POINTS)
 		if self.msaa is not None:
@@ -870,9 +870,9 @@ class IrisView(QWidget):
 			setting = tr.get("setting") or 0.0
 			rows.append(("lever", f"L{tr['layers'][0]}–L{tr['layers'][-1]} · gain {tr.get('gain') or 0:.2f} · setting {setting:+.2f}" + (f" → applied {applied:+.2f}" if abs(applied - setting) > 1e-3 else ""), theme.TEXT))
 			if plus:
-				rows.append(("reads as +", CT.joined(plus), theme.ACCENT2))
+				rows.append(("reads as +", CT.joined(plus), theme.PLUS2))
 			if minus:
-				rows.append(("reads as −", CT.joined(minus), theme.COOL2))
+				rows.append(("reads as −", CT.joined(minus), theme.MINUS2))
 		else:
 			rows.append(("lever", "not calibrated yet (move its slider or CALIBRATE)", theme.MUTED))
 		if tr.get("lex_plus"):

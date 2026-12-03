@@ -200,7 +200,7 @@ class LensGrid(QAbstractScrollArea):
 		self.bold = theme.mono(8, True)
 		self.fits = {}
 		k = [i / SHADES for i in range(SHADES + 1)]
-		self.lut = {"conf": [theme.mix(theme.PANEL2, "#ffffff", 0.03 + 0.3 * v) for v in k], "plus": [theme.mix(theme.PANEL2, theme.ACCENT, 0.9 * v) for v in k], "minus": [theme.mix(theme.PANEL2, theme.COOL, 0.9 * v) for v in k], "ink": [theme.mix(theme.DIM, theme.TEXT, min(1.0, 0.25 + 1.6 * v)) for v in k]}
+		self.lut = {"conf": [theme.mix(theme.PANEL2, "#ffffff", 0.03 + 0.3 * v) for v in k], "plus": [theme.mix(theme.PANEL2, theme.PLUS, 0.9 * v) for v in k], "minus": [theme.mix(theme.PANEL2, theme.MINUS, 0.9 * v) for v in k], "ink": [theme.mix(theme.DIM, theme.TEXT, min(1.0, 0.25 + 1.6 * v)) for v in k]}
 		self.ink = {name: [QColor("#000000") if theme.luma(c) > 0.42 else QColor(theme.TEXT) for c in self.lut[name]] for name in ("plus", "minus")}
 		self.viewport().update()
 
@@ -561,7 +561,7 @@ class LensGrid(QAbstractScrollArea):
 			notes.append([("leans: ", theme.MUTED)] + lean)
 		if self.lever is not None and self.tint is not None and c < len(self.tint):
 			v = float(self.tint[c, li])
-			notes.append([((self.names.get(self.lever) or {}).get("name", self.lever) + f": {v:+.3f}", theme.ACCENT if v >= 0 else theme.COOL)])
+			notes.append([((self.names.get(self.lever) or {}).get("name", self.lever) + f": {v:+.3f}", theme.PLUS if v >= 0 else theme.MINUS)])
 		return {"layer": f"L{self.layers[li]}", "title": f"after {shown(fr['tok'])!r} · token {c + 1} · reads next:", "rows": rows, "notes": notes}
 
 	def leanings(self, fr, li):
@@ -574,7 +574,7 @@ class LensGrid(QAbstractScrollArea):
 			if abs(v[i]) < LEAN:
 				break
 			names = self.names.get(self.trait_ids[i]) or {}
-			out.append((("" if not out else " · ") + f"{names.get('plus' if v[i] > 0 else 'minus', self.trait_ids[i])} {abs(v[i]):.2f}", theme.ACCENT if v[i] > 0 else theme.COOL))
+			out.append((("" if not out else " · ") + f"{names.get('plus' if v[i] > 0 else 'minus', self.trait_ids[i])} {abs(v[i]):.2f}", theme.PLUS if v[i] > 0 else theme.MINUS))
 		return out
 
 	def mouseMoveEvent(self, e):
