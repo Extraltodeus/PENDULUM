@@ -113,10 +113,6 @@ class CardBox(QWidget):
 		at = bar.value() if same else 0
 		self.fill(card or {"rows": [("", HINT, theme.MUTED)]}, theme.ACCENT if pinned else theme.COOL2 if self.live else theme.MUTED)
 		bar.setValue(at)
-		fit = self.showing_token and self.view.document().size().height() + 8 < self.height() - self.chart.height()
-		self.view.setMaximumHeight(int(self.view.document().size().height()) + 8 if fit else 16777215)
-		self.root.setStretch(0, 0 if fit else 1)
-		self.root.setStretch(2, 1 if fit else 0)
 
 	def room(self, font):
 		return int(max(eva.text_w(font, k) for k in KEYS)) + 16

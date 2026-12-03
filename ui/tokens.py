@@ -61,6 +61,7 @@ class Columns:
 class TokenList(QWidget):
 	picked = Signal(object)
 	searched = Signal(str)
+	hovered = Signal(object)
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -224,6 +225,7 @@ class TokenList(QWidget):
 		if i != self.hover:
 			self.hover = i
 			self.update()
+			self.hovered.emit(self.rows[i] if i >= 0 else None)
 		if i in self.cut:
 			QToolTip.showText(e.globalPosition().toPoint(), self.cut[i], self)
 		else:
@@ -232,6 +234,7 @@ class TokenList(QWidget):
 	def leaveEvent(self, e):
 		self.hover = -1
 		self.update()
+		self.hovered.emit(None)
 
 	def mousePressEvent(self, e):
 		if e.button() != Qt.MouseButton.LeftButton:
@@ -328,6 +331,7 @@ class FollowCard(QWidget):
 		self.plot = None
 		self.hover_x = None
 		self.cut = []
+		self.peek = False
 
 	def lever_name(self, tid):
 		return (self.names.get(tid) or tid or "").upper()
@@ -372,7 +376,7 @@ class FollowCard(QWidget):
 		fmt = QFontMetricsF(title)
 		info = self.info or {}
 		en = info.get("en") or ""
-		head = "◆ " + shown(info.get("str") or self.word) + (f"  ·  {en}" if en and en.lower() != shown(info.get("str") or self.word).lower() else "")
+		head = ("" if self.peek else "◆ ") + shown(info.get("str") or self.word) + (f"  ·  {en}" if en and en.lower() != shown(info.get("str") or self.word).lower() else "")
 		self.close_r = QRectF(w - 22, 4, 18, 18)
 		p.setPen(theme.qc(theme.TEXT))
 		p.drawText(QPointF(8, 18), fmt.elidedText(head, Qt.TextElideMode.ElideRight, w - 40))
@@ -416,7 +420,7 @@ class FollowCard(QWidget):
 		info = self.info or {}
 		word = shown(info.get("str") or self.word)
 		en = info.get("en") or ""
-		return {"title": "◆ " + word + (f"  ·  {en}" if en and en.lower() != word.lower() else ""), "rows": self.text_rows(), "chart": self.chart_data(), "token": True}
+		return {"title": ("" if self.peek else "◆ ") + word + (f"  ·  {en}" if en and en.lower() != word.lower() else ""), "rows": self.text_rows(), "chart": self.chart_data(), "token": True, "peek": self.peek}
 
 	def mouseMoveEvent(self, e):
 		hot = self.close_r.contains(e.position())
@@ -452,6 +456,7 @@ class TokenBox(QWidget):
 	follow = Signal(object)
 	changed = Signal()
 	card_changed = Signal(object)
+	peek_wanted = Signal(object)
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -509,6 +514,11 @@ class TokenBox(QWidget):
 		self.list = TokenList()
 		self.list.picked.connect(self.on_pick)
 		self.list.searched.connect(self.find.setText)
+		self.list.hovered.connect(self.on_hover)
+		self.peek_row = None
+		self.peek_t = QTimer(self)
+		self.peek_t.setSingleShot(True)
+		self.peek_t.timeout.connect(self.peek_now)
 		self.head = Header(self.list)
 		self.head.sorted.connect(self.on_sort)
 		lay.addWidget(self.head)
@@ -774,8 +784,39 @@ class TokenBox(QWidget):
 			return
 		self.follow.emit({"id": row["id"], "str": row.get("str") or ""})
 
+	def on_hover(self, row):
+		if self.list.followed:
+			return
+		self.peek_row = row
+		self.peek_t.start(120 if row is not None else 250)
+
+	def peek_now(self):
+		if self.list.followed:
+			return
+		row = self.peek_row
+		if row is None:
+			if self.card.peek:
+				self.card.peek, self.card.info, self.card.word, self.card.curve = False, None, "", None
+				self.card.hide()
+				self.card_moved(True)
+			return
+		self.peek_wanted.emit(row)
+
+	def set_peek(self, info):
+		row = self.peek_row
+		if self.list.followed or row is None or not info or info.get("id") != row.get("id"):
+			return
+		spark = row.get("spark") or []
+		layers = self.list.layers if len(self.list.layers) == len(spark) else list(range(len(spark)))
+		self.card.peek, self.card.info, self.card.word = True, info, row.get("str") or ""
+		self.card.curve = {"layers": layers, "p": spark, "avg": self.list.mode == "avg"} if self.list.mode in ("live", "avg") and len(spark) > 1 else None
+		self.card.setVisible(not self.elsewhere)
+		self.card.update()
+		self.card_moved(True)
+
 	def set_follow(self, word, info=None):
 		self.list.followed = (word or "").strip().lower()
+		self.card.peek = False
 		if not word:
 			self.card.info, self.card.word, self.card.curve, self.watch = None, "", None, None
 			self.card.hide()

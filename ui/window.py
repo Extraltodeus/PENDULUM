@@ -437,6 +437,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.grid.changed.connect(self.on_grid_pin)
 		self.chat.marks_changed.connect(self.tokens.set_hits)
 		self.tokens.card_changed.connect(self.on_token_card)
+		self.tokens.peek_wanted.connect(lambda row: self.snap.get("loaded") and self.worker.light("token_peek", lambda s, i=int(row["id"]): s.token_info([i]), "reading a token"))
 		self.status_panel = Panel("STATUS")
 		self.status_box = StatusBox()
 		self.status_panel.body.addWidget(self.status_box)
@@ -2859,6 +2860,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.tokens.set_rows(res)
 		elif name == "token_follow":
 			self.on_token_info(res)
+		elif name == "token_peek":
+			self.tokens.set_peek(res)
 		elif name == "mix_report" and isinstance(res, dict):
 			if self.mix_dlg is not None:
 				self.mix_dlg.set_report(res)
