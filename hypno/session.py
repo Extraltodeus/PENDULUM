@@ -886,8 +886,6 @@ class Session:
 		self.axis_best = (best.to(torch.int16).cpu().numpy(), val.float().cpu().numpy())
 		every = self.scorer.axis_scores(self.lexicons, self.english, masked=False)
 		stack = torch.stack([every[t] for t in self.scorer.ids])
-		best = stack.abs().argmax(0)
-		self.tok_best = (best.to(torch.int16).cpu().numpy(), stack.gather(0, best[None])[0].float().cpu().numpy())
 		self.axis_stack = stack.half()
 
 	def trait_defs(self):
@@ -1402,11 +1400,28 @@ class Session:
 		base = "baseline_quick" if cur.get("quick") and "baseline_quick" in self.pmeans else "baseline"
 		return now, base if base in self.pmeans else None
 
+	@torch.no_grad()
+	def tok_best_now(self):
+		if self.axis_stack is None or not self.scorer.ids:
+			return None
+		off = self.inactive()
+		on = tuple(k for k, t in enumerate(self.scorer.ids) if t not in off)
+		if self.tok_best is not None and self.tok_best[2] == on:
+			return self.tok_best
+		if not on:
+			self.tok_best = (None, None, on)
+			return self.tok_best
+		rows = self.axis_stack[torch.tensor(on, device=self.axis_stack.device)].float()
+		best = rows.abs().argmax(0)
+		val = rows.gather(0, best[None])[0]
+		self.tok_best = (np.asarray(on, dtype=np.int16)[best.cpu().numpy()], val.cpu().numpy(), on)
+		return self.tok_best
+
 	def closest(self, i):
-		if self.tok_best is None or not self.scorer.ids:
+		tb = self.tok_best_now()
+		if tb is None or tb[0] is None:
 			return "", 0.0
-		best_t, best_v = self.tok_best
-		return self.scorer.ids[int(best_t[i])], float(best_v[i])
+		return self.scorer.ids[int(tb[0][i])], float(tb[1][i])
 
 	def token_item(self, i, pm, pb, pr, lift, near=False):
 		tid, tv = self.closest(i)
@@ -1433,9 +1448,10 @@ class Session:
 			ok = hit & torch.tensor([any(ch.isalnum() for ch in s) for s in self.strings], dtype=torch.bool, device=dev)
 		else:
 			ok = ok & ((pm > TOKEN_MIN) if side == "pushed" else (pr > TOKEN_MIN))
-		if lever and self.scorer.ids and lever in self.scorer.ids and self.tok_best is not None:
+		tb = self.tok_best_now()
+		if lever and self.scorer.ids and lever in self.scorer.ids and tb is not None and tb[0] is not None:
 			k = self.scorer.ids.index(lever)
-			ok = ok & torch.as_tensor(self.tok_best[0] == k, device=dev) & torch.as_tensor(np.abs(self.tok_best[1]) >= 0.005, device=dev)
+			ok = ok & torch.as_tensor(tb[0] == k, device=dev) & torch.as_tensor(np.abs(tb[1]) >= 0.005, device=dev)
 		score = (lift if side == "pushed" else -lift).masked_fill(~ok, -1e9)
 		vals, idx = score.topk(min(n * 4, score.shape[0]))
 		if q:

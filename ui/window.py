@@ -436,6 +436,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.pin_sync = False
 		self.grid.changed.connect(self.on_grid_pin)
 		self.chat.marks_changed.connect(self.tokens.set_hits)
+		self.tokens.card_changed.connect(self.on_token_card)
 		self.status_panel = Panel("STATUS")
 		self.status_box = StatusBox()
 		self.status_panel.body.addWidget(self.status_box)
@@ -546,6 +547,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris.cardUnpinned.connect(self.card_unpinned)
 		self.iris.cardChanged.connect(self.card_box.set_card)
 		self.card_box.closed.connect(self.iris.unpin_all)
+		self.card_box.token_closed.connect(lambda: self.follow_token(None))
 		self.lever_table.edit_requested.connect(self.edit_trait)
 		self.lever_table.duplicate_requested.connect(self.duplicate_trait)
 		self.lever_table.delete_requested.connect(self.delete_trait)
@@ -672,6 +674,7 @@ class MainWindow(Frameless, QMainWindow):
 		if seen != self.rows_seen and self.apply_rows():
 			self.rows_seen = seen
 		self.iris.set_card_out(self.dock.is_shown("card"))
+		self.tokens.set_elsewhere(self.dock.is_shown("card"))
 		self.sync_band.lead()
 		self.snapper.apply()
 		if getattr(self, "panels_breath", None) is not None:
@@ -3030,6 +3033,9 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris.set_token_mark(tid, tv, f["str"])
 		self.lever_table.set_follow(tid, tv)
 
+	def on_token_card(self, card):
+		self.card_box.set_token(card if self.dock.is_shown("card") else None)
+
 	def on_grid_pin(self):
 		if self.pin_sync:
 			return
@@ -3041,7 +3047,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.follow_token(None)
 
 	def tokens_moved(self):
-		key = json.dumps([[tag, s.get("at"), s.get("quick")] for tag, s in sorted(self.summaries.items())] + [sorted((k, round(v, 3)) for k, v in self.applied.items() if v)])
+		key = json.dumps([[tag, s.get("at"), s.get("quick")] for tag, s in sorted(self.summaries.items())] + [sorted((k, round(v, 3)) for k, v in self.applied.items() if v), sorted(self.inactive)])
 		if key == self.tokens_key:
 			return
 		self.tokens_key = key

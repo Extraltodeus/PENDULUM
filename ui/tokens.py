@@ -5,12 +5,12 @@ from PySide6.QtGui import QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QScrollArea, QToolTip, QVBoxLayout, QWidget
 
 from ui import theme
+from ui.layerchart import draw_chart, pct
 from ui.widgets import SegSwitch, guard_wheel, hscroll
 
 ROW = 18
 HEAD = 16
 CARD_H = 150
-P_FLOOR = 1e-6
 MODES = (("profile", "PROFILE", "what your settings make the model inclined to say, read on the last profile (or measure), compared with neutral text"), ("live", "LIVE", "what the lens reads in the workspace band while the model writes, token after token"))
 SIDES = (("pushed", "PUSHED", "words the model says more than on neutral text", "PUSHED"), ("held", "HELD BACK", "words the model says less than on neutral text", "HELD"))
 
@@ -18,13 +18,6 @@ SIDES = (("pushed", "PUSHED", "words the model says more than on neutral text", 
 def shown(s):
 	t = " ".join((s or "").replace("\n", "↵").split())
 	return t or "␠"
-
-
-def pct(p):
-	if p is None:
-		return "—"
-	v = p * 100
-	return f"{v:.0f}%" if v >= 10 else f"{v:.1f}%" if v >= 0.1 else f"{v:.2f}%" if v >= 0.01 else "<0.01%"
 
 
 def ratio(lift):
@@ -289,7 +282,7 @@ class FollowCard(QWidget):
 			rows.append(("neutral text", f"{pct(ref['p'])} · rank #{ref['rank']}", theme.TEXT))
 		cl = info.get("closest") or {}
 		if cl.get("tid") and abs(cl.get("tv") or 0.0) >= 0.005:
-			rows.append(("closest lever", f"{self.lever_name(cl['tid'])} {'+' if cl['tv'] > 0 else '−'}", theme.signed_color(cl["tv"])))
+			rows.append(("closest lever", f"{self.lever_name(cl['tid'])} {'+' if cl['tv'] > 0 else '−'}", theme.PLUS if cl["tv"] > 0 else theme.MINUS))
 		lev = info.get("levers") or []
 		up = [e for e in lev if e["effect"] > 0]
 		down = [e for e in lev if e["effect"] < 0]
@@ -347,65 +340,17 @@ class FollowCard(QWidget):
 		p.end()
 
 	def chart(self, p, r):
-		font = theme.mono(7)
-		fm = QFontMetricsF(font)
-		p.setFont(font)
-		cap = r.top() + fm.capHeight()
-		plot = QRectF(r.left() + 26, r.top() + 12, r.width() - 30, r.height() - 26)
-		p.fillRect(plot, theme.qc(theme.BG))
-		ylog = lambda v: plot.bottom() - plot.height() * (math.log10(max(v, P_FLOOR)) - math.log10(P_FLOOR)) / -math.log10(P_FLOOR)
-		p.setPen(theme.qc(theme.DIM))
-		for v, t in ((1.0, "100%"), (1e-2, "1%"), (1e-4, ".01%")):
-			yy = ylog(v)
-			p.fillRect(QRectF(plot.left(), yy, plot.width(), 1), theme.qc(theme.LINE))
-			p.drawText(QPointF(r.left(), yy + fm.capHeight() / 2), t)
-		curve = self.curve
-		self.plot = None
-		if curve and len(curve["layers"]) > 1:
-			layers, vals = curve["layers"], curve["p"]
-			top = max(layers[-1], 1)
-			xl = lambda l: plot.left() + plot.width() * l / top
-			self.plot = (QRectF(plot), top)
-			if self.band:
-				lo, hi = self.band
-				p.fillRect(QRectF(xl(lo), plot.top(), xl(hi) - xl(lo), plot.height()), theme.qc(theme.ACCENT, 26))
-			p.setPen(QPen(theme.qc(theme.PLUS), 1.6))
-			p.drawPolyline(QPolygonF([QPointF(xl(l), ylog(v)) for l, v in zip(layers, vals)]))
-			if self.hover_x is not None and plot.left() <= self.hover_x <= plot.right():
-				want = (self.hover_x - plot.left()) / max(plot.width(), 1) * top
-				k = min(range(len(layers)), key=lambda j: abs(layers[j] - want))
-				x, yy = xl(layers[k]), ylog(vals[k])
-				p.setPen(QPen(theme.qc(theme.TEXT, 140), 1, Qt.PenStyle.DotLine))
-				p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
-				p.setPen(Qt.PenStyle.NoPen)
-				p.setBrush(theme.qc(theme.TEXT))
-				p.drawEllipse(QPointF(x, yy), 2.5, 2.5)
-				label = f"L{layers[k]} · {pct(vals[k])}"
-				lw = fm.horizontalAdvance(label) + 8
-				lx = min(max(plot.left(), x - lw / 2), plot.right() - lw)
-				p.fillRect(QRectF(lx, plot.top() + 1, lw, fm.height() + 2), theme.qc(theme.PANEL2, 230))
-				p.setPen(theme.qc(theme.TEXT))
-				p.drawText(QPointF(lx + 4, plot.top() + 2 + fm.ascent()), label)
-			p.setPen(theme.qc(theme.MUTED))
-			p.drawText(QPointF(r.left(), cap), fm.elidedText("PER LAYER · mean over the reply" if curve.get("avg") else "PER LAYER · last token written (LIVE)", Qt.TextElideMode.ElideRight, r.width()))
-			p.setPen(theme.qc(theme.DIM))
-			p.drawText(QPointF(plot.left(), plot.bottom() + 11), "L0")
-			end = f"L{layers[-1]}"
-			p.drawText(QPointF(plot.right() - fm.horizontalAdvance(end), plot.bottom() + 11), end)
-			return
+		self.plot = draw_chart(p, r, self.chart_data(), self.hover_x)
+
+	def chart_data(self):
 		info = self.info or {}
-		bars = [(k, label, col) for k, label, col in (("ref", "neutral", theme.MUTED), ("base", "no levers", theme.TEXT), ("now", "now", theme.PLUS)) if info.get(k)]
-		p.setPen(theme.qc(theme.MUTED))
-		p.drawText(QPointF(r.left(), cap), fm.elidedText("WORKSPACE BAND · profile (per layer: LIVE)", Qt.TextElideMode.ElideRight, r.width()))
-		if not bars:
-			return
-		step = plot.width() / len(bars)
-		for n, (k, label, col) in enumerate(bars):
-			x = plot.left() + step * n + step * 0.25
-			yy = ylog(info[k]["p"])
-			p.fillRect(QRectF(x, yy, step * 0.5, plot.bottom() - yy), theme.qc(col, 200))
-			p.setPen(theme.qc(theme.DIM))
-			p.drawText(QPointF(x + step * 0.25 - fm.horizontalAdvance(label) / 2, plot.bottom() + 11), label)
+		return {"curve": self.curve, "band": self.band, "bars": {k: info[k]["p"] for k in ("ref", "base", "now") if info.get(k)}}
+
+	def card_dict(self):
+		info = self.info or {}
+		word = shown(info.get("str") or self.word)
+		en = info.get("en") or ""
+		return {"title": "◆ " + word + (f"  ·  {en}" if en and en.lower() != word.lower() else ""), "rows": self.text_rows(), "chart": self.chart_data(), "token": True}
 
 	def mouseMoveEvent(self, e):
 		hot = self.close_r.contains(e.position())
@@ -413,7 +358,7 @@ class FollowCard(QWidget):
 			self.close_hot = hot
 			self.update()
 		pos = e.position()
-		over = self.plot is not None and self.plot[0].adjusted(-4, 0, 4, 0).contains(pos)
+		over = self.plot is not None and self.plot.adjusted(-4, 0, 4, 0).contains(pos)
 		x = pos.x() if over else None
 		if x != self.hover_x:
 			self.hover_x = x
@@ -440,6 +385,7 @@ class TokenBox(QWidget):
 	asked = Signal(object)
 	follow = Signal(object)
 	changed = Signal()
+	card_changed = Signal(object)
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -509,6 +455,10 @@ class TokenBox(QWidget):
 		self.card.closed.connect(lambda: self.follow.emit(None))
 		self.card.hide()
 		lay.addWidget(self.card)
+		self.elsewhere = False
+		self.card_t = QTimer(self)
+		self.card_t.setSingleShot(True)
+		self.card_t.timeout.connect(lambda: self.card_changed.emit(self.card.card_dict() if self.card.word else None))
 		self.note = QLabel("")
 		theme.tag_font(self.note, 7.5)
 		self.note.setMinimumWidth(20)
@@ -560,6 +510,7 @@ class TokenBox(QWidget):
 		self.band = list(band) if band else None
 		self.card.band = self.list.band = self.band
 		self.card.update()
+		self.card_moved()
 
 	def query_args(self):
 		return {"side": self.side, "lever": self.lever, "query": self.query}
@@ -664,6 +615,7 @@ class TokenBox(QWidget):
 			self.watch_n += 1
 			self.card.curve = self.watch
 			self.card.update()
+			self.card_moved()
 		if self.mode == "live" and self.isVisible():
 			self.schedule()
 
@@ -674,6 +626,7 @@ class TokenBox(QWidget):
 		if self.watch_sum and self.watch:
 			self.card.curve = {"layers": self.watch["layers"], "p": [v / self.watch_n for v in self.watch_sum], "avg": True}
 			self.card.update()
+			self.card_moved()
 		self.show_rows()
 
 	def schedule(self):
@@ -732,6 +685,9 @@ class TokenBox(QWidget):
 		self.show_rows()
 
 	def on_pick(self, row):
+		if self.list.followed and word_of(row) == self.list.followed:
+			self.follow.emit(None)
+			return
 		self.follow.emit({"id": row["id"], "str": row.get("str") or ""})
 
 	def set_follow(self, word, info=None):
@@ -743,11 +699,27 @@ class TokenBox(QWidget):
 			self.card.word = word
 			if info is not None:
 				self.card.info = info
-			self.card.show()
+			self.card.setVisible(not self.elsewhere)
 		self.list.update()
 		self.card.update()
+		self.card_moved()
 		self.changed.emit()
 
 	def set_hits(self, n):
 		self.card.hits = int(n)
 		self.card.update()
+		self.card_moved()
+
+	def card_moved(self, now=False):
+		if now:
+			self.card_t.start(0)
+		elif not self.card_t.isActive():
+			self.card_t.start(150)
+
+	def set_elsewhere(self, on):
+		on = bool(on)
+		if on == self.elsewhere:
+			return
+		self.elsewhere = on
+		self.card.setVisible(bool(self.card.word) and not on)
+		self.card_moved(True)

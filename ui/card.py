@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QTextEdit, QToolButton, QVBoxLayout, QWidget
 
 from ui import cardtext as CT
 from ui import eva, evahud, theme
+from ui.layerchart import LayerChart
 
 HINT = "hover a lever, a concept or a band edge of the iris, or pin one: its card shows here"
 NARROW = 320
@@ -24,6 +25,7 @@ class CardText(QTextEdit):
 
 class CardBox(QWidget):
 	closed = Signal()
+	token_closed = Signal()
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -39,7 +41,9 @@ class CardBox(QWidget):
 		self.b_close.setToolTip("release the pinned card")
 		self.b_close.setCursor(Qt.CursorShape.PointingHandCursor)
 		self.b_close.setFixedSize(20, 20)
-		self.b_close.clicked.connect(self.closed)
+		self.b_close.clicked.connect(self.on_close)
+		self.token = None
+		self.showing_token = False
 		self.view = CardText()
 		self.view.setReadOnly(True)
 		self.view.setUndoRedoEnabled(False)
@@ -47,6 +51,11 @@ class CardBox(QWidget):
 		self.view.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
 		self.view.document().setDocumentMargin(0)
 		root.addWidget(self.view, 1)
+		self.chart = LayerChart()
+		self.chart.hide()
+		root.addWidget(self.chart)
+		root.addStretch(0)
+		self.root = root
 		self.restyle()
 
 	def restyle(self):
@@ -63,6 +72,18 @@ class CardBox(QWidget):
 		self.card, self.live = card, live
 		self.draw()
 
+	def set_token(self, card):
+		if card == self.token:
+			return
+		self.token = card
+		self.draw()
+
+	def on_close(self):
+		if self.showing_token:
+			self.token_closed.emit()
+		else:
+			self.closed.emit()
+
 	def resizeEvent(self, e):
 		super().resizeEvent(e)
 		if self.width() != self.drawn_w:
@@ -72,6 +93,12 @@ class CardBox(QWidget):
 		self.drawn_w = self.width()
 		card = self.card
 		pinned = bool(card) and self.live and card["pinned"]
+		self.showing_token = self.token is not None and not (self.live and card and not card["pinned"])
+		if self.showing_token:
+			card, pinned = dict(self.token, pinned=True), True
+		self.chart.setVisible(self.showing_token)
+		self.chart.set_data(card.get("chart") if self.showing_token else None)
+		self.b_close.setToolTip("stop following this word" if self.showing_token else "release the pinned card")
 		self.b_close.setVisible(pinned)
 		title = card["title"] if card else ""
 		same = bool(card) and title == self.title
@@ -80,6 +107,10 @@ class CardBox(QWidget):
 		at = bar.value() if same else 0
 		self.fill(card or {"rows": [("", HINT, theme.MUTED)]}, theme.ACCENT if pinned else theme.COOL2 if self.live else theme.MUTED)
 		bar.setValue(at)
+		fit = self.showing_token and self.view.document().size().height() + 8 < self.height() - self.chart.height()
+		self.view.setMaximumHeight(int(self.view.document().size().height()) + 8 if fit else 16777215)
+		self.root.setStretch(0, 0 if fit else 1)
+		self.root.setStretch(2, 1 if fit else 0)
 
 	def room(self, font):
 		return int(max(eva.text_w(font, k) for k in KEYS)) + 16
