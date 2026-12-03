@@ -1482,7 +1482,8 @@ class Session:
 		return out
 
 	def near_words(self, i, n=10):
-		return [self.strings[j].strip() for j in self.near_ids(i, n)]
+		ids = self.near_ids(i, n)
+		return [self.strings[j].strip() + (f" ({en})" if en and en.lower() != self.strings[j].strip().lower() else "") for j, en in zip(ids, self.en_of(ids))]
 
 	@torch.no_grad()
 	def token_info(self, ids):
