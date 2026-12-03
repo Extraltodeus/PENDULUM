@@ -1197,6 +1197,7 @@ class LeverTable(QWidget):
 	goals_requested = Signal(str)
 	exempt_requested = Signal(str, bool)
 	extract_requested = Signal(str)
+	extract_again_requested = Signal(str)
 	target_committed = Signal(str, object)
 	as_lever_requested = Signal(str)
 	order_changed = Signal(object)
@@ -2244,6 +2245,10 @@ class LeverTable(QWidget):
 			act = menu.addAction("EXTRACT NOW")
 			act.setData(("extract", tid))
 			act.setToolTip("build this lever now (extraction, then calibration), without moving its slider\nplanned in TO DO like any computation")
+		if info and info.get("kind") != "optimized":
+			act = menu.addAction("EXTRACT AGAIN")
+			act.setData(("extract_again", tid))
+			act.setToolTip("throw this lever away and build it again from its definition (extraction, then calibration)\nits current version stays in use until the new one is ready, and comes back if the extraction fails\nplanned in TO DO like any computation")
 		act = menu.addAction("RECALIBRATE")
 		act.setData(("recalibrate", tid))
 		act.setEnabled(bool(info) and info.get("kind") != "optimized")
@@ -2317,7 +2322,7 @@ class LeverTable(QWidget):
 		if kind == "exempt":
 			self.exempt_requested.emit(tid, tid not in self.exempt)
 			return
-		{"edit": self.edit_requested, "duplicate": self.duplicate_requested, "delete": self.delete_requested, "restore": self.restore_requested, "recalibrate": self.recalibrate_requested, "extract": self.extract_requested}[kind].emit(tid)
+		{"edit": self.edit_requested, "duplicate": self.duplicate_requested, "delete": self.delete_requested, "restore": self.restore_requested, "recalibrate": self.recalibrate_requested, "extract": self.extract_requested, "extract_again": self.extract_again_requested}[kind].emit(tid)
 
 	def ask_value(self, tid):
 		t = next((r for r in self.traits if r["id"] == tid), None)

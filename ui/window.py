@@ -497,6 +497,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.header.buttons["map"].clicked.connect(self.remap)
 		self.header.buttons["calibrate"].clicked.connect(lambda: self.calibrate_all())
 		self.lever_table.extract_requested.connect(lambda tid: self.calibrate_all([tid]))
+		self.lever_table.extract_again_requested.connect(self.extract_again)
 		self.header.buttons["export"].clicked.connect(self.export)
 		self.header.buttons["assets"].clicked.connect(self.open_assets)
 		self.apply_keys = [QShortcut(QKeySequence(k), self, self.apply_key) for k in ("Ctrl+Return", "Ctrl+Enter")]
@@ -2174,6 +2175,16 @@ class MainWindow(Frameless, QMainWindow):
 			self.plan_add("build", f"build the lever {names}", job, {"ids": todo}, units=len(todo))
 			return
 		self.plan_add("calibrate", f"calibrate {len(todo)} lever{'s' if len(todo) > 1 else ''}: " + names, job, {"ids": todo}, units=len(todo))
+
+	def extract_again(self, tid):
+		self.calib_pending.add(tid)
+		self.sync_pending()
+
+		def job(s, t=tid):
+			s.extract_again(t, self.worker.stop)
+			return 1
+
+		self.plan_add("build", f"extract the lever {self.lever_name(tid)} again", job, {"ids": [tid]}, units=1)
 
 	def uncalib(self, ids):
 		self.calib_pending.difference_update(ids)

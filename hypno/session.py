@@ -2729,6 +2729,21 @@ class Session:
 		_active, _free, guarded = self.split_levers()
 		return {"scale": self.guard_scale, "kl": self.coherence_kl, "factors": dict(self.blame), "free": list(self.guard_free), "auto": self.judge_auto(), "unjudged": sorted(self.unjudged(guarded)), "dose_max": self.dose_max(), "mix": dict(getattr(self, "mix_info", None) or {}), **(self.coherence_info or {})}
 
+	def extract_again(self, tid, stop=None):
+		old = self.levers.pop(tid, None)
+		name = (self.trait_by_id(tid) or {}).get("name", tid)
+		self.log(f"extracting '{name}' again from its definition (the previous version comes back if this fails)…")
+		try:
+			self.build_all([tid], stop)
+		except BaseException:
+			if tid not in self.levers and old is not None:
+				self.levers[tid] = old
+				self.persist()
+				self.emit("levers", self.lever_state())
+			raise
+		lv = self.levers.get(tid) or {}
+		self.log(f"'{name}' extracted again" + (f" · reads as: {', '.join(s.strip() for s in (lv.get('reads_as') or [])[:8])}" if lv.get("reads_as") else ""), "ok")
+
 	def recalibrate_levers(self, ids=None, stop=None):
 		ids = [t for t in (ids or list(self.levers)) if t in self.levers and self.levers[t].get("kind") != "optimized"]
 		if not ids:
