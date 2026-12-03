@@ -140,7 +140,6 @@ class Readout:
 			sel = logits[:, w]
 			p = (sel.float() - lse.float()).exp()
 			out["watch_p"] = p.T.tolist()
-			out["watch_rank"] = ((logits[:, None, :] > sel[:, :, None]).sum(-1) + 1).T.tolist()
 			if rows is not None:
 				out["watch_band"] = p[rows].mean(0).tolist()
 		return out

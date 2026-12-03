@@ -75,7 +75,13 @@ class CardBox(QWidget):
 	def set_token(self, card):
 		if card == self.token:
 			return
+		bare = lambda c: {k: v for k, v in c.items() if k != "chart"} if c else c
+		chart_only = card is not None and self.token is not None and bare(card) == bare(self.token)
 		self.token = card
+		if chart_only:
+			if self.showing_token:
+				self.chart.set_data(card.get("chart"))
+			return
 		self.draw()
 
 	def on_close(self):

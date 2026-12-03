@@ -2722,7 +2722,10 @@ class MainWindow(Frameless, QMainWindow):
 			self.set_system(text)
 
 	def live_wanted(self):
-		return self.dock.is_shown("lens") or self.dock.is_shown("grid") or (self.dock.is_shown("tokens") and (self.tokens.mode == "live" or self.followed is not None))
+		lens = self.dock.is_shown("lens") or self.dock.is_shown("grid")
+		tokens = self.dock.is_shown("tokens")
+		parts = {"lens": lens, "band": tokens and self.tokens.mode == "live", "watch": self.followed is not None and (tokens or self.dock.is_shown("card"))}
+		return parts if any(parts.values()) else False
 
 	def nothing_waits(self):
 		return not any(not i["info"] for i in self.todo_plan.pending())

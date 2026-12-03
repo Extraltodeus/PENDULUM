@@ -70,6 +70,8 @@ LIVE_TOP = 40
 EN_MIN = 0.3
 NEAR_FILL = 40
 CROWD_MIN = 0.03
+LIGHT_STEP = 3
+LIVE_ALL = {"lens": True, "band": True, "watch": True}
 FOLLOW_MAX = 8
 OVERCOUNT = 1.5
 SEED_LOCK = 42
@@ -149,6 +151,7 @@ class Session:
 		self.tok_mask = None
 		self.tok_best = None
 		self.tok_keep = None
+		self.pr_np = None
 		self.levers = {}
 		self.strengths = {}
 		self.guard_scale = 1.0
@@ -1593,8 +1596,8 @@ class Session:
 		self.follow_ids = [int(i) for i in ids or [] if 0 <= int(i) < len(self.strings or [])][:FOLLOW_MAX]
 		return list(self.follow_ids)
 
-	def live_extra(self, layers, band_rows):
-		extra = self.readout.frame_extra(list(self.follow_ids), band_rows, LIVE_TOP * 3)
+	def live_extra(self, layers, band_rows, watch=True):
+		extra = self.readout.frame_extra(list(self.follow_ids) if watch else [], band_rows, LIVE_TOP * 3)
 		out = {}
 		if "band" in extra:
 			if self.tok_keep is None:
@@ -1602,16 +1605,19 @@ class Session:
 			pairs = [(i, p) for i, p in zip(*extra["band"]) if self.tok_keep[i]][:LIVE_TOP]
 			ids, ps = [i for i, _p in pairs], [p for _i, p in pairs]
 			pr = (self.reference or {}).get("pmean")
+			if isinstance(pr, torch.Tensor) and (self.pr_np is None or self.pr_np[0] is not pr):
+				self.pr_np = (pr, pr.float().cpu().numpy())
+			ref = self.pr_np[1] if isinstance(pr, torch.Tensor) else None
 			ens = self.en_of(ids)
 			per = self.readout.layer_probs(ids)
 			rows = []
 			for i, p, en, pl in zip(ids, ps, ens, per):
 				tid, tv = self.closest(i)
-				rows.append({"id": int(i), "str": self.strings[i], "en": en, "p": float(p), "lift": float(math.log((p + 1e-7) / (float(pr[i]) + 1e-7))) if isinstance(pr, torch.Tensor) else None, "tid": tid, "tv": tv, "pl": [round(v, 6) for v in pl]})
+				rows.append({"id": int(i), "str": self.strings[i], "en": en, "p": float(p), "lift": float(math.log((p + 1e-7) / (float(ref[i]) + 1e-7))) if ref is not None else None, "tid": tid, "tv": tv, "pl": [round(v, 6) for v in pl]})
 			out["band"] = rows
 			out["layers"] = list(layers)
 		if "watch_p" in extra:
-			out["watch"] = {"ids": list(self.follow_ids), "layers": list(layers), "p": extra["watch_p"], "rank": extra["watch_rank"], "band": extra.get("watch_band")}
+			out["watch"] = {"ids": list(self.follow_ids), "layers": list(layers), "p": extra["watch_p"], "band": extra.get("watch_band")}
 		return out
 
 	def translate(self, concepts):
@@ -3645,9 +3651,9 @@ class Session:
 			lever["lora"] = {"file": fname, "rank": lora["rank"], "targets": sorted({t for _l, t in lora["weights"]}), "layers": sorted({int(l) for l, _t in lora["weights"]})}
 		return lever
 
-	def live_layers(self, pick=None):
+	def live_layers(self, pick=None, light=False):
 		L = self.engine.n_layer
-		return sorted(set(range(0, L, 1 if L <= 40 else 2)) | {L - 1} | {int(l) for l in pick or () if 0 <= int(l) < L})
+		return sorted(set(range(0, L, LIGHT_STEP if light else 1 if L <= 40 else 2)) | {L - 1} | {int(l) for l in pick or () if 0 <= int(l) < L})
 
 	def warm_up(self):
 		layers = self.live_layers()
@@ -3668,7 +3674,9 @@ class Session:
 		if len(past) < len(self.history):
 			self.log(f"the dialogue is longer than the context ({self.engine.n_ctx} tokens): its {len(self.history) - len(past)} oldest messages are left out of this reply (CLEAR starts a new dialogue)", "warn")
 		L = self.engine.n_layer
-		layers = self.live_layers(pick)
+		parts = dict(LIVE_ALL, **live) if isinstance(live, dict) else LIVE_ALL
+		live = bool(live) and any(parts.values())
+		layers = self.live_layers(pick, light=not parts["lens"])
 		expand = np.array([min(range(len(layers)), key=lambda j: abs(layers[j] - l)) for l in range(L)])
 		ids = self.scorer.ids
 		best_t, best_v = self.axis_best
@@ -3683,9 +3691,9 @@ class Session:
 			top = ti[:, :3].cpu().numpy()[expand]
 			prob = tp[:, :3].cpu().numpy()[expand]
 			odds = odds.cpu().numpy()[:, expand]
-			payload = {"i": i, "tok": self.strings[tok], "tid": int(tok), "odds": odds.round(3).tolist(), "top": [[self.strings[x] for x in row] for row in top], "p": prob.round(4).tolist(), "trait": [[int(best_t[x]) for x in row] for row in top], "tv": [[float(best_v[x]) for x in row] for row in top], "ids": ids, "lens": self.live_lens.frame(H, layers, ti, tp)}
+			payload = {"i": i, "tok": self.strings[tok], "tid": int(tok), "odds": odds.round(3).tolist(), "top": [[self.strings[x] for x in row] for row in top], "p": prob.round(4).tolist(), "trait": [[int(best_t[x]) for x in row] for row in top], "tv": [[float(best_v[x]) for x in row] for row in top], "ids": ids, "lens": self.live_lens.frame(H, layers, ti, tp) if parts["lens"] else None}
 			try:
-				payload["tokens"] = self.live_extra(layers, band_rows)
+				payload["tokens"] = self.live_extra(layers, band_rows if parts["band"] else [], parts["watch"])
 			except Exception as exc:
 				if not getattr(self, "live_extra_warned", False):
 					self.live_extra_warned = True
@@ -3693,7 +3701,7 @@ class Session:
 			self.emit("frame", payload)
 
 		seed = SEED_LOCK if self.settings.get("chat_seed_lock") else int(np.random.default_rng().integers(1, 2**31 - 1))
-		if live:
+		if live and parts["lens"]:
 			try:
 				self.live_lens.prepare(layers)
 			except Stopped:

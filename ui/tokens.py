@@ -388,7 +388,7 @@ class FollowCard(QWidget):
 		font = theme.mono(7.5)
 		fm = QFontMetricsF(font)
 		p.setFont(font)
-		key_w = max(fm.horizontalAdvance(k) for k, _v, _c in self.text_rows()) + 10
+		key_w = max((fm.horizontalAdvance(k) for k, _v, _c in self.text_rows()), default=0) + 10
 		y = 34
 		self.cut = []
 		for k, v, col in self.text_rows():
@@ -699,7 +699,7 @@ class TokenBox(QWidget):
 			self.watch_n += 1
 			self.card.curve = self.watch
 			self.card.update()
-			self.card_moved()
+			self.card_moved(self.elsewhere)
 		if self.mode == "live" and self.isVisible():
 			self.schedule()
 
