@@ -1,7 +1,7 @@
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetricsF, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QScrollArea, QToolTip, QVBoxLayout, QWidget
 
 from ui import theme
@@ -12,7 +12,7 @@ ROW = 18
 HEAD = 16
 CARD_H = 150
 MODES = (("profile", "PROFILE", "what your settings make the model inclined to say, read on the last profile (or measure), compared with neutral text"), ("live", "LIVE", "what the lens reads in the workspace band while the model writes, token after token"))
-SIDES = (("pushed", "PUSHED", "words the model says more than on neutral text", "PUSHED"), ("held", "HELD BACK", "words the model says less than on neutral text", "HELD"))
+SIDES = (("pushed", "PUSHED", "words the model says more than on neutral text", "PUSHED"), ("held", "HELD BACK", "words the model says less than on neutral text", "HELD"), ("crowded", "CROWDED", "words several active levers act on at once: estimate, each lever's dose times how close the word is to its axis\nthe bar stacks them (right: pushed, left: pulled back), a word pulled both ways is marked ⇄\nthe × is still what the profile measured", "CROWD"))
 
 
 def shown(s):
@@ -34,10 +34,14 @@ def word_of(row):
 	return shown(row.get("str")).lower()
 
 
+def lever_color(n):
+	return QColor.fromHsvF((0.13 + n * 0.381966) % 1.0, 0.62, 1.0)
+
+
 
 
 class Columns:
-	def __init__(self, width, mode):
+	def __init__(self, width, mode, crowded=False):
 		self.mark = (4, 22)
 		x = 28
 		tok = max(80, min(190, int(width * 0.32)))
@@ -47,7 +51,7 @@ class Columns:
 		x += 56
 		self.x = (x, 58)
 		x += 64
-		lever = 104 if width >= 300 else 0
+		lever = (max(104, int((width - x) * 0.42)) if crowded else 104) if width >= 300 else 0
 		graph = width - x - lever - 12 if width >= 340 else 0
 		self.graph = (x, graph) if graph >= 40 else None
 		x += (graph + 8) if self.graph else 0
@@ -72,10 +76,12 @@ class TokenList(QWidget):
 		self.cut = {}
 		self.layers = []
 		self.band = None
+		self.colors = {}
 
 	def set_rows(self, rows, mode, side, empty=""):
 		self.rows, self.mode, self.side, self.empty = list(rows), mode, side, empty
 		self.top = max([abs(r.get("lift") or 0.0) for r in self.rows] + [math.log(10.0)])
+		self.push = max([max(sum(v for _t, v in r.get("effects") or [] if v > 0), -sum(v for _t, v in r.get("effects") or [] if v < 0)) for r in self.rows] + [1e-6])
 		self.hover = min(self.hover, len(self.rows) - 1)
 		self.cut = {}
 		self.setMinimumHeight(self.sizeHint().height())
@@ -104,7 +110,7 @@ class TokenList(QWidget):
 			p.drawText(QRectF(8, 0, w - 16, ROW * 2), Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap, self.empty)
 			p.end()
 			return
-		c = Columns(w, self.mode)
+		c = Columns(w, self.mode, self.mode == "profile" and self.side == "crowded")
 		font = theme.mono(8)
 		fm = QFontMetricsF(font)
 		p.setFont(font)
@@ -146,11 +152,28 @@ class TokenList(QWidget):
 				p.drawText(QPointF(c.x[0], cy), ratio(lift))
 			if c.graph:
 				self.graph(p, row, QRectF(c.graph[0], y + 4, c.graph[1], ROW - 8), mine)
-			if c.lever:
+			if c.lever and row.get("effects") is not None:
+				self.effect_names(p, row, fm, c.lever, cy, i)
+			elif c.lever:
 				text, col = self.lever_text(row)
 				p.setPen(col if text != "—" else theme.qc(theme.DIM))
 				p.drawText(QPointF(c.lever[0], cy), fm.elidedText(text, Qt.TextElideMode.ElideRight, c.lever[1]))
 		p.end()
+
+	def effect_names(self, p, row, fm, col, cy, i):
+		x, room = col
+		parts = ([("⇄ ", theme.qc(theme.MINUS))] if row.get("opposed") else []) + [(f"{(self.names.get(t) or t).upper()}{'+' if v > 0 else '−'} ", self.colors.get(t, theme.qc(theme.MUTED))) for t, v in row["effects"]]
+		full = "".join(t for t, _c in parts).strip()
+		for text, color in parts:
+			w = fm.horizontalAdvance(text)
+			if x + w > col[0] + room:
+				p.setPen(theme.qc(theme.DIM))
+				p.drawText(QPointF(min(x, col[0] + room - fm.horizontalAdvance("…")), cy), "…")
+				self.cut[i] = full
+				break
+			p.setPen(color)
+			p.drawText(QPointF(x, cy), text)
+			x += w
 
 	def graph(self, p, row, r, mine):
 		if self.mode in ("live", "avg"):
@@ -170,6 +193,18 @@ class TokenList(QWidget):
 		mid = r.center().x()
 		p.fillRect(QRectF(r.left(), r.center().y() - 2, r.width(), 4), theme.qc(theme.LINE))
 		p.fillRect(QRectF(mid, r.top(), 1, r.height()), theme.qc(theme.LINE2))
+		if row.get("effects") is not None:
+			half = r.width() / 2
+			right = left = mid
+			for t, v in row["effects"]:
+				w = half * abs(v) / self.push
+				if v > 0:
+					p.fillRect(QRectF(right, r.top() + 1, w - 1, r.height() - 2), self.colors.get(t, theme.qc(theme.MUTED)))
+					right += w
+				else:
+					p.fillRect(QRectF(left - w + 1, r.top() + 1, w - 1, r.height() - 2), self.colors.get(t, theme.qc(theme.MUTED)))
+					left -= w
+			return
 		lift = row.get("lift") or 0.0
 		v = max(-1.0, min(1.0, lift / self.top))
 		half = r.width() / 2
@@ -225,7 +260,7 @@ class Header(QWidget):
 
 	def paintEvent(self, e):
 		p = QPainter(self)
-		c = Columns(self.view.width(), self.view.mode)
+		c = Columns(self.view.width(), self.view.mode, self.view.mode == "profile" and self.view.side == "crowded")
 		font = theme.mono(7.5)
 		fm = QFontMetricsF(font)
 		p.setFont(font)
@@ -234,9 +269,9 @@ class Header(QWidget):
 		mode = self.view.mode
 		cols = [(c.tok, "TOKEN"), (c.p, {"live": "BAND P", "avg": "MEAN P"}.get(mode, "P")), (c.x, "RANK" if mode == "live" else "×")]
 		if c.graph:
-			cols.append((c.graph, {"live": "per layer · last token", "avg": "per layer · mean over the reply"}.get(mode, "held back · vs neutral · pushed")))
+			cols.append((c.graph, {"live": "per layer · last token", "avg": "per layer · mean over the reply"}.get(mode, "pulled back · levers · pushed" if self.view.side == "crowded" else "held back · vs neutral · pushed")))
 		if c.lever:
-			cols.append((c.lever, "CLOSEST LEVER"))
+			cols.append((c.lever, "LEVERS ON IT" if mode == "profile" and self.view.side == "crowded" else "CLOSEST LEVER"))
 		for (x, w), text in cols:
 			p.drawText(QPointF(x, y), fm.elidedText(text, Qt.TextElideMode.ElideRight, w))
 		p.fillRect(QRectF(0, HEAD - 1, self.width(), 1), theme.qc(theme.LINE))
@@ -494,6 +529,7 @@ class TokenBox(QWidget):
 			return
 		self.names, self.active = dict(names), active
 		self.list.names = self.card.names = self.names
+		self.list.colors = {t: lever_color(n) for n, t in enumerate(self.names)}
 		self.levers.blockSignals(True)
 		self.levers.clear()
 		self.levers.addItem("ALL LEVERS", "")
@@ -571,6 +607,9 @@ class TokenBox(QWidget):
 			what = "quick measure" if res.get("quick") else "profile"
 			self.profile_note = f"{what} of {res['at']}" if res.get("at") else what
 			self.profile_note += " · compared with neutral text" + (" · one row per word, word pieces hidden" if not self.query else "")
+			if res.get("levers") is not None:
+				shared = " · ".join(f"{(self.names.get(d['tid']) or d['tid']).upper()} {d['shared']}" + (f" ({d['opposed']} ⇄)" if d["opposed"] else "") for d in res["levers"])
+				self.profile_note = f"{res.get('crowded', 0)} words with 2 levers or more · shared per lever: {shared} · estimate (dose × closeness to the lever's axis)"
 			if self.query and not self.profile_rows:
 				self.profile_note = f"no word with '{self.query}' (a word the model splits into several tokens cannot be found)"
 		self.show_rows()

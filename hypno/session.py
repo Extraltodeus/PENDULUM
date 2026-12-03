@@ -69,6 +69,7 @@ TOKEN_MIN = 2e-5
 LIVE_TOP = 40
 EN_MIN = 0.3
 NEAR_FILL = 40
+CROWD_MIN = 0.03
 FOLLOW_MAX = 8
 OVERCOUNT = 1.5
 SEED_LOCK = 42
@@ -1428,6 +1429,20 @@ class Session:
 		return {"id": int(i), "str": self.strings[i], "p": float(pm[i]), "p_base": float(pb[i]) if pb is not None else None, "p_ref": float(pr[i]), "lift": float(lift[i]), "tid": tid, "tv": tv, "near": near}
 
 	@torch.no_grad()
+	def crowd(self, dev):
+		if self.axis_stack is None or not self.scorer.ids:
+			return None
+		off = self.inactive()
+		doses = self.applied_doses(self.scorer.ids)
+		on = [k for k, t in enumerate(self.scorer.ids) if t not in off and abs(doses[k]) > 1e-6]
+		if len(on) < 2:
+			return None
+		E = self.axis_stack[torch.tensor(on, device=self.axis_stack.device)].float().to(dev) * torch.tensor(doses[on], dtype=torch.float32, device=dev)[:, None]
+		act = E.abs() >= CROWD_MIN
+		E = E * act
+		return E, on, act, E.abs().sum(0), act.sum(0), (E > 0).any(0) & (E < 0).any(0)
+
+	@torch.no_grad()
 	def token_rows(self, side="pushed", lever="", query="", n=120):
 		head = {"side": side, "lever": lever, "query": query, "items": []}
 		pr = (self.reference or {}).get("pmean")
@@ -1446,13 +1461,25 @@ class Session:
 			if found:
 				hit[torch.tensor(found, device=dev)] = True
 			ok = hit & torch.tensor([any(ch.isalnum() for ch in s) for s in self.strings], dtype=torch.bool, device=dev)
+		elif side == "crowded":
+			ok = ok & ((pm > TOKEN_MIN) | (pr > TOKEN_MIN))
 		else:
 			ok = ok & ((pm > TOKEN_MIN) if side == "pushed" else (pr > TOKEN_MIN))
+		crowd = None
+		if side == "crowded":
+			crowd = self.crowd(dev)
+			if crowd is None:
+				return dict(head, why="CROWDED needs at least two active levers with a dose")
+			E, on, act, total, count, opposed = crowd
+			ok = ok & (count >= 2)
 		tb = self.tok_best_now()
-		if lever and self.scorer.ids and lever in self.scorer.ids and tb is not None and tb[0] is not None:
+		if lever and self.scorer.ids and lever in self.scorer.ids:
 			k = self.scorer.ids.index(lever)
-			ok = ok & torch.as_tensor(tb[0] == k, device=dev) & torch.as_tensor(np.abs(tb[1]) >= 0.005, device=dev)
-		score = (lift if side == "pushed" else -lift).masked_fill(~ok, -1e9)
+			if crowd is not None:
+				ok = ok & act[on.index(k)] if k in on else torch.zeros_like(ok)
+			elif tb is not None and tb[0] is not None:
+				ok = ok & torch.as_tensor(tb[0] == k, device=dev) & torch.as_tensor(np.abs(tb[1]) >= 0.005, device=dev)
+		score = (total if crowd is not None else lift if side == "pushed" else -lift).masked_fill(~ok, -1e9)
 		vals, idx = score.topk(min(n * 4, score.shape[0]))
 		if q:
 			order = sorted(range(len(idx)), key=lambda j: (self.strings[idx[j]].strip().lower() != q, not self.strings[idx[j]].strip().lower().startswith(q), -float(vals[j])))
@@ -1476,8 +1503,20 @@ class Session:
 					items.append(self.token_item(j, pm, pb, pr, lift, True))
 		for c, en in zip(items, self.en_of([c["id"] for c in items])):
 			c["en"] = en
+		extra = {}
+		if crowd is not None:
+			ids = [self.scorer.ids[k] for k in on]
+			for c in items:
+				col = E[:, c["id"]].tolist()
+				c["effects"] = sorted([[ids[j], v] for j, v in enumerate(col) if v], key=lambda e: -abs(e[1]))
+				c["opposed"] = bool(opposed[c["id"]])
+				c["crowd"] = float(total[c["id"]])
+			shared = (act & ok[None, :]).sum(1).tolist()
+			against = (act & (ok & opposed)[None, :]).sum(1).tolist()
+			extra["levers"] = sorted([{"tid": t, "shared": int(a), "opposed": int(b)} for t, a, b in zip(ids, shared, against)], key=lambda d: -d["shared"])
+			extra["crowded"] = int(ok.sum())
 		s = self.summaries.get(now) or {}
-		return _jsonable(dict(head, items=items, tag=now, base=base, quick=bool(s.get("quick")), at=s.get("at", "")))
+		return _jsonable(dict(head, items=items, tag=now, base=base, quick=bool(s.get("quick")), at=s.get("at", ""), **extra))
 
 	@torch.no_grad()
 	def near_ids(self, i, n=10):
