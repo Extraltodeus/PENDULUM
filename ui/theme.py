@@ -192,7 +192,7 @@ def mix(a, b, t):
 
 
 def signed_color(v, alpha=255):
-	c = QColor(ACCENT) if v >= 0 else QColor(COOL)
+	c = QColor(PLUS) if v >= 0 else QColor(MINUS)
 	c.setAlpha(alpha)
 	return c
 
