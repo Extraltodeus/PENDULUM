@@ -376,7 +376,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.b_active = button("ACTIVE LEVERS", "choose the levers taken into account: the unchecked ones are hidden here and left out of every operation (dose 0, no alignment)\nfor every model · saved with presets")
 		self.b_presets = button("PRESETS", "save the lever settings, their goals and the system prompt, or load them back (applied at once or planned in TO DO)")
 		self.b_add = button("+ LEVER", "create a custom lever from your own words")
-		self.b_zero = button("ZERO", "set every lever back to 0\nin TARGET it also drops every target (to keep the doses found, switch back to DOSE)")
+		self.b_zero = button("ZERO", "set every lever back to 0 and STRENGTH × back to 1\nin TARGET it also drops every target (to keep the doses found, switch back to DOSE)")
 		self.undo_stack, self.redo_stack = [], []
 		self.b_undo = button("UNDO", "undo the last lever change (Ctrl+Z)")
 		self.b_redo = button("REDO", "redo (Ctrl+Y or Ctrl+Shift+Z)")
@@ -2556,6 +2556,9 @@ class MainWindow(Frameless, QMainWindow):
 			self.lever_table.targets = {}
 			self.run_align()
 		self.submit_levers({t: 0.0 for t in set(self.strengths) | set(self.applied)})
+		if abs(self.mult_bar.values()["all"] - 1.0) > 1e-6:
+			self.mult_bar.set_values({"all": 1.0})
+			self.set_lever_mult(self.mult_bar.values())
 
 	def trait_dialog(self, t=None, mode="new"):
 		from engine.mtmd import pick_mmproj

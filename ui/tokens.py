@@ -1,3 +1,4 @@
+import html
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
@@ -168,7 +169,7 @@ class TokenList(QWidget):
 	def effect_names(self, p, row, fm, col, cy, i):
 		x, room = col
 		parts = ([("⇄ ", theme.qc(theme.MINUS))] if row.get("opposed") else []) + [(f"{(self.names.get(t) or t).upper()}{'+' if v > 0 else '−'} ", self.colors.get(t, theme.qc(theme.MUTED))) for t, v in self.ordered(row)]
-		full = "".join(t for t, _c in parts).strip()
+		full = "<span style='white-space:pre'>" + "".join(f"<span style='color:{QColor(c).name()}'>{html.escape(t)}</span>" for t, c in parts) + "</span>"
 		for text, color in parts:
 			w = fm.horizontalAdvance(text)
 			if x + w > col[0] + room:
