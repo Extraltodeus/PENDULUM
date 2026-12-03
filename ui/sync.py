@@ -592,9 +592,15 @@ class GraphScene:
 		self.offs = np.array([-g, g, 0.0])[None, :, None]
 		self.alphas = (80, 80, 255)
 		self.polys = [[polyline(n) for _ in self.alphas] for _ in range(9)]
-		self.lcd = lcd_for(clamp(self.band * 0.6, 8, 44), lcd, dpr)
-		self.cw = self.lcd.width("+00000000")
+		lh = clamp(self.band * 0.6, 8, 44)
+		need = 2 * lcd_for(lh, lcd, dpr).width("+00000000")
 		self.lx = self.ax
+		if need > self.right - self.lx - 12:
+			self.lx = max(4, round(w * 0.015))
+			room = self.right - self.lx - 12
+			lh = max(5.0, math.floor(lh * min(1.0, room / max(1.0, need)) * 2) / 2)
+		self.lcd = lcd_for(lh, lcd, dpr)
+		self.cw = self.lcd.width("+00000000")
 		self.rx = self.right - self.cw
 		self.ty = (self.band - self.lcd.h) / 2
 		self.by = h - self.band + (self.band - self.lcd.h) / 2
@@ -648,8 +654,10 @@ class GraphScene:
 			yt = self.ty - 3
 			yb = self.by + self.lcd.h + 3 + fc.capHeight()
 			names = list(names or ("INTENT", "APPLIED", "MEASURED"))
-			for x, y, cap in ((self.lx, yt, f"DEV · {names[0]}"), (self.rx, yt, f"DEV · {names[1]}"), (self.lx, yb, f"DEV · {names[2]}"), (self.rx, yb, "DESYNC")):
-				p.drawText(QPointF(x, y), cap)
+			for x, y, cap, room in ((self.lx, yt, f"DEV · {names[0]}", self.rx - self.lx - 8), (self.rx, yt, f"DEV · {names[1]}", w - self.rx - 2), (self.lx, yb, f"DEV · {names[2]}", self.rx - self.lx - 8), (self.rx, yb, "DESYNC", w - self.rx - 2)):
+				cap = fc.elidedText(cap, Qt.TextElideMode.ElideRight, max(0, int(room)))
+				if cap and cap != "…":
+					p.drawText(QPointF(x, y), cap)
 		p.end()
 		return pm
 
