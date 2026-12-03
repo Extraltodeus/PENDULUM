@@ -81,6 +81,19 @@ def settle(slots):
 	return out
 
 
+def settle_col(slots):
+	out = []
+	for slot in slots:
+		side, items = tidy(slot)
+		if side == V:
+			out += [[item] for item in items]
+		elif side == H:
+			out.append([items])
+		elif items:
+			out.append(items)
+	return out
+
+
 def pluck(node, key):
 	found = spot(node, key)
 	if found is not None:
