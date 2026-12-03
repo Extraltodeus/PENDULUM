@@ -1454,7 +1454,16 @@ class MainWindow(Frameless, QMainWindow):
 			self.requeue.pop(it["id"], None)
 			plan.finish(it, "done")
 		self.update_skip()
+		self.show_wanted(it["kind"])
 		QTimer.singleShot(0, self.plan_changed)
+
+	def show_wanted(self, kind):
+		if kind == "layout":
+			self.show_layout()
+		elif kind == "mix":
+			self.update_mix()
+		elif kind == "layers":
+			self.show_layers()
 
 	def hold_again(self, it):
 		if it["kind"] not in ("levers", "align", "system", "active"):
@@ -1505,6 +1514,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.plan_changed()
 
 	def plan_dropped(self, it):
+		self.show_wanted(it["kind"])
 		if it["kind"] in ("levers", "align", "system", "active"):
 			self.reconcile_levers()
 		if it["kind"] in ("calibrate", "recalibrate", "build"):
