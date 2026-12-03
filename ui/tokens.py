@@ -160,9 +160,13 @@ class TokenList(QWidget):
 				p.drawText(QPointF(c.lever[0], cy), fm.elidedText(text, Qt.TextElideMode.ElideRight, c.lever[1]))
 		p.end()
 
+	def ordered(self, row):
+		rank = {t: n for n, t in enumerate(self.colors)}
+		return sorted(row.get("effects") or [], key=lambda e: rank.get(e[0], len(rank)))
+
 	def effect_names(self, p, row, fm, col, cy, i):
 		x, room = col
-		parts = ([("⇄ ", theme.qc(theme.MINUS))] if row.get("opposed") else []) + [(f"{(self.names.get(t) or t).upper()}{'+' if v > 0 else '−'} ", self.colors.get(t, theme.qc(theme.MUTED))) for t, v in row["effects"]]
+		parts = ([("⇄ ", theme.qc(theme.MINUS))] if row.get("opposed") else []) + [(f"{(self.names.get(t) or t).upper()}{'+' if v > 0 else '−'} ", self.colors.get(t, theme.qc(theme.MUTED))) for t, v in self.ordered(row)]
 		full = "".join(t for t, _c in parts).strip()
 		for text, color in parts:
 			w = fm.horizontalAdvance(text)
@@ -196,7 +200,7 @@ class TokenList(QWidget):
 		if row.get("effects") is not None:
 			half = r.width() / 2
 			right = left = mid
-			for t, v in row["effects"]:
+			for t, v in self.ordered(row):
 				w = half * abs(v) / self.push
 				if v > 0:
 					p.fillRect(QRectF(right, r.top() + 1, w - 1, r.height() - 2), self.colors.get(t, theme.qc(theme.MUTED)))
