@@ -68,6 +68,7 @@ LENS_FILES = ("levers.npz", "ref_pmean.pt", "pmeans.pt", "state.json")
 TOKEN_MIN = 2e-5
 LIVE_TOP = 40
 EN_MIN = 0.3
+NEAR_FILL = 40
 FOLLOW_MAX = 8
 OVERCOUNT = 1.5
 SEED_LOCK = 42
@@ -145,6 +146,8 @@ class Session:
 		self.en_cache = {}
 		self.en_sims = {}
 		self.tok_mask = None
+		self.tok_best = None
+		self.tok_keep = None
 		self.levers = {}
 		self.strengths = {}
 		self.guard_scale = 1.0
@@ -872,7 +875,7 @@ class Session:
 		return self.info
 
 	def _axis_best(self):
-		self.en_cache, self.en_sims, self.tok_mask, self.axis_stack, self.tok_keep = {}, {}, None, None, None
+		self.en_cache, self.en_sims, self.tok_mask, self.axis_stack, self.tok_keep, self.tok_best = {}, {}, None, None, None, None
 		if not self.scorer.ids:
 			self.axis_best = (np.zeros(self.readout.n_vocab, dtype=np.int16), np.zeros(self.readout.n_vocab, dtype=np.float32))
 			return
@@ -881,6 +884,10 @@ class Session:
 		best = stack.abs().argmax(0)
 		val = stack.gather(0, best[None])[0]
 		self.axis_best = (best.to(torch.int16).cpu().numpy(), val.float().cpu().numpy())
+		every = self.scorer.axis_scores(self.lexicons, self.english, masked=False)
+		stack = torch.stack([every[t] for t in self.scorer.ids])
+		best = stack.abs().argmax(0)
+		self.tok_best = (best.to(torch.int16).cpu().numpy(), stack.gather(0, best[None])[0].float().cpu().numpy())
 		self.axis_stack = stack.half()
 
 	def trait_defs(self):
@@ -1396,10 +1403,14 @@ class Session:
 		return now, base if base in self.pmeans else None
 
 	def closest(self, i):
-		if self.axis_best is None or not self.scorer.ids:
+		if self.tok_best is None or not self.scorer.ids:
 			return "", 0.0
-		best_t, best_v = self.axis_best
+		best_t, best_v = self.tok_best
 		return self.scorer.ids[int(best_t[i])], float(best_v[i])
+
+	def token_item(self, i, pm, pb, pr, lift, near=False):
+		tid, tv = self.closest(i)
+		return {"id": int(i), "str": self.strings[i], "p": float(pm[i]), "p_base": float(pb[i]) if pb is not None else None, "p_ref": float(pr[i]), "lift": float(lift[i]), "tid": tid, "tv": tv, "near": near}
 
 	@torch.no_grad()
 	def token_rows(self, side="pushed", lever="", query="", n=120):
@@ -1422,9 +1433,9 @@ class Session:
 			ok = hit & torch.tensor([any(ch.isalnum() for ch in s) for s in self.strings], dtype=torch.bool, device=dev)
 		else:
 			ok = ok & ((pm > TOKEN_MIN) if side == "pushed" else (pr > TOKEN_MIN))
-		if lever and self.scorer.ids and lever in self.scorer.ids and self.axis_best is not None:
+		if lever and self.scorer.ids and lever in self.scorer.ids and self.tok_best is not None:
 			k = self.scorer.ids.index(lever)
-			ok = ok & torch.as_tensor(self.axis_best[0] == k, device=dev) & torch.as_tensor(np.abs(self.axis_best[1]) >= 0.005, device=dev)
+			ok = ok & torch.as_tensor(self.tok_best[0] == k, device=dev) & torch.as_tensor(np.abs(self.tok_best[1]) >= 0.005, device=dev)
 		score = (lift if side == "pushed" else -lift).masked_fill(~ok, -1e9)
 		vals, idx = score.topk(min(n * 4, score.shape[0]))
 		if q:
@@ -1438,32 +1449,40 @@ class Session:
 			if key in seen:
 				continue
 			seen.add(key)
-			tid, tv = self.closest(i)
-			items.append({"id": int(i), "str": self.strings[i], "p": float(pm[i]), "p_base": float(pb[i]) if pb is not None else None, "p_ref": float(pr[i]), "lift": float(lift[i]), "tid": tid, "tv": tv})
+			items.append(self.token_item(i, pm, pb, pr, lift))
 			if len(items) >= n:
 				break
+		if q and items:
+			for j in self.near_ids(items[0]["id"], NEAR_FILL):
+				key = self.strings[j].strip().lower()
+				if key not in seen:
+					seen.add(key)
+					items.append(self.token_item(j, pm, pb, pr, lift, True))
 		for c, en in zip(items, self.en_of([c["id"] for c in items])):
 			c["en"] = en
 		s = self.summaries.get(now) or {}
 		return _jsonable(dict(head, items=items, tag=now, base=base, quick=bool(s.get("quick")), at=s.get("at", "")))
 
 	@torch.no_grad()
-	def near_words(self, i, n=6):
-		W, wnorm, plain = self.lookup()
+	def near_ids(self, i, n=10):
+		W, wnorm, _plain = self.lookup()
 		q = W[i].float()
 		q = q / q.norm().clamp_min(1e-6)
-		sims = ((W @ q.to(W.dtype)).float() / wnorm).masked_fill(~plain, -1.0)
+		sims = ((W @ q.to(W.dtype)).float() / wnorm).masked_fill(~self.token_mask(W.device), -1.0)
 		_v, idx = sims.topk(n * 5)
 		seen, out = {self.strings[i].strip().lower()}, []
 		for j in idx.tolist():
-			w = self.strings[j].strip()
-			if w.lower() in seen:
+			w = self.strings[j].strip().lower()
+			if w in seen:
 				continue
-			seen.add(w.lower())
-			out.append(w)
+			seen.add(w)
+			out.append(j)
 			if len(out) >= n:
 				break
 		return out
+
+	def near_words(self, i, n=10):
+		return [self.strings[j].strip() for j in self.near_ids(i, n)]
 
 	@torch.no_grad()
 	def token_info(self, ids):

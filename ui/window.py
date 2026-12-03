@@ -2719,7 +2719,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.set_system(text)
 
 	def live_wanted(self):
-		return self.dock.is_shown("lens") or self.dock.is_shown("grid")
+		return self.dock.is_shown("lens") or self.dock.is_shown("grid") or (self.dock.is_shown("tokens") and (self.tokens.mode == "live" or self.followed is not None))
 
 	def nothing_waits(self):
 		return not any(not i["info"] for i in self.todo_plan.pending())
@@ -3139,7 +3139,7 @@ class MainWindow(Frameless, QMainWindow):
 			"ws": {"autocorr": (self.snap.get("workspace") or {}).get("autocorr"), "agree_top5": (self.snap.get("workspace") or {}).get("agree_top5")},
 		}
 		self.iris.set_state(st)
-		self.tokens.set_levers({t["id"]: t["name"] for t in every})
+		self.tokens.set_levers({t["id"]: t["name"] for t in every}, [t["id"] for t in every if t["id"] not in self.inactive])
 		self.tokens.set_band(st["band"])
 		self.tokens_moved()
 		self.fill_levers(ref, cur)
@@ -3693,9 +3693,11 @@ class MainWindow(Frameless, QMainWindow):
 				self.iris.pulse()
 			return
 		if kind == "chat_done" and p.get("failed"):
+			self.tokens.live_done()
 			self.chat.drop_failed()
 			return
 		if kind == "chat_done":
+			self.tokens.live_done()
 			self.chat.end_assistant(p.get("stats"))
 			SFX.play("eot")
 			if self.history_dlg is not None and self.history_dlg.isVisible():

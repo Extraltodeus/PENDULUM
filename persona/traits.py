@@ -215,7 +215,7 @@ class TraitScorer:
 		a, b = z[:, 0::2], z[:, 1::2]
 		return (a - b).T, torch.logaddexp(a, b).T
 
-	def axis_scores(self, lexicons, english_mask):
+	def axis_scores(self, lexicons, english_mask, masked=True):
 		W = self.readout.W
 		norms = _row_norms(W)
 		out = {}
@@ -224,5 +224,5 @@ class TraitScorer:
 			vm = _unit_rows(W, lexicons[tid]["minus"]["ids"]).mean(0)
 			axis = vp / vp.norm() - vm / vm.norm()
 			s = (W @ axis.to(W.dtype)).float() / norms
-			out[tid] = s.masked_fill(~english_mask.to(W.device), 0.0)
+			out[tid] = s.masked_fill(~english_mask.to(W.device), 0.0) if masked else s
 		return out

@@ -1,9 +1,8 @@
 import math
-from collections import deque
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetricsF, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QScrollArea, QToolTip, QVBoxLayout, QWidget
 
 from ui import theme
 from ui.widgets import SegSwitch, guard_wheel, hscroll
@@ -11,7 +10,6 @@ from ui.widgets import SegSwitch, guard_wheel, hscroll
 HIST = 40
 ROW = 18
 HEAD = 16
-GONE = 60
 CARD_H = 150
 P_FLOOR = 1e-6
 MODES = (("profile", "PROFILE", "what your settings make the model inclined to say, read on the last profile (or measure), compared with neutral text"), ("live", "LIVE", "what the lens reads in the workspace band while the model writes, token after token"))
@@ -44,6 +42,13 @@ def word_of(row):
 	return shown(row.get("str")).lower()
 
 
+def buckets(hist, n=HIST):
+	if len(hist) <= n:
+		return list(hist)
+	step = len(hist) / n
+	return [max(hist[int(k * step):max(int(k * step) + 1, int((k + 1) * step))]) for k in range(n)]
+
+
 class Columns:
 	def __init__(self, width, mode):
 		self.mark = (4, 22)
@@ -64,6 +69,7 @@ class Columns:
 
 class TokenList(QWidget):
 	picked = Signal(object)
+	searched = Signal(str)
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -76,13 +82,14 @@ class TokenList(QWidget):
 		self.hover = -1
 		self.empty = ""
 		self.top = math.log(10.0)
+		self.cut = {}
 
 	def set_rows(self, rows, mode, side, empty=""):
 		self.rows, self.mode, self.side, self.empty = list(rows), mode, side, empty
 		self.top = max([abs(r.get("lift") or 0.0) for r in self.rows] + [math.log(10.0)])
 		self.hover = min(self.hover, len(self.rows) - 1)
-		self.updateGeometry()
-		self.resize(self.width(), self.sizeHint().height())
+		self.cut = {}
+		self.setMinimumHeight(self.sizeHint().height())
 		self.update()
 
 	def sizeHint(self):
@@ -97,21 +104,6 @@ class TokenList(QWidget):
 			return "—", theme.DIM
 		name = (self.names.get(tid) or tid).upper()
 		return f"{name} {'+' if tv > 0 else '−'}", theme.signed_color(tv)
-
-	def tip(self, row, rank):
-		lines = [shown(row.get("str")) + (f"  ·  {row['en']}" if row.get("en") and row["en"].lower() != word_of(row) else "")]
-		if self.mode == "live":
-			lines.append(f"band reading now {pct(row.get('p'))} · rank #{rank} in the band")
-			if row.get("lift") is not None:
-				lines.append(f"{ratio(row['lift'])} compared with neutral text")
-		else:
-			lines.append(f"{pct(row.get('p'))} while the model speaks with your settings · {pct(row.get('p_ref'))} on neutral text ({ratio(row.get('lift'))})")
-			if row.get("p_base") is not None:
-				lines.append(f"{pct(row['p_base'])} without the levers")
-		text, _c = self.lever_text(row)
-		lines.append("closest lever: " + (text if text != "—" else "none clear (its words are on no lever's axis)"))
-		lines.append("click: follow it everywhere (lens grid, dialogue, iris, levers)")
-		return "\n".join(lines)
 
 	def paintEvent(self, e):
 		p = QPainter(self)
@@ -140,18 +132,21 @@ class TokenList(QWidget):
 				p.fillRect(QRectF(0, y, w, ROW), theme.qc(theme.PANEL2))
 			cy = y + ROW / 2 + fm.capHeight() / 2
 			p.setPen(theme.qc(theme.ACCENT if mine else theme.DIM))
-			p.drawText(QPointF(c.mark[0], cy), "◆" if mine else str(i + 1))
+			p.drawText(QPointF(c.mark[0], cy), "◆" if mine else "≈" if row.get("near") else str(i + 1))
 			word = shown(row.get("str"))
 			en = row.get("en") or ""
 			extra = f" · {en}" if en and en.lower() != word.lower() else ""
 			room = c.tok[1]
 			t1 = fm.elidedText(word, Qt.TextElideMode.ElideRight, room)
-			p.setPen(theme.qc(theme.TEXT))
+			p.setPen(theme.qc(theme.MUTED if row.get("near") else theme.TEXT))
 			p.drawText(QPointF(c.tok[0], cy), t1)
 			left = room - fm.horizontalAdvance(t1)
-			if extra and left > 24:
+			t2 = fm.elidedText(extra, Qt.TextElideMode.ElideRight, left) if extra and left > 24 else ""
+			if t2:
 				p.setPen(theme.qc(theme.DIM))
-				p.drawText(QPointF(c.tok[0] + fm.horizontalAdvance(t1), cy), fm.elidedText(extra, Qt.TextElideMode.ElideRight, left))
+				p.drawText(QPointF(c.tok[0] + fm.horizontalAdvance(t1), cy), t2)
+			if t1 != word or t2 != extra:
+				self.cut[i] = word + extra
 			p.setPen(theme.qc(theme.MUTED))
 			p.drawText(QPointF(c.p[0], cy), pct(row.get("p")))
 			if self.mode == "live":
@@ -169,8 +164,8 @@ class TokenList(QWidget):
 		p.end()
 
 	def graph(self, p, row, r, mine):
-		if self.mode == "live":
-			hist = list(row.get("hist") or [])
+		if self.mode in ("live", "avg"):
+			hist = list(row.get("spark") or [])
 			if len(hist) < 2:
 				return
 			top = max(max(hist), 1e-9)
@@ -197,8 +192,8 @@ class TokenList(QWidget):
 		if i != self.hover:
 			self.hover = i
 			self.update()
-		if i >= 0:
-			QToolTip.showText(e.globalPosition().toPoint(), self.tip(self.rows[i], i + 1), self)
+		if i in self.cut:
+			QToolTip.showText(e.globalPosition().toPoint(), self.cut[i], self)
 		else:
 			QToolTip.hideText()
 
@@ -212,6 +207,21 @@ class TokenList(QWidget):
 		i = self.row_at(e.position())
 		if i >= 0:
 			self.picked.emit(self.rows[i])
+
+	def contextMenuEvent(self, e):
+		i = self.row_at(e.pos())
+		if i < 0:
+			return
+		row = self.rows[i]
+		word = shown(row.get("str"))
+		m = QMenu(self)
+		a = m.addAction(f"SEARCH «{word}»")
+		a.setToolTip("put it in the search: the words that contain it come first, then the closest words")
+		a.triggered.connect(lambda _c=False, w=word: self.searched.emit(w))
+		f = m.addAction(f"FOLLOW «{word}»")
+		f.triggered.connect(lambda _c=False, r=row: self.picked.emit(r))
+		m.setToolTipsVisible(True)
+		m.exec(e.globalPos())
 
 
 class Header(QWidget):
@@ -228,10 +238,10 @@ class Header(QWidget):
 		p.setFont(font)
 		p.setPen(theme.qc(theme.DIM))
 		y = HEAD / 2 + fm.capHeight() / 2
-		live = self.view.mode == "live"
-		cols = [(c.tok, "TOKEN"), (c.p, "BAND P" if live else "P"), (c.x, "RANK" if live else "×")]
+		mode = self.view.mode
+		cols = [(c.tok, "TOKEN"), (c.p, {"live": "BAND P", "avg": "MEAN P"}.get(mode, "P")), (c.x, "RANK" if mode == "live" else "×")]
 		if c.graph:
-			cols.append((c.graph, f"last {HIST} tokens" if live else "held back · vs neutral · pushed"))
+			cols.append((c.graph, {"live": f"last {HIST} tokens", "avg": "over the reply"}.get(mode, "held back · vs neutral · pushed")))
 		if c.lever:
 			cols.append((c.lever, "CLOSEST LEVER"))
 		for (x, w), text in cols:
@@ -255,6 +265,9 @@ class FollowCard(QWidget):
 		self.hits = 0
 		self.close_r = QRectF()
 		self.close_hot = False
+		self.plot = None
+		self.hover_x = None
+		self.cut = []
 
 	def lever_name(self, tid):
 		return (self.names.get(tid) or tid or "").upper()
@@ -289,9 +302,6 @@ class FollowCard(QWidget):
 		rows.append(("in the dialogue", f"{self.hits}×" if self.hits else "not yet", theme.MUTED))
 		return rows
 
-	def tips(self):
-		return {"pushed by": "estimate: each active lever's dose times how close this word is to that lever's axis (its + words minus its − words)\nthe real push also depends on the layers and the mix", "held back by": "estimate: each active lever's dose times how close this word is to that lever's axis\nthe real effect also depends on the layers and the mix", "rank": "place of this token among the whole vocabulary, averaged over the workspace band of the profile", "close words": "the words whose embeddings point the same way"}
-
 	def paintEvent(self, e):
 		p = QPainter(self)
 		p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -321,13 +331,18 @@ class FollowCard(QWidget):
 		p.setFont(font)
 		key_w = max(fm.horizontalAdvance(k) for k, _v, _c in self.text_rows()) + 10
 		y = 34
+		self.cut = []
 		for k, v, col in self.text_rows():
 			if y > h - 6:
 				break
 			p.setPen(theme.qc(theme.DIM))
 			p.drawText(QPointF(text_x, y + fm.capHeight()), k)
 			p.setPen(col if not isinstance(col, str) else theme.qc(col))
-			p.drawText(QPointF(text_x + key_w, y + fm.capHeight()), fm.elidedText(v, Qt.TextElideMode.ElideRight, max(20, w - text_x - key_w - 8)))
+			room = max(20, w - text_x - key_w - 8)
+			t = fm.elidedText(v, Qt.TextElideMode.ElideRight, room)
+			p.drawText(QPointF(text_x + key_w, y + fm.capHeight()), t)
+			if t != v:
+				self.cut.append((QRectF(text_x, y - 2, w - text_x, 15), v))
 			y += 15
 		p.end()
 
@@ -345,17 +360,34 @@ class FollowCard(QWidget):
 			p.fillRect(QRectF(plot.left(), yy, plot.width(), 1), theme.qc(theme.LINE))
 			p.drawText(QPointF(r.left(), yy + fm.capHeight() / 2), t)
 		curve = self.curve
+		self.plot = None
 		if curve and len(curve["layers"]) > 1:
 			layers, vals = curve["layers"], curve["p"]
 			top = max(layers[-1], 1)
 			xl = lambda l: plot.left() + plot.width() * l / top
+			self.plot = (QRectF(plot), top)
 			if self.band:
 				lo, hi = self.band
 				p.fillRect(QRectF(xl(lo), plot.top(), xl(hi) - xl(lo), plot.height()), theme.qc(theme.ACCENT, 26))
 			p.setPen(QPen(theme.qc(theme.PLUS), 1.6))
 			p.drawPolyline(QPolygonF([QPointF(xl(l), ylog(v)) for l, v in zip(layers, vals)]))
+			if self.hover_x is not None and plot.left() <= self.hover_x <= plot.right():
+				want = (self.hover_x - plot.left()) / max(plot.width(), 1) * top
+				k = min(range(len(layers)), key=lambda j: abs(layers[j] - want))
+				x, yy = xl(layers[k]), ylog(vals[k])
+				p.setPen(QPen(theme.qc(theme.TEXT, 140), 1, Qt.PenStyle.DotLine))
+				p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
+				p.setPen(Qt.PenStyle.NoPen)
+				p.setBrush(theme.qc(theme.TEXT))
+				p.drawEllipse(QPointF(x, yy), 2.5, 2.5)
+				label = f"L{layers[k]} · {pct(vals[k])}"
+				lw = fm.horizontalAdvance(label) + 8
+				lx = min(max(plot.left(), x - lw / 2), plot.right() - lw)
+				p.fillRect(QRectF(lx, plot.top() + 1, lw, fm.height() + 2), theme.qc(theme.PANEL2, 230))
+				p.setPen(theme.qc(theme.TEXT))
+				p.drawText(QPointF(lx + 4, plot.top() + 2 + fm.ascent()), label)
 			p.setPen(theme.qc(theme.MUTED))
-			p.drawText(QPointF(r.left(), cap), fm.elidedText("PER LAYER · last token written (LIVE)", Qt.TextElideMode.ElideRight, r.width()))
+			p.drawText(QPointF(r.left(), cap), fm.elidedText("PER LAYER · mean over the reply" if curve.get("avg") else "PER LAYER · last token written (LIVE)", Qt.TextElideMode.ElideRight, r.width()))
 			p.setPen(theme.qc(theme.DIM))
 			p.drawText(QPointF(plot.left(), plot.bottom() + 11), "L0")
 			end = f"L{layers[-1]}"
@@ -380,12 +412,15 @@ class FollowCard(QWidget):
 		if hot != self.close_hot:
 			self.close_hot = hot
 			self.update()
-		y = e.position().y()
-		k = int((y - 34) // 15)
-		rows = self.text_rows()
-		if 0 <= k < len(rows) and y >= 34:
-			key, v, _c = rows[k]
-			QToolTip.showText(e.globalPosition().toPoint(), v + ("\n\n" + self.tips()[key] if key in self.tips() else ""), self)
+		pos = e.position()
+		over = self.plot is not None and self.plot[0].adjusted(-4, 0, 4, 0).contains(pos)
+		x = pos.x() if over else None
+		if x != self.hover_x:
+			self.hover_x = x
+			self.update()
+		cut = next((v for r, v in self.cut if r.contains(pos)), None)
+		if cut is not None:
+			QToolTip.showText(e.globalPosition().toPoint(), cut, self)
 		elif hot:
 			QToolTip.showText(e.globalPosition().toPoint(), "stop following this word", self)
 		else:
@@ -393,6 +428,7 @@ class FollowCard(QWidget):
 
 	def leaveEvent(self, e):
 		self.close_hot = False
+		self.hover_x = None
 		self.update()
 
 	def mousePressEvent(self, e):
@@ -418,6 +454,10 @@ class TokenBox(QWidget):
 		self.live = {}
 		self.live_order = []
 		self.steps = 0
+		self.done = False
+		self.watch_sum = None
+		self.watch_n = 0
+		self.active = None
 		self.watch = None
 		self.band = None
 		self.stale = True
@@ -456,6 +496,7 @@ class TokenBox(QWidget):
 		lay.addLayout(bar)
 		self.list = TokenList()
 		self.list.picked.connect(self.on_pick)
+		self.list.searched.connect(self.find.setText)
 		self.head = Header(self.list)
 		lay.addWidget(self.head)
 		self.scroll = QScrollArea()
@@ -496,17 +537,20 @@ class TokenBox(QWidget):
 		self.sides.setVisible(self.mode == "profile")
 		self.show_rows()
 
-	def set_levers(self, names):
+	def set_levers(self, names, active=None):
 		names = {k: v for k, v in (names or {}).items() if k}
-		if names == self.names:
+		active = list(names) if active is None else [k for k in names if k in set(active)]
+		if names == self.names and active == self.active:
 			return
-		self.names = dict(names)
+		self.names, self.active = dict(names), active
 		self.list.names = self.card.names = self.names
 		self.levers.blockSignals(True)
 		self.levers.clear()
 		self.levers.addItem("ALL LEVERS", "")
-		for tid, name in self.names.items():
-			self.levers.addItem(name.upper(), tid)
+		for tid in active:
+			self.levers.addItem(self.names[tid].upper(), tid)
+		if self.lever and self.lever not in active:
+			self.lever = ""
 		self.levers.setCurrentIndex(max(0, self.levers.findData(self.lever)))
 		self.levers.blockSignals(False)
 		self.levers.setToolTip("only the words closest to this lever's axis\n" + self.levers.currentText())
@@ -581,7 +625,8 @@ class TokenBox(QWidget):
 		self.show_rows()
 
 	def live_start(self):
-		self.live, self.live_order, self.steps = {}, [], 0
+		self.live, self.live_order, self.steps, self.done = {}, [], 0, False
+		self.watch_sum, self.watch_n = None, 0
 		self.schedule()
 
 	def add_frame(self, tok):
@@ -596,24 +641,36 @@ class TokenBox(QWidget):
 				now.add(k)
 				cur = self.live.get(k)
 				if cur is None:
-					cur = self.live[k] = dict(row, hist=deque(maxlen=HIST), seen=self.steps)
+					cur = self.live[k] = {"id": k, "hist": [0.0] * (self.steps - 1), "sum": 0.0, "pr": None}
 				cur.update({key: row[key] for key in ("p", "lift", "tid", "tv", "en", "str") if key in row})
-				cur["seen"] = self.steps
 				cur["hist"].append(row["p"])
-			for k, cur in list(self.live.items()):
+				cur["sum"] += row["p"]
+				if row.get("lift") is not None:
+					cur["pr"] = row["p"] / math.exp(max(-30.0, min(30.0, row["lift"])))
+			for k, cur in self.live.items():
 				if k not in now:
 					cur["p"] = 0.0
 					cur["hist"].append(0.0)
-					if self.steps - cur["seen"] > GONE:
-						del self.live[k]
 			self.live_order = [r["id"] for r in rows]
 		w = tok.get("watch")
 		if w and w.get("p"):
 			per = [sum(v) for v in zip(*w["p"])]
 			self.watch = {"layers": w["layers"], "p": per}
+			self.watch_sum = per if self.watch_sum is None or len(self.watch_sum) != len(per) else [a + b for a, b in zip(self.watch_sum, per)]
+			self.watch_n += 1
 			self.card.curve = self.watch
+			self.card.update()
 		if self.mode == "live" and self.isVisible():
 			self.schedule()
+
+	def live_done(self):
+		if not self.steps:
+			return
+		self.done = True
+		if self.watch_sum and self.watch:
+			self.card.curve = {"layers": self.watch["layers"], "p": [v / self.watch_n for v in self.watch_sum], "avg": True}
+			self.card.update()
+		self.show_rows()
 
 	def schedule(self):
 		if not self.paint_t.isActive():
@@ -627,8 +684,25 @@ class TokenBox(QWidget):
 		return not q or q in shown(row.get("str")).lower() or q in (row.get("en") or "").lower()
 
 	def show_rows(self):
-		if self.mode == "live":
-			rows = [self.live[k] for k in self.live_order if k in self.live]
+		if self.mode == "live" and self.done:
+			rows = []
+			for cur in self.live.values():
+				mean = cur["sum"] / self.steps
+				lift = math.log((mean + 1e-9) / (cur["pr"] + 1e-9)) if cur.get("pr") else None
+				rows.append(dict(cur, p=mean, lift=lift, spark=buckets(cur["hist"])))
+			rows.sort(key=lambda r: -r["p"])
+			rows = [r for r in rows if self.lever_ok(r) and self.query_ok(r)]
+			seen, out = set(), []
+			for r in rows:
+				key = word_of(r)
+				if key not in seen:
+					seen.add(key)
+					out.append(r)
+			band = f"band L{self.band[0]}–L{self.band[1]}" if self.band else "workspace band"
+			note = f"{band} · mean over the whole reply ({self.steps} tokens) · × compared with neutral text"
+			self.list.set_rows(out[:200], "avg", self.side, "nothing matches")
+		elif self.mode == "live":
+			rows = [dict(self.live[k], spark=self.live[k]["hist"][-HIST:]) for k in self.live_order if k in self.live]
 			rows = [r for r in rows if self.lever_ok(r) and self.query_ok(r)]
 			seen, out = set(), []
 			for r in rows:
