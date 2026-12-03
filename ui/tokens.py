@@ -327,7 +327,6 @@ class FollowCard(QWidget):
 			rows.append(("held back by", " · ".join(f"{self.lever_name(e['tid'])} {e['dose']:+.2f}" for e in down), theme.MINUS))
 		if info.get("near"):
 			rows.append(("close words", " · ".join(info["near"]), theme.MUTED))
-		rows.append(("in the dialogue", f"{self.hits}×" if self.hits else "not yet", theme.MUTED))
 		return rows
 
 	def paintEvent(self, e):
