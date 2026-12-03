@@ -85,7 +85,7 @@ class FloatBar(QWidget):
 		self.win = win
 		self.setFixedHeight(22)
 		self.setCursor(Qt.CursorShape.SizeAllCursor)
-		self.setToolTip("drag to move this window · drag it onto a panel or an empty row of the main window to dock it there\ndouble-click: back where it was")
+		self.setToolTip("drag to move this window · drag it onto a panel or an empty row of the main window to dock it there")
 		row = QHBoxLayout(self)
 		row.setContentsMargins(6, 0, 0, 0)
 		row.setSpacing(4)
@@ -118,10 +118,6 @@ class FloatBar(QWidget):
 	def mouseReleaseEvent(self, e):
 		if e.button() == Qt.MouseButton.LeftButton:
 			self.win.dock.drag_end(e.globalPosition().toPoint())
-
-	def mouseDoubleClickEvent(self, e):
-		if e.button() == Qt.MouseButton.LeftButton:
-			self.win.dock.dock_in(self.win.key)
 
 	def contextMenuEvent(self, e):
 		self.win.dock.menu(e.globalPos(), self.win.key)
@@ -1244,7 +1240,7 @@ class Dock(QObject):
 			own = self.host_of(at[0]) if at is not None else host
 			if key in self.floats:
 				a = m.addAction(f"DOCK {name}")
-				a.setToolTip("put it back where it was before it got its own window\n(double-clicking its title does it too)")
+				a.setToolTip("put it back where it was before it got its own window")
 				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.dock_in(k)))
 			else:
 				a = m.addAction(f"FLOAT {name}")
