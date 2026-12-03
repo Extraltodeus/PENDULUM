@@ -115,7 +115,7 @@ def local_entries(extra=(), dirs=()):
 		base, n, tag = lens_base(path)
 		if meta.get("model_id"):
 			base = base or meta["model_id"].rstrip("/").split("/")[-1]
-		base = base or os.path.basename(os.path.dirname(path))
+		base = base or os.path.splitext(os.path.basename(path))[0]
 		e = _entry("local", "", "", os.path.basename(path), path, os.path.getsize(path), base, meta.get("n_prompts") or n, tag, {"model_id": meta.get("model_id", "")})
 		if meta.get("model_id"):
 			e["tokens"] = tokens(meta["model_id"].rstrip("/").split("/")[-1]) or e["tokens"]

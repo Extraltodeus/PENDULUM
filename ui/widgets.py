@@ -4189,9 +4189,11 @@ class LensPicker(EvaDialog):
 		self.tree.setUniformRowHeights(True)
 		self.tree.setAlternatingRowColors(False)
 		self.tree.header().setFont(theme.ui(7.5))
-		self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-		self.tree.header().setStretchLastSection(False)
-		for col, w in ((0, 90), (2, 70), (3, 80), (4, 200)):
+		self.tree.header().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+		self.tree.header().setStretchLastSection(True)
+		self.tree.header().setMinimumSectionSize(40)
+		self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+		for col, w in ((0, 90), (1, 300), (2, 70), (3, 80), (4, 200)):
 			self.tree.setColumnWidth(col, w)
 		self.tree.itemDoubleClicked.connect(lambda it, _c: self._use(it))
 		lay.addWidget(self.tree, 1)
