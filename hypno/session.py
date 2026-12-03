@@ -1536,11 +1536,13 @@ class Session:
 			ids, ps = [i for i, _p in pairs], [p for _i, p in pairs]
 			pr = (self.reference or {}).get("pmean")
 			ens = self.en_of(ids)
+			per = self.readout.layer_probs(ids)
 			rows = []
-			for i, p, en in zip(ids, ps, ens):
+			for i, p, en, pl in zip(ids, ps, ens, per):
 				tid, tv = self.closest(i)
-				rows.append({"id": int(i), "str": self.strings[i], "en": en, "p": float(p), "lift": float(math.log((p + 1e-7) / (float(pr[i]) + 1e-7))) if isinstance(pr, torch.Tensor) else None, "tid": tid, "tv": tv})
+				rows.append({"id": int(i), "str": self.strings[i], "en": en, "p": float(p), "lift": float(math.log((p + 1e-7) / (float(pr[i]) + 1e-7))) if isinstance(pr, torch.Tensor) else None, "tid": tid, "tv": tv, "pl": [round(v, 6) for v in pl]})
 			out["band"] = rows
+			out["layers"] = list(layers)
 		if "watch_p" in extra:
 			out["watch"] = {"ids": list(self.follow_ids), "layers": list(layers), "p": extra["watch_p"], "rank": extra["watch_rank"], "band": extra.get("watch_band")}
 		return out

@@ -7,7 +7,6 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, 
 from ui import theme
 from ui.widgets import SegSwitch, guard_wheel, hscroll
 
-HIST = 40
 ROW = 18
 HEAD = 16
 CARD_H = 150
@@ -42,11 +41,6 @@ def word_of(row):
 	return shown(row.get("str")).lower()
 
 
-def buckets(hist, n=HIST):
-	if len(hist) <= n:
-		return list(hist)
-	step = len(hist) / n
-	return [max(hist[int(k * step):max(int(k * step) + 1, int((k + 1) * step))]) for k in range(n)]
 
 
 class Columns:
@@ -83,6 +77,8 @@ class TokenList(QWidget):
 		self.empty = ""
 		self.top = math.log(10.0)
 		self.cut = {}
+		self.layers = []
+		self.band = None
 
 	def set_rows(self, rows, mode, side, empty=""):
 		self.rows, self.mode, self.side, self.empty = list(rows), mode, side, empty
@@ -165,14 +161,18 @@ class TokenList(QWidget):
 
 	def graph(self, p, row, r, mine):
 		if self.mode in ("live", "avg"):
-			hist = list(row.get("spark") or [])
-			if len(hist) < 2:
+			vals = list(row.get("spark") or [])
+			layers = self.layers if len(self.layers) == len(vals) else list(range(len(vals)))
+			if len(vals) < 2:
 				return
-			top = max(max(hist), 1e-9)
-			pts = QPolygonF([QPointF(r.left() + r.width() * k / (HIST - 1) + r.width() * (HIST - len(hist)) / (HIST - 1), r.bottom() - r.height() * v / top) for k, v in enumerate(hist)])
-			rising = hist[-1] >= hist[0]
-			p.setPen(QPen(theme.qc(theme.ACCENT if mine else theme.PLUS if rising else theme.MINUS), 1.3))
-			p.drawPolyline(pts)
+			last = max(layers[-1], 1)
+			xl = lambda l: r.left() + r.width() * l / last
+			if self.band:
+				lo, hi = self.band
+				p.fillRect(QRectF(xl(lo), r.top() - 2, xl(hi) - xl(lo), r.height() + 4), theme.qc(theme.ACCENT, 22))
+			top = max(max(vals), 1e-9)
+			p.setPen(QPen(theme.qc(theme.ACCENT if mine else theme.PLUS), 1.3))
+			p.drawPolyline(QPolygonF([QPointF(xl(l), r.bottom() - r.height() * v / top) for l, v in zip(layers, vals)]))
 			return
 		mid = r.center().x()
 		p.fillRect(QRectF(r.left(), r.center().y() - 2, r.width(), 4), theme.qc(theme.LINE))
@@ -241,7 +241,7 @@ class Header(QWidget):
 		mode = self.view.mode
 		cols = [(c.tok, "TOKEN"), (c.p, {"live": "BAND P", "avg": "MEAN P"}.get(mode, "P")), (c.x, "RANK" if mode == "live" else "×")]
 		if c.graph:
-			cols.append((c.graph, {"live": f"last {HIST} tokens", "avg": "over the reply"}.get(mode, "held back · vs neutral · pushed")))
+			cols.append((c.graph, {"live": "per layer · last token", "avg": "per layer · mean over the reply"}.get(mode, "held back · vs neutral · pushed")))
 		if c.lever:
 			cols.append((c.lever, "CLOSEST LEVER"))
 		for (x, w), text in cols:
@@ -558,7 +558,7 @@ class TokenBox(QWidget):
 
 	def set_band(self, band):
 		self.band = list(band) if band else None
-		self.card.band = self.band
+		self.card.band = self.list.band = self.band
 		self.card.update()
 
 	def query_args(self):
@@ -641,17 +641,21 @@ class TokenBox(QWidget):
 				now.add(k)
 				cur = self.live.get(k)
 				if cur is None:
-					cur = self.live[k] = {"id": k, "hist": [0.0] * (self.steps - 1), "sum": 0.0, "pr": None}
+					cur = self.live[k] = {"id": k, "sum": 0.0, "pr": None, "lsum": None}
 				cur.update({key: row[key] for key in ("p", "lift", "tid", "tv", "en", "str") if key in row})
-				cur["hist"].append(row["p"])
 				cur["sum"] += row["p"]
+				pl = row.get("pl") or []
+				cur["pl"] = pl
+				cur["lsum"] = list(pl) if cur["lsum"] is None or len(cur["lsum"]) != len(pl) else [a + b for a, b in zip(cur["lsum"], pl)]
 				if row.get("lift") is not None:
 					cur["pr"] = row["p"] / math.exp(max(-30.0, min(30.0, row["lift"])))
 			for k, cur in self.live.items():
 				if k not in now:
 					cur["p"] = 0.0
-					cur["hist"].append(0.0)
+					cur["pl"] = []
 			self.live_order = [r["id"] for r in rows]
+			if tok.get("layers"):
+				self.list.layers = list(tok["layers"])
 		w = tok.get("watch")
 		if w and w.get("p"):
 			per = [sum(v) for v in zip(*w["p"])]
@@ -689,7 +693,7 @@ class TokenBox(QWidget):
 			for cur in self.live.values():
 				mean = cur["sum"] / self.steps
 				lift = math.log((mean + 1e-9) / (cur["pr"] + 1e-9)) if cur.get("pr") else None
-				rows.append(dict(cur, p=mean, lift=lift, spark=buckets(cur["hist"])))
+				rows.append(dict(cur, p=mean, lift=lift, spark=[v / self.steps for v in cur["lsum"] or []]))
 			rows.sort(key=lambda r: -r["p"])
 			rows = [r for r in rows if self.lever_ok(r) and self.query_ok(r)]
 			seen, out = set(), []
@@ -702,7 +706,7 @@ class TokenBox(QWidget):
 			note = f"{band} · mean over the whole reply ({self.steps} tokens) · × compared with neutral text"
 			self.list.set_rows(out[:200], "avg", self.side, "nothing matches")
 		elif self.mode == "live":
-			rows = [dict(self.live[k], spark=self.live[k]["hist"][-HIST:]) for k in self.live_order if k in self.live]
+			rows = [dict(self.live[k], spark=self.live[k].get("pl") or []) for k in self.live_order if k in self.live]
 			rows = [r for r in rows if self.lever_ok(r) and self.query_ok(r)]
 			seen, out = set(), []
 			for r in rows:

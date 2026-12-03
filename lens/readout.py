@@ -113,6 +113,15 @@ class Readout:
 		return odds, ti, (tv.float() - lse.float()).exp()
 
 	@torch.no_grad()
+	def layer_probs(self, ids):
+		last = getattr(self, "last", None)
+		if last is None or not ids:
+			return []
+		logits, lse = last
+		w = torch.as_tensor(ids, device=logits.device, dtype=torch.long)
+		return (logits[:, w].float() - lse.float()).exp().T.tolist()
+
+	@torch.no_grad()
 	def frame_extra(self, watch, band_rows, n=40):
 		last = getattr(self, "last", None)
 		if last is None:
