@@ -318,6 +318,16 @@ class LensGrid(QAbstractScrollArea):
 		self.viewport().update()
 		self.changed.emit()
 
+	def set_pin(self, tok):
+		pin = None if tok is None else {"tid": int(tok["tid"]), "s": tok["s"]}
+		if pin == self.pin:
+			return
+		self.pin = pin
+		self.card.pinned = pin["tid"] if pin else None
+		self.card.update()
+		self.viewport().update()
+		self.changed.emit()
+
 	def pin_count(self):
 		rows, tid = self.shown_rows(), self.pin["tid"]
 		key = (tid, tuple(rows), id(self.frames[0]) if self.frames else None)

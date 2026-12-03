@@ -109,7 +109,32 @@ class Readout:
 		odds, _sal = scorer.score_selected(sel)
 		masked = logits + self.negmask16 if self.negmask is not None else logits
 		tv, ti = masked.topk(k, dim=-1)
+		self.last = (logits, lse)
 		return odds, ti, (tv.float() - lse.float()).exp()
+
+	@torch.no_grad()
+	def frame_extra(self, watch, band_rows, n=40):
+		last = getattr(self, "last", None)
+		if last is None:
+			return {}
+		logits, lse = last
+		out = {}
+		rows = torch.as_tensor(band_rows, device=logits.device, dtype=torch.long) if band_rows else None
+		if rows is not None:
+			p = (logits[rows].float() - lse[rows].float()).exp().mean(0)
+			if self.mask is not None:
+				p = p.masked_fill(~self.mask, 0.0)
+			v, i = p.topk(n)
+			out["band"] = (i.tolist(), v.tolist())
+		if watch:
+			w = torch.as_tensor(watch, device=logits.device, dtype=torch.long)
+			sel = logits[:, w]
+			p = (sel.float() - lse.float()).exp()
+			out["watch_p"] = p.T.tolist()
+			out["watch_rank"] = ((logits[:, None, :] > sel[:, :, None]).sum(-1) + 1).T.tolist()
+			if rows is not None:
+				out["watch_band"] = p[rows].mean(0).tolist()
+		return out
 
 	def direction(self, token_ids, layer, weights=None):
 		rows = self.W[torch.as_tensor(token_ids, device=self.device)].float()

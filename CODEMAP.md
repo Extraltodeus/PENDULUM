@@ -9,7 +9,7 @@ This file says where things live. It does not explain the logic: read the code f
 3. **Profile**: battery replies read by the lens, trait × layer matrix, radar.
 4. **Lever**: contrastive persona direction per layer, 7-layer window, calibrated gain.
 5. **Apply**: sum of the levers, guard (KL, then judge per mode), `llama_set_adapter_cvec`.
-6. **Chat**: steered generation, live lens frame per token (heat strip, lens grid, iris, cloud).
+6. **Chat**: steered generation, live lens frame per token (heat strip, lens grid, iris, token explorer).
 
 ## Root
 | File | Role |
@@ -96,7 +96,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog (lever list, pairs with a verdict and the DECOUPLED/SUM push, words) |
 | `widgets.py` → `WorkspaceChart` | WORKSPACE panel: persistence bars, output line, PUSH strip (applied push per layer as a share of the residual norm, `Session.push_info`; a hovered lever shows its own, `shape` at +1 when not applied), one-line readout on top, click / press-and-slide to cut the levers on layers, right-click presets |
 | `lensgrid.py` | LENS GRID panel: layers × tokens (tokens above and below), hover card (Shift freezes it), lever tint, pinned token, layer strip (`LayerStrip`: numbered buttons, press-and-slide painting; picked layers are read live through `Session.chat(pick=)`), WORKSPACE ONLY switches the outside ones |
-| `cloud.py` | CONCEPT CLOUD panel: word clouds per lever, pinned words, search, vocabulary hits from `Session.vocab_find` (`CloudBox`) |
+| `tokens.py` | TOKEN EXPLORER panel (`TokenBox`): PROFILE (`Session.token_rows`, from the per-profile distributions `Session.pmeans`, vs neutral text) or LIVE (`frame["tokens"]`, band reading per token from `Readout.frame_extra`); a picked word is followed everywhere (`MainWindow.follow_token`: lens grid pin, dialogue marks, iris mark, lever mark; `Session.token_follow` / `token_info`, its per-layer curve from `follow_ids` in the live frames) |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |
 | `widgets.py` → `PlanView` | VRAM PLAN: bars and table of the planned memory, both fed by `table()` |

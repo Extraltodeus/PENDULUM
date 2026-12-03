@@ -26,7 +26,7 @@ from ui.dock import Dock
 from ui.lensgrid import LensGridBox
 from ui.card import CardBox
 from ui.errors import Catcher, ErrorDialog
-from ui.cloud import CloudBox
+from ui.tokens import TokenBox
 from ui.shutdown import DELAYS, Shutdown
 from ui.layoutstore import LayoutStore
 from ui.snap import Snapper
@@ -424,15 +424,18 @@ class MainWindow(Frameless, QMainWindow):
 		self.grid_model = None
 		self.grid_panel.body.addWidget(self.grid_box)
 		self.grid.changed.connect(lambda: self.grid_panel.set_info(self.grid.status()))
-		self.cloud_panel = Panel("CONCEPT CLOUD")
-		self.cloud_box = CloudBox()
-		self.cloud = self.cloud_box.view
-		self.cloud_box.asked.connect(self.find_in_vocab)
-		self.cloud.set_pins(self.ui.get("cloud_pins") or [])
-		self.cloud.pinsChanged.connect(self.keep_cloud_pins)
-		self.cloud_panel.body.addWidget(self.cloud_box)
-		self.cloud.traitHovered.connect(self.on_cloud_hover)
-		self.cloud.traitPinned.connect(lambda k: self.on_pin("cloud", k >= 0))
+		self.tokens_panel = Panel("TOKEN EXPLORER")
+		self.tokens = TokenBox()
+		self.tokens.load_state(self.ui.get("tokens"))
+		self.tokens.asked.connect(self.ask_tokens)
+		self.tokens.follow.connect(self.follow_token)
+		self.tokens.changed.connect(self.keep_tokens)
+		self.tokens_panel.body.addWidget(self.tokens)
+		self.followed = None
+		self.tokens_key = None
+		self.pin_sync = False
+		self.grid.changed.connect(self.on_grid_pin)
+		self.chat.marks_changed.connect(self.tokens.set_hits)
 		self.status_panel = Panel("STATUS")
 		self.status_box = StatusBox()
 		self.status_panel.body.addWidget(self.status_box)
@@ -574,7 +577,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.snapper.load(self.ui.get("snap"))
 		spots = [("todo", "TO DO", self.todo_panel, "top", 0, 210, "title"), ("iris", "PERSONA IRIS", self.iris_panel, "top", 1, 360, "title"), ("chat", "DIALOGUE", self.chat_panel, "top", 0, 300, "title"), ("levers", "LEVERS", self.levers_panel, "bottom", 5, 548, "title"), ("workspace", "WORKSPACE", self.ws_panel, "bottom", 3, 160, ""), ("lens", "LIVE LENS", self.lens_panel, "bottom", 3, 180, ""), ("concepts", "CONCEPTS", self.concept_panel, "bottom", 2, 140, ""), ("log", "RUN LOG", self.log_panel, "bottom", 3, 160, ""), ("judge", "JUDGE", self.judge_panel, "bottom", 3, 280, "")]
 		panels = [{"key": k, "label": label, "panel": p, "row": row, "stretch": s, "minw": mw, "menu": menu} for k, label, p, row, s, mw, menu in spots]
-		panels.insert(2, {"key": "cloud", "label": "CONCEPT CLOUD", "panel": self.cloud_panel, "row": "top", "stretch": 1, "minw": 300, "menu": "", "hidden": True})
+		panels.insert(2, {"key": "tokens", "label": "TOKEN EXPLORER", "panel": self.tokens_panel, "row": "top", "stretch": 1, "minw": 260, "menu": "", "hidden": True})
 		panels.append({"key": "status", "label": "STATUS", "panel": self.status_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
 		panels.append({"key": "card", "label": "IRIS CARD", "panel": self.card_panel, "row": "top", "stretch": 1, "minw": 130, "menu": "", "hidden": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
@@ -582,7 +585,7 @@ class MainWindow(Frameless, QMainWindow):
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
 		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, more=self.layout_menu, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset, cols=[(name, self.col_splits[name], self.col_boxes[name]) for name in ("left", "right")], col_area=self.csplit, blank=self.centralWidget())
 		self.dock.add_grip(self.iris, "iris", self.iris_grip)
-		saved = self.legacy_dock()
+		saved = self.renamed_dock(self.legacy_dock())
 		self.dock.load(saved)
 		QTimer.singleShot(0, self.layouts)
 		if self.prefs.get("sync_place", "band") != "band" and not any(key in str(saved.get("rows")) + str(saved.get("floating")) for key, _l, _p, _s in SYNC_PANELS):
@@ -642,6 +645,11 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris_panel.body.setContentsMargins(1, 1 if nerv else 27, 1, 1)
 		self.iris.plate = "PERSONA IRIS" if nerv else ""
 		self.iris.ov_dirty = True
+
+	def renamed_dock(self, d):
+		if not isinstance(d, dict) or '"cloud"' not in json.dumps(d):
+			return d
+		return json.loads(re.sub(r"\bcloud\b", "tokens", json.dumps(d)))
 
 	def legacy_dock(self):
 		d = self.ui.get("dock")
@@ -791,7 +799,7 @@ class MainWindow(Frameless, QMainWindow):
 		if not isinstance(d, dict) or not isinstance(d.get("dock"), dict):
 			self.log.add(f"layout not loaded: {name} cannot be read", "warn")
 			return
-		self.dock.load(copy.deepcopy(d["dock"]))
+		self.dock.load(self.renamed_dock(copy.deepcopy(d["dock"])))
 		rh = d.get("rows_h") if isinstance(d.get("rows_h"), dict) else {}
 		self.row_h = {k: max(60, int(rh.get(k) or v)) for k, v in ROW_H.items()}
 		self.rows_seen = None
@@ -884,7 +892,7 @@ class MainWindow(Frameless, QMainWindow):
 	def pinned_tid(self):
 		traits = self.iris_traits()
 		at = lambda i: traits[i].get("id") if 0 <= i < len(traits) else None
-		found = {"iris": at(self.iris.pinned), "cloud": at(self.cloud.pinned), "card": self.pinned_card, "concept": self.concept_tid(self.iris.cpinned)}
+		found = {"iris": at(self.iris.pinned), "card": self.pinned_card, "concept": self.concept_tid(self.iris.cpinned)}
 		return found.get(self.pin_src) or next((t for t in found.values() if t), None)
 
 	def hovered_tid(self):
@@ -893,7 +901,7 @@ class MainWindow(Frameless, QMainWindow):
 		if 0 <= i < len(rows):
 			return rows[i]["id"]
 		traits = self.iris_traits()
-		i = self.iris.hover if self.iris.hover >= 0 else self.cloud.hover
+		i = self.iris.hover
 		if 0 <= i < len(traits):
 			return traits[i].get("id")
 		return self.concept_tid(self.iris.chover)
@@ -2841,8 +2849,10 @@ class MainWindow(Frameless, QMainWindow):
 			self.lever_table.set_range(config.load_settings().get("dose_max") or 1.5)
 			if res.get("stale"):
 				self.plan_add("apply_settings", "unload the previous judge", lambda s: s.apply_settings())
-		elif name == "vocab_find" and isinstance(res, dict):
-			self.cloud.set_extra(res)
+		elif name == "token_rows" and isinstance(res, dict):
+			self.tokens.set_rows(res)
+		elif name == "token_follow":
+			self.on_token_info(res)
 		elif name == "mix_report" and isinstance(res, dict):
 			if self.mix_dlg is not None:
 				self.mix_dlg.set_report(res)
@@ -2954,23 +2964,89 @@ class MainWindow(Frameless, QMainWindow):
 		tid = rows[i]["id"] if 0 <= i < len(rows) else None
 		self.iris.hover = next((k for k, t in enumerate(self.iris_traits()) if t.get("id") == tid), -1)
 		self.iris.lines_dirty = self.iris.ov_dirty = True
-		self.cloud.set_hover(self.iris.hover)
 		self.refocus()
 
 	def on_iris_hover(self, i):
 		self.refocus()
 
-	def find_in_vocab(self, query):
-		if len(query) < 2 or not self.snap.get("loaded"):
+	def ask_tokens(self, args):
+		if not self.snap.get("loaded"):
+			self.tokens.set_rows(dict(args, items=[], why="load a model and run a profile"))
 			return
-		self.worker.light("vocab_find", lambda s, q=query: s.vocab_find(q), "searching the vocabulary")
+		self.worker.light("token_rows", lambda s, a=dict(args): s.token_rows(**a), "listing tokens")
 
-	def keep_cloud_pins(self, pins):
-		self.ui["cloud_pins"] = list(pins)
+	def keep_tokens(self):
+		self.ui["tokens"] = self.tokens.state()
 		self.save_ui()
 
-	def on_cloud_hover(self, i):
-		self.refocus()
+	def follow_token(self, row):
+		if not row:
+			self.followed = None
+			self.tokens.set_follow("")
+			self.pin_sync = True
+			self.grid.set_pin(None)
+			self.pin_sync = False
+			self.chat.set_marks("")
+			self.iris.set_token_mark(None)
+			self.lever_table.set_follow(None)
+			if self.snap.get("loaded"):
+				self.worker.light("token_unfollow", lambda s: s.follow([]))
+			return
+		word = (row.get("str") or "").strip()
+		if not word:
+			return
+		self.followed = {"id": row.get("id"), "str": word, "ids": [row["id"]] if row.get("id") is not None else []}
+		self.tokens.set_follow(word)
+		if row.get("id") is not None:
+			self.pin_sync = True
+			self.grid.set_pin({"tid": int(row["id"]), "s": row.get("str") or word})
+			self.pin_sync = False
+		self.tokens.set_hits(self.chat.set_marks(word))
+		self.ask_follow()
+
+	def ask_follow(self):
+		f = self.followed
+		if f is None or not self.snap.get("loaded"):
+			return
+		if f.get("id") is not None:
+			self.worker.light("token_follow", lambda s, i=int(f["id"]): s.token_follow(i), "following a token")
+		else:
+			self.worker.light("token_follow", lambda s, w=f["str"]: s.token_follow(word=w), "following a token")
+
+	def on_token_info(self, res):
+		f = self.followed
+		if not res or f is None or (res.get("str") or "").strip().lower() != f["str"].lower():
+			return
+		f["ids"] = list(res.get("ids") or [])
+		if f.get("id") is None and f["ids"]:
+			f["id"] = f["ids"][0]
+			self.pin_sync = True
+			self.grid.set_pin({"tid": f["id"], "s": res.get("str") or f["str"]})
+			self.pin_sync = False
+		self.tokens.set_follow(f["str"], res)
+		cl = res.get("closest") or {}
+		tv = float(cl.get("tv") or 0.0)
+		tid = cl.get("tid") if abs(tv) >= 0.005 else None
+		self.iris.set_token_mark(tid, tv, f["str"])
+		self.lever_table.set_follow(tid, tv)
+
+	def on_grid_pin(self):
+		if self.pin_sync:
+			return
+		pin = self.grid.pin
+		ids = (self.followed or {}).get("ids") or []
+		if pin is not None and pin["tid"] not in ids:
+			self.follow_token({"id": pin["tid"], "str": pin["s"]})
+		elif pin is None and self.followed is not None and self.followed.get("id") is not None:
+			self.follow_token(None)
+
+	def tokens_moved(self):
+		key = json.dumps([[tag, s.get("at"), s.get("quick")] for tag, s in sorted(self.summaries.items())] + [sorted((k, round(v, 3)) for k, v in self.applied.items() if v)])
+		if key == self.tokens_key:
+			return
+		self.tokens_key = key
+		self.tokens.want_rows()
+		self.ask_follow()
 
 	def on_concept_hover(self, ci):
 		concepts = self.iris.state.get("concepts") or []
@@ -3023,7 +3099,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.sync_grid_model()
 		if not self.snap.get("loaded"):
 			self.iris.set_state(demo_state())
-			self.cloud.set_state(None)
+			self.tokens.set_levers({})
+			self.tokens_key = None
 			self.fill_levers(None, None)
 			return
 		every = self.snap.get("traits") or []
@@ -3062,7 +3139,9 @@ class MainWindow(Frameless, QMainWindow):
 			"ws": {"autocorr": (self.snap.get("workspace") or {}).get("autocorr"), "agree_top5": (self.snap.get("workspace") or {}).get("agree_top5")},
 		}
 		self.iris.set_state(st)
-		self.cloud.set_state(st)
+		self.tokens.set_levers({t["id"]: t["name"] for t in every})
+		self.tokens.set_band(st["band"])
+		self.tokens_moved()
 		self.fill_levers(ref, cur)
 		self.concepts.set_items(concepts[:n_concepts], [t["name"] for t in traits])
 		self.heat.band = self.snap.get("band")
@@ -3510,6 +3589,9 @@ class MainWindow(Frameless, QMainWindow):
 				self.applied_system = p.get("system_prompt") or ""
 				self.chat.system.setText(self.system_intent())
 				self.show_saved_chat(p.get("history") or [])
+				word = self.followed["str"] if self.followed else (self.ui.get("tokens") or {}).get("follow")
+				if word:
+					self.follow_token({"str": word})
 				if self.carry is not None and (self.todo_plan.running() or {}).get("kind") == "load":
 					carry, self.carry = self.carry, None
 					QTimer.singleShot(0, lambda c=carry: self.apply_carry(c))
@@ -3585,6 +3667,7 @@ class MainWindow(Frameless, QMainWindow):
 		if kind == "chat_start":
 			self.heat.clear()
 			self.grid.clear()
+			self.tokens.live_start()
 			if not p.get("retry") and p.get("text") is not None:
 				self.chat.add_user(p["text"])
 			self.chat.start_assistant(any(self.applied.values()), self.chat_config(p.get("config")), bool(p.get("retry")))
@@ -3598,6 +3681,7 @@ class MainWindow(Frameless, QMainWindow):
 		if kind == "frame":
 			self.heat.add(p)
 			self.grid.add(p)
+			self.tokens.add_frame(p.get("tokens"))
 			if p["i"] % 10 == 0:
 				self.lens_panel.set_info(self.heat.span_text())
 			if self.ref_odds is not None:
@@ -3605,7 +3689,6 @@ class MainWindow(Frameless, QMainWindow):
 				ref = np.asarray(self.ref_odds, dtype=np.float32)
 				if odds.shape == ref.shape:
 					self.iris.set_live(odds - ref)
-					self.cloud.set_live(odds - ref)
 			else:
 				self.iris.pulse()
 			return

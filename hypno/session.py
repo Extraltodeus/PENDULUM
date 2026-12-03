@@ -2,6 +2,7 @@ import contextlib
 import gc
 import hashlib
 import json
+import math
 import os
 import shutil
 import threading
@@ -63,7 +64,11 @@ def _jsonable(x):
 PROFILE_MODES = ("write", "read", "read_write")
 LEVER_TYPES = ("words", "images", "goals")
 IMAGE_ROOM = 256
-LENS_FILES = ("levers.npz", "ref_pmean.pt", "state.json")
+LENS_FILES = ("levers.npz", "ref_pmean.pt", "pmeans.pt", "state.json")
+TOKEN_MIN = 2e-5
+LIVE_TOP = 40
+EN_MIN = 0.3
+FOLLOW_MAX = 8
 OVERCOUNT = 1.5
 SEED_LOCK = 42
 READ_GAIN_DEFAULT = 1.6
@@ -128,12 +133,18 @@ class Session:
 		self.lexicons = None
 		self.scorer = None
 		self.axis_best = None
+		self.axis_stack = None
 		self.workspace = None
 		self.band = None
 		self.reference = None
 		self.aim_bases = {}
 		self.word_cache = {}
 		self.summaries = {}
+		self.pmeans = {}
+		self.follow_ids = []
+		self.en_cache = {}
+		self.en_sims = {}
+		self.tok_mask = None
 		self.levers = {}
 		self.strengths = {}
 		self.guard_scale = 1.0
@@ -747,6 +758,7 @@ class Session:
 		self.aim_bases = {}
 		self.word_cache = {}
 		self.summaries = {}
+		self.pmeans = {}
 		self.levers = {}
 		self.strengths = {}
 		self.current_vectors = {}
@@ -860,6 +872,7 @@ class Session:
 		return self.info
 
 	def _axis_best(self):
+		self.en_cache, self.en_sims, self.tok_mask, self.axis_stack, self.tok_keep = {}, {}, None, None, None
 		if not self.scorer.ids:
 			self.axis_best = (np.zeros(self.readout.n_vocab, dtype=np.int16), np.zeros(self.readout.n_vocab, dtype=np.float32))
 			return
@@ -868,6 +881,7 @@ class Session:
 		best = stack.abs().argmax(0)
 		val = stack.gather(0, best[None])[0]
 		self.axis_best = (best.to(torch.int16).cpu().numpy(), val.float().cpu().numpy())
+		self.axis_stack = stack.half()
 
 	def trait_defs(self):
 		if self.scorer is None:
@@ -941,6 +955,10 @@ class Session:
 		if self.reference is not None and isinstance(self.reference.get("pmean"), torch.Tensor):
 			with config.writing(os.path.join(d, "ref_pmean.pt"), "wb") as f:
 				torch.save(self.reference["pmean"].half().cpu(), f)
+		keep = {tag: pm.half().cpu() for tag, pm in self.pmeans.items() if tag in self.summaries}
+		if keep:
+			with config.writing(os.path.join(d, "pmeans.pt"), "wb") as f:
+				torch.save(keep, f)
 
 	def peek_state(self, path):
 		empty = {"path": path, "strengths": {}, "targets": {}}
@@ -996,6 +1014,14 @@ class Session:
 			if self.reference is not None and os.path.exists(pm):
 				self.reference["pmean"] = torch.load(pm, weights_only=True).float().to(self.readout.device)
 			self.summaries = state.get("summaries") or {}
+			self.pmeans = {}
+			pms = os.path.join(self.state_dir(), "pmeans.pt")
+			if os.path.exists(pms):
+				try:
+					got = torch.load(pms, weights_only=True)
+					self.pmeans = {tag: v.to(self.readout.device) for tag, v in got.items() if tag in self.summaries and isinstance(v, torch.Tensor) and v.shape[0] == self.readout.n_vocab}
+				except Exception as exc:
+					self.log(f"TOKEN EXPLORER: the saved profile distributions were not read ({exc}), a new profile brings them back", "warn")
 			ids = list(self.scorer.ids)
 			if any([t.get("id") for t in s.get("traits") or []] != ids for s in self.summaries.values()) or (self.reference is not None and len(self.reference.get("odds") or []) != len(ids)):
 				self.keep_answers()
@@ -1125,6 +1151,9 @@ class Session:
 			c["tv"] = float(best_v[c["id"]])
 		self.translate(summ["concepts"])
 		summ["strengths"] = dict(self.strengths)
+		summ["at"] = time.strftime("%H:%M")
+		if isinstance(prof["speak"].get("pmean"), torch.Tensor):
+			self.pmeans[tag] = prof["speak"]["pmean"].detach().half()
 		self.summaries[tag] = _jsonable(summ)
 		self.log(f"profile '{tag}' done ({time.time() - t:.1f} s)")
 		self.emit("profile", {"tag": tag, "summary": self.summaries[tag], "ref_odds": self.ref_odds()})
@@ -1320,29 +1349,182 @@ class Session:
 		self.persist()
 		return gain
 
+	def lookup(self):
+		W = self.readout.W
+		if getattr(self.readout, "wnorm", None) is None:
+			self.readout.wnorm = torch.cat([W[i:i + 32768].float().norm(dim=-1) for i in range(0, W.shape[0], 32768)]).clamp_min(1e-6)
+		if getattr(self.readout, "plain", None) is None:
+			self.readout.plain = torch.tensor([bool(e) and (s.strip()[1:].islower() or (s.strip().isupper() and len(s.strip()) <= 5)) for e, s in zip(self.english.tolist(), self.strings)], dtype=torch.bool, device=W.device)
+		return W, self.readout.wnorm, self.readout.plain.to(W.device)
+
 	@torch.no_grad()
-	def vocab_find(self, query, n=24):
-		q = (query or "").strip().lower()
-		if len(q) < 2 or self.strings is None or self.axis_best is None:
-			return {"query": query, "items": []}
+	def en_of(self, ids):
+		ids = [int(i) for i in ids]
+		todo = [i for i in dict.fromkeys(ids) if i not in self.en_cache]
+		for i in todo:
+			if self.strings[i].strip().isascii():
+				self.en_cache[i] = ""
+		todo = [i for i in todo if i not in self.en_cache]
+		if todo:
+			W, wnorm, plain = self.lookup()
+			q = W[torch.tensor(todo, device=W.device)].float()
+			q = q / q.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+			sims = ((W @ q.T.to(W.dtype)).float() / wnorm[:, None]).masked_fill(~plain[:, None], -1.0)
+			val, best = sims.max(0)
+			for i, v, b in zip(todo, val.tolist(), best.tolist()):
+				self.en_cache[i] = self.strings[b].strip() if v >= EN_MIN else ""
+				self.en_sims[i] = round(v, 3)
+		return [self.en_cache[i] for i in ids]
+
+	def token_mask(self, device):
+		m = self.tok_mask
+		if m is None or m.device != torch.device(device):
+			spaced = sum(1 for s in self.strings if s[:1] in (" ", "\u0120", "\u2581")) > len(self.strings) * 0.05
+			keep = [any(ch.isalnum() for ch in s) and not (spaced and s[:1].isascii() and s[:1].islower()) for s in self.strings]
+			m = torch.tensor(keep, dtype=torch.bool, device=device)
+			if self.word is not None:
+				m = m & self.word.to(device)
+			self.tok_mask = m
+		return m
+
+	def token_tags(self):
+		cur = self.summaries.get("current") if any(abs(v) > 1e-6 for v in self.strengths.values()) else None
+		now = "current" if cur is not None and "current" in self.pmeans else "baseline" if "baseline" in self.pmeans else "baseline_quick" if "baseline_quick" in self.pmeans else None
+		if now != "current":
+			return now, None
+		base = "baseline_quick" if cur.get("quick") and "baseline_quick" in self.pmeans else "baseline"
+		return now, base if base in self.pmeans else None
+
+	def closest(self, i):
+		if self.axis_best is None or not self.scorer.ids:
+			return "", 0.0
 		best_t, best_v = self.axis_best
-		hits = []
-		for i, s in enumerate(self.strings):
-			t = s.strip().lower()
-			if q in t:
-				hits.append((t != q, not t.startswith(q), -abs(float(best_v[i])), i))
-		hits.sort()
-		seen, out = set(), []
-		for _a, _b, _c, i in hits:
+		return self.scorer.ids[int(best_t[i])], float(best_v[i])
+
+	@torch.no_grad()
+	def token_rows(self, side="pushed", lever="", query="", n=120):
+		head = {"side": side, "lever": lever, "query": query, "items": []}
+		pr = (self.reference or {}).get("pmean")
+		now, base = self.token_tags()
+		if now is None or not isinstance(pr, torch.Tensor):
+			return dict(head, why="no profile with this version yet: PROFILE (or a measure) fills this list")
+		dev = pr.device
+		pm = self.pmeans[now].float().to(dev)
+		pb = self.pmeans[base].float().to(dev) if base else None
+		lift = torch.log(pm + 1e-7) - torch.log(pr.float() + 1e-7)
+		ok = self.token_mask(dev)
+		q = (query or "").strip().lower()
+		if q:
+			hit = torch.zeros(len(self.strings), dtype=torch.bool, device=dev)
+			found = [i for i, s in enumerate(self.strings) if q in s.strip().lower()]
+			if found:
+				hit[torch.tensor(found, device=dev)] = True
+			ok = hit & torch.tensor([any(ch.isalnum() for ch in s) for s in self.strings], dtype=torch.bool, device=dev)
+		else:
+			ok = ok & ((pm > TOKEN_MIN) if side == "pushed" else (pr > TOKEN_MIN))
+		if lever and self.scorer.ids and lever in self.scorer.ids and self.axis_best is not None:
+			k = self.scorer.ids.index(lever)
+			ok = ok & torch.as_tensor(self.axis_best[0] == k, device=dev) & torch.as_tensor(np.abs(self.axis_best[1]) >= 0.005, device=dev)
+		score = (lift if side == "pushed" else -lift).masked_fill(~ok, -1e9)
+		vals, idx = score.topk(min(n * 4, score.shape[0]))
+		if q:
+			order = sorted(range(len(idx)), key=lambda j: (self.strings[idx[j]].strip().lower() != q, not self.strings[idx[j]].strip().lower().startswith(q), -float(vals[j])))
+			vals, idx = vals[order], idx[order]
+		seen, items = set(), []
+		for v, i in zip(vals.tolist(), idx.tolist()):
+			if v < -1e8:
+				break
 			key = self.strings[i].strip().lower()
 			if key in seen:
 				continue
 			seen.add(key)
-			out.append({"id": int(i), "str": self.strings[i], "trait": int(best_t[i]), "tv": float(best_v[i])})
+			tid, tv = self.closest(i)
+			items.append({"id": int(i), "str": self.strings[i], "p": float(pm[i]), "p_base": float(pb[i]) if pb is not None else None, "p_ref": float(pr[i]), "lift": float(lift[i]), "tid": tid, "tv": tv})
+			if len(items) >= n:
+				break
+		for c, en in zip(items, self.en_of([c["id"] for c in items])):
+			c["en"] = en
+		s = self.summaries.get(now) or {}
+		return _jsonable(dict(head, items=items, tag=now, base=base, quick=bool(s.get("quick")), at=s.get("at", "")))
+
+	@torch.no_grad()
+	def near_words(self, i, n=6):
+		W, wnorm, plain = self.lookup()
+		q = W[i].float()
+		q = q / q.norm().clamp_min(1e-6)
+		sims = ((W @ q.to(W.dtype)).float() / wnorm).masked_fill(~plain, -1.0)
+		_v, idx = sims.topk(n * 5)
+		seen, out = {self.strings[i].strip().lower()}, []
+		for j in idx.tolist():
+			w = self.strings[j].strip()
+			if w.lower() in seen:
+				continue
+			seen.add(w.lower())
+			out.append(w)
 			if len(out) >= n:
 				break
-		self.translate(out)
-		return _jsonable({"query": query, "items": out})
+		return out
+
+	@torch.no_grad()
+	def token_info(self, ids):
+		ids = [int(i) for i in ids or [] if 0 <= int(i) < len(self.strings)]
+		if not ids or self.readout is None:
+			return None
+		i = ids[0]
+		now, base = self.token_tags()
+		out = {"ids": ids, "id": i, "str": self.strings[i], "en": self.en_of([i])[0], "tag": now}
+		rank = lambda p: int((p > p[i]).sum().item()) + 1
+		for key, tag in (("now", now), ("base", base)):
+			if tag:
+				p = self.pmeans[tag].float()
+				out[key] = {"p": float(p[i]), "rank": rank(p)}
+		pr = (self.reference or {}).get("pmean")
+		if isinstance(pr, torch.Tensor):
+			out["ref"] = {"p": float(pr[i]), "rank": rank(pr.float())}
+		out["closest"] = dict(zip(("tid", "tv"), self.closest(i)))
+		if self.axis_stack is not None and self.scorer.ids:
+			s = self.axis_stack[:, i].float().cpu().numpy()
+			doses = self.applied_doses(self.scorer.ids)
+			eff = [{"tid": t, "score": float(s[k]), "dose": float(doses[k]), "effect": float(s[k] * doses[k])} for k, t in enumerate(self.scorer.ids)]
+			out["levers"] = sorted([e for e in eff if abs(e["effect"]) >= 0.002], key=lambda e: -abs(e["effect"]))[:6]
+		out["near"] = self.near_words(i)
+		return _jsonable(out)
+
+	def token_follow(self, i=None, word=""):
+		if i is not None and 0 <= int(i) < len(self.strings or []):
+			key = self.strings[int(i)].strip().lower()
+			ids = [int(i)] + [j for j, s in enumerate(self.strings) if j != int(i) and s.strip().lower() == key]
+		elif word:
+			key = word.strip().lower()
+			ids = [j for j, s in enumerate(self.strings or []) if s.strip().lower() == key]
+			ids.sort(key=lambda j: not self.strings[j].startswith((" ", "\u0120", "\u2581")))
+		else:
+			ids = []
+		self.follow(ids)
+		return self.token_info(ids) if ids else None
+
+	def follow(self, ids):
+		self.follow_ids = [int(i) for i in ids or [] if 0 <= int(i) < len(self.strings or [])][:FOLLOW_MAX]
+		return list(self.follow_ids)
+
+	def live_extra(self, layers, band_rows):
+		extra = self.readout.frame_extra(list(self.follow_ids), band_rows, LIVE_TOP * 3)
+		out = {}
+		if "band" in extra:
+			if self.tok_keep is None:
+				self.tok_keep = self.token_mask(self.readout.device).cpu().numpy()
+			pairs = [(i, p) for i, p in zip(*extra["band"]) if self.tok_keep[i]][:LIVE_TOP]
+			ids, ps = [i for i, _p in pairs], [p for _i, p in pairs]
+			pr = (self.reference or {}).get("pmean")
+			ens = self.en_of(ids)
+			rows = []
+			for i, p, en in zip(ids, ps, ens):
+				tid, tv = self.closest(i)
+				rows.append({"id": int(i), "str": self.strings[i], "en": en, "p": float(p), "lift": float(math.log((p + 1e-7) / (float(pr[i]) + 1e-7))) if isinstance(pr, torch.Tensor) else None, "tid": tid, "tv": tv})
+			out["band"] = rows
+		if "watch_p" in extra:
+			out["watch"] = {"ids": list(self.follow_ids), "layers": list(layers), "p": extra["watch_p"], "rank": extra["watch_rank"], "band": extra.get("watch_band")}
+		return out
 
 	def translate(self, concepts):
 		todo = [c for c in concepts if not c["str"].strip().isascii()]
@@ -3402,6 +3584,8 @@ class Session:
 		expand = np.array([min(range(len(layers)), key=lambda j: abs(layers[j] - l)) for l in range(L)])
 		ids = self.scorer.ids
 		best_t, best_v = self.axis_best
+		lo, hi = self.band or (0, L - 1)
+		band_rows = [j for j, l in enumerate(layers) if lo <= l <= hi]
 
 		def on_step(i, tok, caps):
 			if not live:
@@ -3411,7 +3595,14 @@ class Session:
 			top = ti[:, :3].cpu().numpy()[expand]
 			prob = tp[:, :3].cpu().numpy()[expand]
 			odds = odds.cpu().numpy()[:, expand]
-			self.emit("frame", {"i": i, "tok": self.strings[tok], "tid": int(tok), "odds": odds.round(3).tolist(), "top": [[self.strings[x] for x in row] for row in top], "p": prob.round(4).tolist(), "trait": [[int(best_t[x]) for x in row] for row in top], "tv": [[float(best_v[x]) for x in row] for row in top], "ids": ids, "lens": self.live_lens.frame(H, layers, ti, tp)})
+			payload = {"i": i, "tok": self.strings[tok], "tid": int(tok), "odds": odds.round(3).tolist(), "top": [[self.strings[x] for x in row] for row in top], "p": prob.round(4).tolist(), "trait": [[int(best_t[x]) for x in row] for row in top], "tv": [[float(best_v[x]) for x in row] for row in top], "ids": ids, "lens": self.live_lens.frame(H, layers, ti, tp)}
+			try:
+				payload["tokens"] = self.live_extra(layers, band_rows)
+			except Exception as exc:
+				if not getattr(self, "live_extra_warned", False):
+					self.live_extra_warned = True
+					self.log(f"TOKEN EXPLORER: no live reading ({exc})", "warn")
+			self.emit("frame", payload)
 
 		seed = SEED_LOCK if self.settings.get("chat_seed_lock") else int(np.random.default_rng().integers(1, 2**31 - 1))
 		if live:

@@ -11,6 +11,8 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QFontMetricsF, QIcon, QImage, QLinearGradient, QPainter, QPixmap, QPainterPath, QPen, QPolygonF, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QTextDocument
+from PySide6.QtWidgets import QTextEdit
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QProxyStyle, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QTextBrowser, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction
 
 import config
@@ -1361,10 +1363,15 @@ class LeverTable(QWidget):
 		self.update()
 		return i
 
+	def set_follow(self, tid, tv=0.0):
+		self.follow_mark = (tid, float(tv)) if tid else None
+		self.update()
+
 	def concept_mark(self, p, i, t, cy, mid, half):
-		if self.concept is None or self.concept[0] != i or self.unplaced(t):
+		mark = getattr(self, "follow_mark", None)
+		tv = self.concept[1] if self.concept is not None and self.concept[0] == i else mark[1] if mark is not None and mark[0] == t["id"] else None
+		if tv is None or self.unplaced(t):
 			return
-		tv = self.concept[1]
 		x = mid + max(-1.0, min(1.0, tv / (self.TRANGE if self.targeting(t) else self.range))) * half
 		y = cy - 7.5
 		p.setPen(QPen(theme.qc("#000000"), 1))
@@ -3153,6 +3160,7 @@ class ChatPanel(QWidget):
 	apply_requested = Signal()
 	rewind = Signal()
 	seed_lock_changed = Signal(bool)
+	marks_changed = Signal(int)
 	NEAR_END = 4
 
 	def __init__(self, parent=None):
@@ -3435,6 +3443,33 @@ class ChatPanel(QWidget):
 		with self.steady():
 			self.view.setHtml("".join(parts))
 		self.update_head()
+		self.apply_marks()
+
+	def set_marks(self, word):
+		self.mark_word = (word or "").strip()
+		return self.apply_marks()
+
+	def apply_marks(self):
+		word = getattr(self, "mark_word", "")
+		sels = []
+		if word:
+			doc = self.view.document()
+			fmt = QTextCharFormat()
+			fmt.setBackground(theme.qc(theme.ACCENT, 90))
+			fmt.setForeground(theme.qc(theme.TEXT))
+			cur = QTextCursor(doc)
+			while len(sels) < 500:
+				cur = doc.find(word, cur, QTextDocument.FindFlag.FindWholeWords)
+				if cur.isNull():
+					break
+				s = QTextEdit.ExtraSelection()
+				s.cursor = cur
+				s.format = fmt
+				sels.append(s)
+		self.view.setExtraSelections(sels)
+		self.marks = len(sels)
+		self.marks_changed.emit(self.marks)
+		return self.marks
 
 	def add_user(self, text):
 		self.msgs = getattr(self, "msgs", [])
@@ -3488,6 +3523,8 @@ class ChatPanel(QWidget):
 			fmt = QTextCharFormat()
 			fmt.setForeground(QColor("#d8d4cd"))
 			cur.mergeCharFormat(fmt)
+		if getattr(self, "mark_word", ""):
+			self.apply_marks()
 
 	def drop_failed(self):
 		self.streaming = False

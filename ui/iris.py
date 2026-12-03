@@ -4,7 +4,7 @@ import time
 import moderngl
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QImage, QPainter, QPen
+from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QApplication, QToolTip, QWidget
 
 from ui import cardtext as CT
@@ -890,6 +890,30 @@ class IrisView(QWidget):
 		lex = [CT.words(None, tr.get(k)) for k in ("lex_minus", "lex_plus")]
 		return {"title": tr["name"].upper(), "rows": rows, "poles": pair, "typed": typed, "scales": scales, "slots": ("measured", "lights up", "lever"), "gauges": ("measured", "lever"), "words": [("reads as", minus, plus), ("measured with", *lex)]}
 
+	def set_token_mark(self, tid, tv=0.0, word=""):
+		self.token_mark = (tid, float(tv), word) if tid else None
+		self.ov_dirty = True
+		self.update()
+
+	def draw_token_mark(self, p, st):
+		mark = getattr(self, "token_mark", None)
+		if mark is None:
+			return
+		at = next((a for k, a in self.labels if k < len(st["traits"]) and st["traits"][k].get("id") == mark[0]), None)
+		if at is None:
+			return
+		d = 6.0
+		p.setPen(QPen(theme.qc(theme.TEXT), 1))
+		p.setBrush(theme.signed_color(mark[1]))
+		p.drawPolygon(QPolygonF([QPointF(at.x(), at.y() - d), QPointF(at.x() + d, at.y()), QPointF(at.x(), at.y() + d), QPointF(at.x() - d, at.y())]))
+		p.setFont(theme.mono(7.5))
+		text = mark[2]
+		w = p.fontMetrics().horizontalAdvance(text)
+		x = at.x() - w / 2
+		self.rects.append(QRectF(x - 2, at.y() - 22, w + 4, 13))
+		p.setPen(theme.qc(theme.TEXT))
+		p.drawText(QPointF(x, at.y() - 11), text)
+
 	def arm_point(self, th, inner):
 		for step in range(24, 2, -1):
 			r = (R_V1 + 0.18) * step / 25.0
@@ -1149,6 +1173,7 @@ class IrisView(QWidget):
 				if reads:
 					p.setPen(theme.qc(theme.ACCENT2, 200))
 					p.drawText(QPointF(x, y + 28), "reads as: " + " ".join(s.strip() for s in reads[:6]))
+		self.draw_token_mark(p, st)
 		L = int(st["L"])
 		lo, hi = st.get("band") or [0, 0]
 		p.setFont(evahud.label_font("band") if nerv else theme.mono(7.5))
