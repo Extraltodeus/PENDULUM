@@ -4640,7 +4640,7 @@ class SettingsDialog(EvaDialog):
 		row("workdir", "working folder (data)", self.wd, "", wd_browse)
 		wd_browse.clicked.connect(self._pick_workdir)
 		self.wd_hint = note("")
-		self.wd_carry = check("bring my settings, window layout, goals and custom levers along", True, "copied into the new folder at the next start, only the files it does not have yet:\nsettings.json, ui.json, goals.json, custom_traits.json\nprofiles, levers, exports, lenses and caches are never copied nor moved")
+		self.wd_carry = check("bring my settings, window layout, goals and custom levers along", True, "copied into the new folder at the next start, only the files it does not have yet:\nsettings.json, ui.json, goals.json, custom_traits.json, layouts\nprofiles, levers, exports, lenses and caches are never copied nor moved")
 		if config.DATA_ENV:
 			self.wd.setEnabled(False)
 			wd_browse.setEnabled(False)

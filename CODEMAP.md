@@ -104,6 +104,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `docktree.py` | Tree of panels inside a slot: find, place, remove, tidy, names, extents (no Qt) |
 | `imagelist.py` | `ImageList`: image grid of one side of a lever (drag to reorder, pair numbers, lit pair) |
 | `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`, export / import as .json) |
+| `layoutstore.py` | Saved layouts, one `.json` each in `<working folder>/layouts` (file name = name shown); `MainWindow.layouts` moves the old `ui.json["layouts"]` there once (`layouts_moved`, the ui.json copy is kept for older versions) |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
 | `wizard.py` | First-start assistant |
 | `workfolder.py` | Startup dialog when the working folder cannot be reached |

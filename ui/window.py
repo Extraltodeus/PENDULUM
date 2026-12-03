@@ -28,6 +28,7 @@ from ui.card import CardBox
 from ui.errors import Catcher, ErrorDialog
 from ui.cloud import CloudBox
 from ui.shutdown import DELAYS, Shutdown
+from ui.layoutstore import LayoutStore
 from ui.snap import Snapper
 from ui.status import StatusBox
 from ui.models import ModelsWindow
@@ -583,6 +584,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.dock.add_grip(self.iris, "iris", self.iris_grip)
 		saved = self.legacy_dock()
 		self.dock.load(saved)
+		QTimer.singleShot(0, self.layouts)
 		if self.prefs.get("sync_place", "band") != "band" and not any(key in str(saved.get("rows")) + str(saved.get("floating")) for key, _l, _p, _s in SYNC_PANELS):
 			for key, _l, _p, _s in SYNC_PANELS:
 				self.dock.set_shown(key, False)
@@ -710,8 +712,27 @@ class MainWindow(Frameless, QMainWindow):
 		self.log.add("layout reset: every panel is back at its place, shown, with its original size")
 
 	def layouts(self):
-		d = self.ui.get("layouts")
-		return d if isinstance(d, dict) else {}
+		store = getattr(self, "layout_store", None)
+		if store is None:
+			store = self.layout_store = LayoutStore(config.LAYOUTS_DIR)
+			old = self.ui.get("layouts")
+			if isinstance(old, dict) and old and not self.ui.get("layouts_moved"):
+				try:
+					store.migrate(old)
+					self.ui["layouts_moved"] = True
+					self.save_ui()
+					self.log.add(f"saved layouts are now one .json each in {config.LAYOUTS_DIR.replace(os.sep, '/')} (the copy in ui.json is kept for older versions)")
+				except OSError as exc:
+					self.log.add(f"saved layouts not moved to {config.LAYOUTS_DIR}: {exc} (they stay usable from ui.json)", "warn")
+					return dict.fromkeys(sorted(old, key=str.lower))
+		return dict.fromkeys(store.names())
+
+	def layout_data(self, name):
+		store = getattr(self, "layout_store", None)
+		d = store.get(name) if store is not None else None
+		if d is None and isinstance(self.ui.get("layouts"), dict) and not self.ui.get("layouts_moved"):
+			d = self.ui["layouts"].get(name)
+		return copy.deepcopy(d) if isinstance(d, dict) else None
 
 	def layout_menu(self, m):
 		sub = m.layouts = m.addMenu("LAYOUTS")
@@ -734,6 +755,9 @@ class MainWindow(Frameless, QMainWindow):
 		a = sub.addAction("IMPORT FROM A FILE…")
 		a.setToolTip("read a layout .json written by EXPORT TO A FILE (here or in another working folder): it is added to the saved layouts and put on screen")
 		a.triggered.connect(lambda _c=False: m.redo(self.import_layout, True))
+		a = sub.addAction("OPEN THE LAYOUTS FOLDER")
+		a.setToolTip(f"{config.LAYOUTS_DIR.replace(os.sep, '/')}\none .json per saved layout, its file name is its name here: rename, copy or remove them there")
+		a.triggered.connect(lambda _c=False: (m.close(), os.makedirs(config.LAYOUTS_DIR, exist_ok=True), QDesktopServices.openUrl(QUrl.fromLocalFile(config.LAYOUTS_DIR))))
 		if not saved:
 			return
 		sub.addSeparator()
@@ -755,14 +779,17 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if name in saved and QMessageBox.question(self, "Save this layout", f"Replace the layout '{name}'?") != QMessageBox.StandardButton.Yes:
 			return
-		saved[name] = copy.deepcopy({"dock": self.dock.dump(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols()})
-		self.ui["layouts"] = saved
-		self.save_ui()
+		try:
+			name = self.layout_store.save(name, self.current_layout())
+		except OSError as exc:
+			self.log.add(f"layout not saved: {exc}", "warn")
+			return
 		self.log.add(f"layout saved: {name} (PANELS → LAYOUTS loads it)")
 
 	def load_layout(self, name):
-		d = self.layouts().get(name)
+		d = self.layout_data(name)
 		if not isinstance(d, dict) or not isinstance(d.get("dock"), dict):
+			self.log.add(f"layout not loaded: {name} cannot be read", "warn")
 			return
 		self.dock.load(copy.deepcopy(d["dock"]))
 		rh = d.get("rows_h") if isinstance(d.get("rows_h"), dict) else {}
@@ -780,7 +807,7 @@ class MainWindow(Frameless, QMainWindow):
 		return copy.deepcopy({"dock": self.dock.dump(), "rows_h": self.saved_rows(), "cols_w": self.saved_cols()})
 
 	def export_layout(self, name):
-		d = self.current_layout() if name is None else copy.deepcopy(self.layouts().get(name))
+		d = self.current_layout() if name is None else self.layout_data(name)
 		if not isinstance(d, dict):
 			return
 		label = name or "current"
@@ -808,24 +835,24 @@ class MainWindow(Frameless, QMainWindow):
 		if not isinstance(d, dict) or not isinstance(d.get("dock"), dict):
 			self.log.add(f"layout not imported: {os.path.basename(path)} is not a layout exported by Pendulum", "warn")
 			return
-		saved = self.layouts()
+		self.layouts()
 		base = (d.get("name") or os.path.splitext(os.path.basename(path))[0].removeprefix("layout_")).strip() or "imported"
-		name, k = base, 2
-		while name in saved:
-			name, k = f"{base} ({k})", k + 1
-		saved[name] = {"dock": d["dock"], "rows_h": d.get("rows_h") or {}, "cols_w": d.get("cols_w")}
-		self.ui["layouts"] = saved
-		self.save_ui()
+		try:
+			name = self.layout_store.save(self.layout_store.free_name(base), {"dock": d["dock"], "rows_h": d.get("rows_h") or {}, "cols_w": d.get("cols_w")})
+		except OSError as exc:
+			self.log.add(f"layout not imported: {exc}", "warn")
+			return
 		self.log.add(f"layout imported as '{name}'", "ok")
 		self.load_layout(name)
 
 	def delete_layout(self, name):
-		saved = self.layouts()
-		if name not in saved or QMessageBox.question(self, "Delete a layout", f"Delete the saved layout '{name}'?") != QMessageBox.StandardButton.Yes:
+		if name not in self.layouts() or QMessageBox.question(self, "Delete a layout", f"Delete the saved layout '{name}'?\n(its file in {config.LAYOUTS_DIR.replace(os.sep, '/')} is removed)") != QMessageBox.StandardButton.Yes:
 			return
-		saved.pop(name)
-		self.ui["layouts"] = saved
-		self.save_ui()
+		try:
+			self.layout_store.delete(name)
+		except OSError as exc:
+			self.log.add(f"layout not deleted: {exc}", "warn")
+			return
 		self.log.add(f"layout deleted: {name}")
 
 	def iris_grip(self, pos):

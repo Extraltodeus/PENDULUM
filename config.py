@@ -10,6 +10,7 @@ DEFAULT_DATA_DIR = os.path.join(ROOT, "data")
 WORKDIR_PATH = os.path.join(ROOT, "workdir.json")
 DATA_ENV = os.environ.get("PENDULUM_DATA_DIR") or ""
 CARRY_FILES = ("settings.json", "ui.json", "goals.json", "custom_traits.json", "trait_overrides.json")
+CARRY_DIRS = ("layouts",)
 WRITE_LOCK = threading.RLock()
 
 
@@ -100,6 +101,15 @@ def carry_over(src, dst):
 		if os.path.isfile(a) and not os.path.exists(b):
 			shutil.copy2(a, b)
 			done.append(name)
+	for name in CARRY_DIRS:
+		a, b = os.path.join(src, name), os.path.join(dst, name)
+		if not os.path.isdir(a):
+			continue
+		os.makedirs(b, exist_ok=True)
+		for fn in os.listdir(a):
+			if os.path.isfile(os.path.join(a, fn)) and not os.path.exists(os.path.join(b, fn)):
+				shutil.copy2(os.path.join(a, fn), os.path.join(b, fn))
+				done.append(f"{name}/{fn}")
 	return done
 
 
@@ -131,7 +141,7 @@ def _data_dir():
 
 
 def _paths(data_dir):
-	global DATA_DIR, SETTINGS_PATH, LENSES_DIR, PROFILES_DIR, EXPORTS_DIR, CACHE_DIR, CONVERTED_DIR, CUSTOM_TRAITS_PATH, TRAIT_OVERRIDES_PATH, GOALS_PATH, LEVER_IMAGES_DIR
+	global DATA_DIR, SETTINGS_PATH, LENSES_DIR, PROFILES_DIR, EXPORTS_DIR, CACHE_DIR, CONVERTED_DIR, CUSTOM_TRAITS_PATH, TRAIT_OVERRIDES_PATH, GOALS_PATH, LEVER_IMAGES_DIR, LAYOUTS_DIR
 	DATA_DIR = data_dir
 	SETTINGS_PATH = os.path.join(data_dir, "settings.json")
 	LENSES_DIR = os.path.join(data_dir, "lenses")
@@ -143,6 +153,7 @@ def _paths(data_dir):
 	TRAIT_OVERRIDES_PATH = os.path.join(data_dir, "trait_overrides.json")
 	GOALS_PATH = os.path.join(data_dir, "goals.json")
 	LEVER_IMAGES_DIR = os.path.join(data_dir, "lever_images")
+	LAYOUTS_DIR = os.path.join(data_dir, "layouts")
 
 
 def use_data_dir(path):
