@@ -34,7 +34,7 @@ FLOOR = -1.3
 GRID = 1.3
 GRID_N = 8
 TIP_PATH = "PATH: the selected token's reading layer by layer, where the lens places each layer among the words\nfree while the model writes (the layers the lens already reads), nothing computed afterwards\noff: no layer path"
-TIP_AUTO = "AUTO: sets the axes once, on the levers where the model stands furthest from neutral text (NOW once measured with your levers, else MODEL)\nthe slider then goes through the other levers in that order\nnothing moves on its own afterwards: press again after a new measure"
+TIP_AUTO = "AUTO: the axes go to the levers where the model stands furthest from neutral text (NOW once measured with your levers, else MODEL)\nthe slider then goes through the other levers in that order\nonly a new profile or measure moves them, never a reply being written\noff: the axes stay where you put them"
 TIP_SLIDE = "slide each axis on to the next lever: the cloud moves from one view of the levers to the next\nAUTO: from the most telling levers to the least"
 PLAY_MS = 40
 PLAY_STEP = 0.01
@@ -742,6 +742,8 @@ class SpaceBox(QWidget):
 		self.active = []
 		self.picked_axes = []
 		self.order = []
+		self.auto = True
+		self.auto_key = None
 		self.cloud = None
 		self.model = None
 		lay = QVBoxLayout(self)
@@ -760,10 +762,9 @@ class SpaceBox(QWidget):
 			c.setMinimumWidth(40)
 			bar.addWidget(c, 1)
 			self.combos.append(c)
-		self.b_auto = QPushButton("AUTO")
-		self.b_auto.setToolTip(TIP_AUTO)
+		self.b_auto = toggle("AUTO", TIP_AUTO, True)
 		self.b_auto.setFont(theme.mono(8))
-		self.b_auto.clicked.connect(self.apply_auto)
+		self.b_auto.clicked.connect(self.set_auto)
 		bar.addWidget(self.b_auto)
 		lay.addLayout(bar)
 		bar2 = QHBoxLayout()
@@ -825,12 +826,14 @@ class SpaceBox(QWidget):
 		self.view.update()
 
 	def state(self):
-		return {"axes": list(self.picked_axes), "order": list(self.order), "u": round(self.view.u, 3), "path": self.view.path_on, "lines": self.view.lines_on}
+		return {"axes": list(self.picked_axes), "order": list(self.order), "auto": self.auto, "u": round(self.view.u, 3), "path": self.view.path_on, "lines": self.view.lines_on}
 
 	def load_state(self, d):
 		d = d if isinstance(d, dict) else {}
 		self.picked_axes = [str(t) for t in d.get("axes") or []][:3]
 		self.order = [str(x) for x in d.get("order") or []]
+		self.auto = bool(d.get("auto", not self.picked_axes))
+		self.b_auto.setChecked(self.auto)
 		self.u0 = float(d.get("u") or 0.0)
 		self.view.path_on = d.get("path", True) is not False
 		self.b_path.setChecked(self.view.path_on)
@@ -935,12 +938,21 @@ class SpaceBox(QWidget):
 			return
 		self.slide.setValue(int(round(((self.view.u + PLAY_STEP) % n) * 100)))
 
+	def set_auto(self, on):
+		self.auto = bool(on)
+		self.b_auto.setChecked(self.auto)
+		if self.auto:
+			self.apply_auto()
+		self.changed.emit()
+
 	def apply_auto(self):
 		if not self.view.tids:
 			return
-		self.order = self.ranking()
+		order = self.ranking()
+		if order != self.order:
+			self.u0 = 0.0
+		self.order = order
 		self.picked_axes = self.order[:3]
-		self.u0 = 0.0
 		self.fill_combos()
 		self.set_note(("axes set on " if self.view.marks else "no profile yet: axes set on the active levers, ") + ", ".join(self.names.get(t, t) for t in self.picked_axes))
 		self.changed.emit()
@@ -948,6 +960,11 @@ class SpaceBox(QWidget):
 	def set_model(self, d):
 		self.model = d
 		self.view.set_marks(d)
+		key = tuple((k, tuple(round(float(x), 4) for x in m["v"])) for k, m in sorted(self.view.marks.items()))
+		if self.auto and self.view.marks and key != self.auto_key:
+			self.auto_key = key
+			self.apply_auto()
+			self.changed.emit()
 		self.b_model.setEnabled(bool(self.view.marks.get("now") or self.view.marks.get("model")))
 
 	def go_model(self):
@@ -970,6 +987,8 @@ class SpaceBox(QWidget):
 					c.blockSignals(False)
 					axes[j] = old
 		self.picked_axes = [a for a in axes if a]
+		self.auto = False
+		self.b_auto.setChecked(False)
 		self.u0 = 0.0
 		self.fill_combos()
 		self.changed.emit()
