@@ -4,7 +4,7 @@ import time
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
 
 from ui import theme
 from ui.iris import BUTTONS, CLICKS, NAMES
@@ -12,6 +12,8 @@ from ui.tokens import lever_color
 from ui.widgets import guard_wheel, toggle
 
 LABELS = 40
+MARKS = ("neutral", "model", "now")
+MARK_TIPS = {"neutral": "neutral text", "model": "the model alone, on its profile", "now": "the model with your levers, on the last measure"}
 EXTRA_MAX = 2400
 TRAIL_MAX = 800
 STRIP_H = 44
@@ -32,6 +34,10 @@ FLOOR = -1.3
 GRID = 1.3
 GRID_N = 8
 TIP_PATH = "PATH: the selected token's reading layer by layer, where the lens places each layer among the words\nfree while the model writes (the layers the lens already reads), nothing computed afterwards\noff: no layer path"
+TIP_AUTO = "AUTO: sets the axes once, on the levers where the model stands furthest from neutral text (NOW once measured with your levers, else MODEL)\nthe slider then goes through the other levers in that order\nnothing moves on its own afterwards: press again after a new measure"
+TIP_SLIDE = "slide each axis on to the next lever: the cloud moves from one view of the levers to the next\nAUTO: from the most telling levers to the least"
+PLAY_MS = 40
+PLAY_STEP = 0.01
 TIP_LINES = "LINES: the reply's tokens joined in the order they were written\noff: the tokens as points only (still clickable)"
 
 
@@ -59,6 +65,11 @@ class SpaceView(QWidget):
 		self.S = np.zeros((0, 0), dtype=np.float32)
 		self.scale = np.ones(0, dtype=np.float32)
 		self.axes = []
+		self.seq = []
+		self.u = 0.0
+		self.M = np.zeros((0, 3), dtype=np.float32)
+		self.blend = []
+		self.marks = {}
 		self.doses = {}
 		self.trail = []
 		self.sel = None
@@ -92,6 +103,9 @@ class SpaceView(QWidget):
 		self.scale = np.maximum(np.percentile(np.abs(self.S), 99, axis=0), 1e-3).astype(np.float32) if len(self.S) else np.ones(len(self.tids), dtype=np.float32)
 		self.base_n = len(self.ids)
 		self.empty = "" if len(self.S) else "load a model: its levers become the axes" if not d else "no measured lever: a lever needs words on both sides to be an axis" if not self.tids else "no readable word in the vocabulary"
+		if len(self.seq) != len(self.tids) or (self.seq and max(self.seq) >= len(self.tids)):
+			self.seq = list(range(len(self.tids)))
+		self.set_u(self.u)
 		self.update()
 
 	def add_points(self, d):
@@ -115,15 +129,53 @@ class SpaceView(QWidget):
 		self.proj = None
 		self.update()
 
-	def set_axes(self, tids):
-		self.axes = [self.tids.index(t) for t in tids if t in self.tids][:3]
+	def set_axes(self, tids, order=None, u=0.0):
+		first = [self.tids.index(t) for t in tids if t in self.tids][:3]
+		rest = [self.tids.index(t) for t in order or [] if t in self.tids]
+		self.seq = first + [j for j in rest + list(range(len(self.tids))) if j not in first]
+		self.seq = list(dict.fromkeys(self.seq))
+		self.set_u(u)
+
+	def set_u(self, u):
+		n = len(self.seq)
+		self.u = float(u) % n if n > 3 else 0.0
+		self.blend = []
+		self.M = np.zeros((len(self.tids), 3), dtype=np.float32)
+		if n < 3:
+			self.axes = []
+			self.update()
+			return
+		k, f = int(math.floor(self.u)), self.u - math.floor(self.u)
+		for a in range(3):
+			j0, j1 = self.seq[(k + a) % n], self.seq[(k + a + 1) % n]
+			self.blend.append((j0, j1, f))
+			self.M[j0, a] += (1 - f) / self.scale[j0]
+			self.M[j1, a] += f / self.scale[j1]
+		self.axes = [b[0] if b[2] < 0.5 else b[1] for b in self.blend]
 		self.update()
+
+	def axis_name(self, a, short=False):
+		j0, j1, f = self.blend[a]
+		n0, n1 = self.names.get(self.tids[j0], self.tids[j0]).upper(), self.names.get(self.tids[j1], self.tids[j1]).upper()
+		if f < 0.03:
+			return n0
+		if f > 0.97:
+			return n1
+		return f"{n0} → {n1}" + ("" if short else f" {f:.0%}")
+
+	def axis_color(self, a):
+		j0, j1, f = self.blend[a]
+		c0, c1 = QColor(self.colors.get(self.tids[j0], QColor(theme.MUTED))), QColor(self.colors.get(self.tids[j1], QColor(theme.MUTED)))
+		return QColor.fromRgbF(c0.redF() * (1 - f) + c1.redF() * f, c0.greenF() * (1 - f) + c1.greenF() * f, c0.blueF() * (1 - f) + c1.blueF() * f)
+
+	def axis_mix(self, values):
+		return [(1 - f) * float(values[j0]) + f * float(values[j1]) for j0, j1, f in self.blend]
 
 	def to3(self, V):
 		V = np.atleast_2d(np.asarray(V, dtype=np.float32))
-		if len(self.axes) < 3 or V.shape[-1] != len(self.tids):
+		if len(self.blend) < 3 or V.shape[-1] != len(self.tids):
 			return np.zeros((len(V), 3), dtype=np.float32)
-		X = V[:, self.axes] / self.scale[self.axes]
+		X = V @ self.M
 		return np.sign(X) * np.sqrt(np.abs(X))
 
 	def camera(self):
@@ -204,7 +256,7 @@ class SpaceView(QWidget):
 		p.setRenderHint(QPainter.RenderHint.Antialiasing)
 		p.setFont(theme.mono(7.5))
 		fm = QFontMetricsF(p.font())
-		if self.empty or len(self.axes) < 3:
+		if self.empty or len(self.blend) < 3:
 			p.setPen(theme.qc(theme.MUTED))
 			p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.empty or "needs three measured levers to pick the axes from")
 			return
@@ -216,6 +268,7 @@ class SpaceView(QWidget):
 		self.path_hits = []
 		if self.path_on:
 			self.draw_paths(p)
+		self.draw_marks(p)
 		self.draw_follow(p, fm)
 		self.draw_hover(p, fm)
 		self.draw_strip(p)
@@ -246,18 +299,17 @@ class SpaceView(QWidget):
 		p.drawEllipse(QPointF(b[0], b[1]), 2.5, 1.2)
 
 	def draw_axes(self, p):
-		for k, j in enumerate(self.axes):
-			tid = self.tids[j]
+		for k in range(len(self.blend)):
 			e = np.zeros((2, 3), dtype=np.float32)
 			e[0, k], e[1, k] = -1.25, 1.25
 			a, b = self.project(e)
-			col = QColor(self.colors.get(tid, QColor(theme.MUTED)))
+			col = self.axis_color(k)
 			col.setAlpha(150)
 			p.setPen(QPen(col, 1.2))
 			seg(p, a, b)
 			col.setAlpha(255)
 			p.setPen(col)
-			name = "+ " + self.names.get(tid, tid).upper()
+			name = "+ " + self.axis_name(k)
 			x = max(2.0, min(b[0] + 4, self.width() - p.fontMetrics().horizontalAdvance(name) - 2))
 			if b[2] > NEAR:
 				p.drawText(QPointF(x, b[1] + 3), name)
@@ -302,7 +354,7 @@ class SpaceView(QWidget):
 			p.drawText(QPointF(r.x(), q[i, 1] - 2), s)
 
 	def draw_arrow(self, p):
-		d = np.array([float(self.doses.get(self.tids[j], 0.0)) for j in self.axes], dtype=np.float32)
+		d = np.array(self.axis_mix([float(self.doses.get(t, 0.0)) for t in self.tids]), dtype=np.float32)
 		if not np.any(np.abs(d) > 1e-6):
 			return
 		end = d / max(1.0, float(np.abs(d).max())) * 0.9
@@ -391,6 +443,45 @@ class SpaceView(QWidget):
 			for q in qs:
 				if h < len(q):
 					p.drawEllipse(QPointF(q[h, 0], q[h, 1]), 6, 6)
+
+	def set_marks(self, d):
+		d = d or {}
+		self.marks = {k: d[k] for k in MARKS if isinstance(d.get(k), dict) and d[k].get("v") is not None and len(d[k]["v"]) == len(self.tids)} if list(d.get("tids") or []) == self.tids else {}
+		self.update()
+
+	def mark_q(self):
+		keys = [k for k in MARKS if k in self.marks]
+		if not keys or len(self.blend) < 3:
+			return {}
+		q = self.project(self.to3([self.marks[k]["v"] for k in keys]))
+		return dict(zip(keys, q))
+
+	def draw_marks(self, p):
+		q = self.mark_q()
+		if not q:
+			return
+		look = {"neutral": (theme.MUTED, 3.5), "model": (theme.TEXT, 6.0), "now": (theme.ACCENT, 6.0)}
+		if "model" in q and "now" in q:
+			a, b = q["model"], q["now"]
+			p.setPen(QPen(theme.qc(theme.ACCENT, 200), 1.6, Qt.PenStyle.DashLine))
+			seg(p, a, b)
+		for k, (x, y, z) in q.items():
+			if z <= NEAR:
+				continue
+			color, r = look[k]
+			self.drop(p, self.to3([self.marks[k]["v"]])[0], theme.qc(color, 120))
+			p.setPen(QPen(theme.qc(color), 1.8))
+			p.setBrush(theme.qc(theme.PANEL, 200))
+			p.drawRect(QRectF(x - r, y - r, 2 * r, 2 * r))
+			p.setBrush(Qt.BrushStyle.NoBrush)
+			lx = x - r - 4 - p.fontMetrics().horizontalAdvance(k.upper()) if k == "model" else x + r + 4
+			p.drawText(QPointF(lx, y - r), k.upper())
+
+	def hit_mark(self, pos):
+		for k, (x, y, z) in self.mark_q().items():
+			if z > NEAR and math.hypot(x - pos.x(), y - pos.y()) <= HIT + 3:
+				return k
+		return None
 
 	def draw_follow(self, p, fm):
 		f = self.follow
@@ -554,6 +645,9 @@ class SpaceView(QWidget):
 		self.update()
 
 	def full_at(self, pos):
+		m = self.hit_mark(pos)
+		if m:
+			return np.asarray(self.marks[m]["v"], dtype=np.float32)
 		h = self.hit_path(pos)
 		if h is not None:
 			return h["v"]
@@ -604,6 +698,9 @@ class SpaceView(QWidget):
 		return {"layer": layers[k] if k < len(layers) else k, "v": np.asarray(V[k], dtype=np.float32), "words": words[k] if k < len(words) else [], "ids": ids[k] if k < len(ids) else [], "tag": tag}
 
 	def hit_text(self, pos):
+		m = self.hit_mark(pos)
+		if m:
+			return (pos.x(), pos.y(), f"{m.upper()} · {MARK_TIPS[m]} · " + " · ".join(shown(w) for w in self.marks[m].get("top") or []))
 		h = self.hit_path(pos)
 		if h is not None:
 			return (pos.x(), pos.y(), f"L{h['layer']}{h['tag']} · " + (" · ".join(shown(w) for w in h["words"]) or "words not read") + ("  (click: follow the first)" if h["ids"] else ""))
@@ -612,7 +709,7 @@ class SpaceView(QWidget):
 			return (pos.x(), pos.y(), shown(self.trail[k]["str"]) + f" · reply token {k + 1}")
 		i = self.hit_cloud(pos)
 		if i is not None:
-			return (pos.x(), pos.y(), self.strs[i] + "  " + " · ".join(f"{self.names.get(self.tids[j], self.tids[j])} {self.S[i, j]:+.2f}" for j in self.axes))
+			return (pos.x(), pos.y(), self.strs[i] + "  " + " · ".join(f"{self.axis_name(a, True)} {x:+.2f}" for a, x in enumerate(self.axis_mix(self.S[i]))))
 		return None
 
 	def strip_layer(self, pos):
@@ -644,7 +741,9 @@ class SpaceBox(QWidget):
 		self.names = {}
 		self.active = []
 		self.picked_axes = []
+		self.order = []
 		self.cloud = None
+		self.model = None
 		lay = QVBoxLayout(self)
 		lay.setContentsMargins(0, 0, 0, 0)
 		lay.setSpacing(4)
@@ -661,6 +760,11 @@ class SpaceBox(QWidget):
 			c.setMinimumWidth(40)
 			bar.addWidget(c, 1)
 			self.combos.append(c)
+		self.b_auto = QPushButton("AUTO")
+		self.b_auto.setToolTip(TIP_AUTO)
+		self.b_auto.setFont(theme.mono(8))
+		self.b_auto.clicked.connect(self.apply_auto)
+		bar.addWidget(self.b_auto)
 		lay.addLayout(bar)
 		bar2 = QHBoxLayout()
 		bar2.setContentsMargins(0, 0, 0, 0)
@@ -680,6 +784,29 @@ class SpaceBox(QWidget):
 		self.b_cmp.clicked.connect(self.ask_compare)
 		bar2.addWidget(self.b_cmp)
 		lay.addLayout(bar2)
+		bar3 = QHBoxLayout()
+		bar3.setContentsMargins(0, 0, 0, 0)
+		bar3.setSpacing(6)
+		self.slide = guard_wheel(QSlider(Qt.Orientation.Horizontal))
+		self.slide.setToolTip(TIP_SLIDE)
+		self.slide.valueChanged.connect(self.on_slide)
+		bar3.addWidget(self.slide, 1)
+		self.b_play = toggle("▶", "slide through the levers on its own, one lever every few seconds", False)
+		self.b_play.setFont(theme.mono(8))
+		self.b_play.setFixedWidth(34)
+		self.b_play.clicked.connect(self.set_play)
+		bar3.addWidget(self.b_play)
+		self.b_model = QPushButton("MODEL")
+		self.b_model.setFont(theme.mono(8))
+		self.b_model.setToolTip("center the view on where the model sits: NOW (with your levers) when measured, else MODEL\nits close words are brought in too")
+		self.b_model.clicked.connect(self.go_model)
+		bar3.addWidget(self.b_model)
+		lay.addLayout(bar3)
+		self.play_t = QTimer(self)
+		self.play_t.timeout.connect(self.step_play)
+		self.save_t = QTimer(self)
+		self.save_t.setSingleShot(True)
+		self.save_t.timeout.connect(self.changed.emit)
 		self.view = SpaceView()
 		self.view.picked.connect(self.follow.emit)
 		self.view.near_wanted.connect(self.near_wanted.emit)
@@ -698,11 +825,13 @@ class SpaceBox(QWidget):
 		self.view.update()
 
 	def state(self):
-		return {"axes": list(self.picked_axes), "path": self.view.path_on, "lines": self.view.lines_on}
+		return {"axes": list(self.picked_axes), "order": list(self.order), "u": round(self.view.u, 3), "path": self.view.path_on, "lines": self.view.lines_on}
 
 	def load_state(self, d):
 		d = d if isinstance(d, dict) else {}
 		self.picked_axes = [str(t) for t in d.get("axes") or []][:3]
+		self.order = [str(x) for x in d.get("order") or []]
+		self.u0 = float(d.get("u") or 0.0)
 		self.view.path_on = d.get("path", True) is not False
 		self.b_path.setChecked(self.view.path_on)
 		self.view.lines_on = d.get("lines", True) is not False
@@ -730,6 +859,15 @@ class SpaceBox(QWidget):
 		self.clear_trail()
 		self.fill_combos()
 
+	def ranking(self):
+		tids = list(self.view.tids)
+		m = self.view.marks
+		ref, cur = m.get("neutral"), m.get("now") or m.get("model")
+		if ref and cur and len(self.view.scale) == len(tids):
+			gap = {t: abs(float(cur["v"][j]) - float(ref["v"][j])) / float(self.view.scale[j]) for j, t in enumerate(tids)}
+			return sorted(tids, key=lambda t: -gap[t])
+		return sorted(tids, key=lambda t: (t not in self.active, -abs(float(self.view.doses.get(t, 0.0)))))
+
 	def default_axes(self):
 		have = list(self.view.tids)
 		live = sorted([t for t in self.active if t in have], key=lambda t: -abs(float(self.view.doses.get(t, 0.0))))
@@ -752,9 +890,73 @@ class SpaceBox(QWidget):
 				c.setCurrentIndex(max(0, c.findData(axes[k])))
 				col = self.view.colors.get(axes[k])
 				c.setStyleSheet(f"color: {col.name()};" if col else "")
-			c.setToolTip(f"{'XYZ'[k]} axis: {c.currentText()}")
 			c.blockSignals(False)
-		self.view.set_axes(axes)
+		self.view.set_axes(axes, self.order, getattr(self, "u0", self.view.u))
+		if len(self.view.seq) > 3:
+			self.u0 = self.view.u
+		self.sync_slide()
+
+	def sync_slide(self):
+		n = len(self.view.seq)
+		self.slide.blockSignals(True)
+		self.slide.setRange(0, max(0, n * 100 - 1) if n > 3 else 0)
+		self.slide.setValue(int(round(self.view.u * 100)))
+		self.slide.blockSignals(False)
+		self.slide.setEnabled(n > 3)
+		self.b_play.setEnabled(n > 3)
+		if n <= 3 and self.b_play.isChecked():
+			self.set_play(False)
+		for a, c in enumerate(self.combos):
+			if a < len(self.view.blend):
+				j0, j1, f = self.view.blend[a]
+				c.blockSignals(True)
+				c.setCurrentIndex(max(0, c.findData(self.view.tids[j0 if f < 0.5 else j1])))
+				col = self.view.axis_color(a)
+				c.setStyleSheet(f"color: {col.name()};")
+				c.blockSignals(False)
+				c.setToolTip(f"{'XYZ'[a]} axis: {self.view.axis_name(a)}")
+
+	def on_slide(self, v):
+		self.view.set_u(v / 100.0)
+		self.u0 = self.view.u
+		self.sync_slide()
+		self.save_t.start(600)
+
+	def set_play(self, on):
+		self.b_play.setChecked(bool(on))
+		if on:
+			self.play_t.start(PLAY_MS)
+		else:
+			self.play_t.stop()
+
+	def step_play(self):
+		n = len(self.view.seq)
+		if n <= 3 or not self.isVisible():
+			return
+		self.slide.setValue(int(round(((self.view.u + PLAY_STEP) % n) * 100)))
+
+	def apply_auto(self):
+		if not self.view.tids:
+			return
+		self.order = self.ranking()
+		self.picked_axes = self.order[:3]
+		self.u0 = 0.0
+		self.fill_combos()
+		self.set_note(("axes set on " if self.view.marks else "no profile yet: axes set on the active levers, ") + ", ".join(self.names.get(t, t) for t in self.picked_axes))
+		self.changed.emit()
+
+	def set_model(self, d):
+		self.model = d
+		self.view.set_marks(d)
+		self.b_model.setEnabled(bool(self.view.marks.get("now") or self.view.marks.get("model")))
+
+	def go_model(self):
+		m = self.view.marks.get("now") or self.view.marks.get("model")
+		if not m:
+			return
+		v = np.asarray(m["v"], dtype=np.float32)
+		self.view.focus(self.view.to3([v])[0])
+		self.near_wanted.emit([float(x) for x in v], [float(x) for x in self.view.scale])
 
 	def on_axis(self, k):
 		axes = [c.currentData() for c in self.combos]
@@ -768,6 +970,7 @@ class SpaceBox(QWidget):
 					c.blockSignals(False)
 					axes[j] = old
 		self.picked_axes = [a for a in axes if a]
+		self.u0 = 0.0
 		self.fill_combos()
 		self.changed.emit()
 

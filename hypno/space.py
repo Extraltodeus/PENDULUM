@@ -120,3 +120,20 @@ def near(s, v, scale, n=NEAR_N):
 	d = (((At - v) / sc) ** 2).sum(1).masked_fill(keep == 0, float("inf"))
 	ids = d.topk(min(n, int((keep > 0).sum())), largest=False).indices.tolist()
 	return {"tids": list(s.scorer.ids), "ids": ids, "str": [s.strings[i].strip() for i in ids], "edge": [False] * len(ids), "s": At[ids].cpu().numpy().round(5).tolist()}
+
+
+@torch.no_grad()
+def model(s):
+	A = axes32(s)
+	if A is None or not s.scorer or not s.scorer.ids:
+		return None
+	now, base = s.token_tags()
+	plain, steered = (base, now) if base else (now, None)
+
+	def where(p):
+		if not isinstance(p, torch.Tensor):
+			return None
+		pos, idx = spots(s, p.float()[None])
+		return {"v": pos[0].cpu().numpy().round(5).tolist(), "top": tops(s, idx)["str"][0]}
+
+	return {"tids": list(s.scorer.ids), "model": where(s.pmeans.get(plain)) if plain else None, "now": where(s.pmeans.get(steered)) if steered else None, "neutral": where((s.reference or {}).get("pmean")), "tags": [plain, steered]}

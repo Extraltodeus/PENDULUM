@@ -699,10 +699,10 @@ class MainWindow(Frameless, QMainWindow):
 		if not self.snap.get("loaded") or not self.dock.is_shown("space"):
 			return
 		key = (self.model_path(), tuple(t["id"] for t in self.snap.get("traits") or []))
-		if key == self.space_key:
-			return
-		self.space_key = key
-		self.worker.light("space_cloud", lambda s: s.space_cloud(), "embedding space")
+		if key != self.space_key:
+			self.space_key = key
+			self.worker.light("space_cloud", lambda s: s.space_cloud(), "embedding space")
+		self.worker.light("space_model", lambda s: s.space_model(), "embedding space: where the model sits")
 
 	def keep_space(self):
 		self.ui["space"] = self.space.state()
@@ -2922,6 +2922,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.space.set_cloud(res)
 		elif name == "space_near":
 			self.space.add_near(res)
+		elif name == "space_model":
+			self.space.set_model(res)
 		elif name == "mix_report" and isinstance(res, dict):
 			if self.mix_dlg is not None:
 				self.mix_dlg.set_report(res)
@@ -3179,6 +3181,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.space_key = None
 			self.space.set_levers({}, [], {})
 			self.space.clear_cloud()
+			self.space.set_model(None)
 			self.fill_levers(None, None)
 			return
 		every = self.snap.get("traits") or []

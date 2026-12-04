@@ -3713,6 +3713,9 @@ class Session:
 	def space_cloud(self):
 		return SP.cloud(self)
 
+	def space_model(self):
+		return SP.model(self)
+
 	def space_near(self, v, scale):
 		return SP.near(self, v, scale)
 
