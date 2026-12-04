@@ -123,8 +123,8 @@ def fit(llama_dir, path, n_ctx, margins_mib, n_layer=0, extra=()):
 
 
 def plan_load(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes=0, base_margin_mib=BASE_MARGIN_MIB, options=None, vision_bytes=0):
-	plan = _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, load_args(options), vision_bytes)
 	o = {**LOAD_DEFAULTS, **(options or {})}
+	plan = _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, load_args(options), vision_bytes, spread=not o["tensor_split"] and o["split_mode"] == "layer")
 	for k in ("split_mode", "main_gpu", "flash_attn", "kv_type"):
 		plan[k] = o[k]
 	if o["tensor_split"]:
@@ -135,7 +135,53 @@ def plan_load(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes=0, base_margin_m
 	return plan
 
 
-def _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, extra, vision_bytes=0):
+def overflow(plan, gpus, base):
+	est = plan.get("estimate") or {}
+	return [i for i in range(len(gpus)) if sum(est.get(f"CUDA{i}", {}).values()) / MIB > gpus[i]["free"] / MIB - base[i]]
+
+
+def block_bytes(path):
+	from engine.ggufio import GGUFFile
+
+	g = GGUFFile(path)
+	try:
+		sizes = {}
+		for name, t in g.tensors.items():
+			m = re.match(r"blk\.(\d+)\.", name)
+			if m:
+				sizes[int(m.group(1))] = sizes.get(int(m.group(1)), 0) + t.nbytes
+		return sizes
+	finally:
+		g.close()
+
+
+def block_split(path, gpus, base):
+	sizes = block_bytes(path)
+	if len(sizes) < 2:
+		return None, []
+	room = [max(0.0, gpus[i]["free"] / MIB - base[i]) for i in range(len(gpus))]
+	if sum(room) <= 0:
+		return None, []
+	total = sum(sizes.values())
+	order = sorted(sizes)
+	owner, g, done, cut = {}, 0, 0, room[0] / sum(room) * total
+	for b in order:
+		while g < len(gpus) - 1 and done + sizes[b] / 2 > cut:
+			g += 1
+			cut += room[g] / sum(room) * total
+		owner[b] = g
+		done += sizes[b]
+	parts = []
+	for d in range(1, len(gpus)):
+		mine = [b for b in order if owner[b] == d]
+		if mine:
+			parts.append((d, mine))
+	if not parts:
+		return None, []
+	return ",".join(r"blk\.(" + "|".join(str(b) for b in mine) + rf")\.=CUDA{d}" for d, mine in parts), parts
+
+
+def _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, extra, vision_bytes=0, spread=True):
 	n = len(gpus)
 	if not n:
 		return {"n_ctx": n_ctx, "n_gpu_layers": 0, "tensor_split": None, "overrides": [], "lens_device": "cpu", "spill": True, "estimate": {}, "notes": ["no GPU found: CPU only"]}
@@ -149,6 +195,19 @@ def _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, ex
 	if plain is None:
 		return {"n_ctx": n_ctx, "n_gpu_layers": -1, "tensor_split": None, "overrides": [], "lens_device": f"cuda:{max(range(n), key=lambda i: gpus[i]['free'])}", "spill": False, "estimate": {}, "notes": ["llama-fit-params unavailable: default split"]}
 	notes = list(vision_note)
+	if spread and n > 1 and plain["estimate"] and overflow(plain, gpus, base):
+		over = overflow(plain, gpus, base)[0]
+		had = sum(plain["estimate"].get(f"CUDA{over}", {}).values()) / 2**30
+		try:
+			ot, parts = block_split(path, gpus, base)
+		except Exception:
+			ot, parts = None, []
+		alt = fit(llama_dir, path, n_ctx, base, n_layer, tuple(extra) + ("-ot", ot)) if ot else None
+		if alt and alt["estimate"] and not overflow(alt, gpus, base) and not alt["spill"]:
+			extra = tuple(extra) + ("-ot", ot)
+			plain = alt
+			moved = ", ".join(f"blocks {mine[0]}–{mine[-1]} on CUDA{d}" for d, mine in parts)
+			notes.append(f"llama-fit-params put {had:.1f} GB on CUDA{over}, more than its room: the model's blocks are spread by size instead ({moved})")
 	if plain["n_ctx"] and plain["n_ctx"] < n_ctx:
 		notes.append(f"context reduced to {plain['n_ctx']} to stay on GPU")
 	plain["lens_device"] = "cpu"
