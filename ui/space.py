@@ -4,7 +4,7 @@ import time
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QToolTip, QVBoxLayout, QWidget
 
 from ui import theme
 from ui.iris import BUTTONS, CLICKS, NAMES
@@ -814,6 +814,7 @@ class SpaceView(QWidget):
 		chip = self.chip_at(pos)
 		if chip != self.chip_hover:
 			self.chip_hover = chip
+			QToolTip.hideText()
 			self.setToolTip(HELP if chip == "help" else CHIP_TIPS.get(chip, ""))
 			if chip:
 				self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -897,6 +898,10 @@ class SpaceView(QWidget):
 
 	def leaveEvent(self, _e):
 		self.hover = self.hover_layer = None
+		if self.chip_hover:
+			QToolTip.hideText()
+			self.setToolTip("")
+			self.unsetCursor()
 		self.chip_hover = None
 		self.update()
 
