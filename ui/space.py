@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ui import theme
+from ui.iris import BUTTONS, CLICKS, NAMES
 from ui.tokens import lever_color
 from ui.widgets import SegSwitch, guard_wheel
 
@@ -14,6 +15,18 @@ TRAIL_MAX = 800
 STRIP_H = 44
 HIT = 7
 DRAG = 4
+DIST = 4.4
+FOCAL = 1.45
+AZ0 = 0.75
+EL0 = 0.52
+EL_MIN = 0.08
+EL_MAX = 1.35
+ZOOM_MIN = 0.25
+ZOOM_MAX = 3.0
+PAN = 2.0
+FLOOR = -1.3
+GRID = 1.3
+GRID_N = 8
 PATHS = (("off", "PATH OFF", "no layer path: the cloud, the levers and the reply only"), ("on", "PATH", "the selected token's reading layer by layer: where the lens places each layer among the words\nfree while the model writes (the layers the lens already reads), nothing computed afterwards"))
 
 
@@ -45,9 +58,12 @@ class SpaceView(QWidget):
 		self.follow = None
 		self.compare = None
 		self.path_on = True
-		self.ry, self.rx, self.zoom = 0.7, -0.35, 1.0
+		self.az, self.el, self.zoom, self.pan = AZ0, EL0, 1.0, [0.0, 0.0]
 		self.press = None
-		self.moved = False
+		self.drag = None
+		self.pan_drag = None
+		self.set_controls("left", "right", "middle click", "middle double-click")
+		self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 		self.hover = None
 		self.hover_layer = None
 		self.empty = "load a model: its levers become the axes"
@@ -77,15 +93,37 @@ class SpaceView(QWidget):
 		X = V[:, self.axes] / self.scale[self.axes]
 		return np.sign(X) * np.sqrt(np.abs(X))
 
+	def camera(self):
+		dist = DIST * self.zoom
+		tx, tz = self.pan
+		ce, se, ca, sa = math.cos(self.el), math.sin(self.el), math.cos(self.az), math.sin(self.az)
+		eye = np.array([tx + dist * ce * ca, dist * se, tz + dist * ce * sa], dtype=np.float32)
+		f = unit(np.array([tx, 0.0, tz], dtype=np.float32) - eye)
+		right = unit(np.cross(f, np.array([0.0, 1.0, 0.0], dtype=np.float32)))
+		return eye, right, np.cross(right, f), f, dist
+
 	def project(self, P):
-		cy, sy, cx, sx = math.cos(self.ry), math.sin(self.ry), math.cos(self.rx), math.sin(self.rx)
-		x = P[:, 0] * cy - P[:, 2] * sy
-		z = P[:, 0] * sy + P[:, 2] * cy
-		y = P[:, 1] * cx - z * sx
-		z = P[:, 1] * sx + z * cx
+		eye, right, up, f, _dist = self.camera()
+		D = np.asarray(P, dtype=np.float32).reshape(-1, 3) - eye
+		z = np.maximum(D @ f, 0.05)
 		r = self.room()
-		f = r.height() * 0.95 * self.zoom / (z + 4.0)
-		return np.stack([r.center().x() + x * f, r.center().y() - y * f, z], 1)
+		k = r.height() * FOCAL / z
+		return np.stack([r.center().x() + (D @ right) * k, r.center().y() - (D @ up) * k, z], 1)
+
+	def reset_view(self):
+		self.az, self.el, self.zoom, self.pan = AZ0, EL0, 1.0, [0.0, 0.0]
+		self.update()
+
+	def center_view(self):
+		self.pan = [0.0, 0.0]
+		self.update()
+
+	def set_controls(self, orbit, pan, center, reset):
+		self.orbit_name = orbit if orbit in BUTTONS else "left"
+		self.pan_name = pan if pan in BUTTONS and pan != self.orbit_name else ("right" if self.orbit_name != "right" else "left")
+		center = center if center in CLICKS else "none"
+		reset = reset if reset in CLICKS and reset != center else "none"
+		self.click_map = {CLICKS[n]: action for n, action in ((center, "center"), (reset, "reset")) if CLICKS.get(n)}
 
 	def room(self):
 		h = self.height() - (STRIP_H if self.strip() is not None else 0)
@@ -122,6 +160,7 @@ class SpaceView(QWidget):
 			p.setPen(theme.qc(theme.MUTED))
 			p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.empty or "needs three measured levers to pick the axes from")
 			return
+		self.draw_floor(p)
 		self.draw_axes(p)
 		self.draw_cloud(p, fm)
 		self.draw_arrow(p)
@@ -131,6 +170,31 @@ class SpaceView(QWidget):
 		self.draw_follow(p, fm)
 		self.draw_hover(p, fm)
 		self.draw_strip(p)
+
+	def draw_floor(self, p):
+		ticks = np.linspace(-GRID, GRID, GRID_N + 1, dtype=np.float32)
+		segs = []
+		for t in ticks:
+			segs.append(((t, FLOOR, -GRID), (t, FLOOR, GRID)))
+			segs.append(((-GRID, FLOOR, t), (GRID, FLOOR, t)))
+		ends = self.project(np.array([pt for s in segs for pt in s], dtype=np.float32))
+		depth = ends[:, 2]
+		lo, hi = float(depth.min()), float(depth.max())
+		for k in range(len(segs)):
+			a, b = ends[2 * k], ends[2 * k + 1]
+			near = 1.0 - ((a[2] + b[2]) / 2 - lo) / max(hi - lo, 1e-6)
+			edge = k in (0, 1, 2 * GRID_N, 2 * GRID_N + 1)
+			p.setPen(QPen(theme.qc(theme.LINE2 if not edge else theme.HANDLE, int(70 + 120 * near)), 1.0))
+			p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
+		o, f = self.project(np.array([[0, 0, 0], [0, FLOOR, 0]], dtype=np.float32))
+		p.setPen(QPen(theme.qc(theme.HANDLE, 140), 1.0, Qt.PenStyle.DotLine))
+		p.drawLine(QPointF(o[0], o[1]), QPointF(f[0], f[1]))
+
+	def drop(self, p, v, color):
+		a, b = self.project(np.array([v, [v[0], FLOOR, v[2]]], dtype=np.float32))
+		p.setPen(QPen(color, 1.0, Qt.PenStyle.DotLine))
+		p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
+		p.drawEllipse(QPointF(b[0], b[1]), 2.5, 1.2)
 
 	def draw_axes(self, p):
 		for k, j in enumerate(self.axes):
@@ -214,6 +278,8 @@ class SpaceView(QWidget):
 		k = self.sel_index()
 		p.setBrush(Qt.BrushStyle.NoBrush)
 		if k is not None and k < len(q):
+			pts = [t["tok"] for t in self.trail if t.get("tok") is not None]
+			self.drop(p, self.to3([pts[k]])[0], theme.qc(theme.CYAN, 160))
 			p.setPen(QPen(theme.qc(theme.CYAN), 1.4))
 			p.drawEllipse(QPointF(float(q[k, 0]), float(q[k, 1])), 6, 6)
 			p.drawText(QPointF(float(q[k, 0]) + 8, float(q[k, 1]) + 12), shown(self.trail[k]["str"]))
@@ -257,7 +323,9 @@ class SpaceView(QWidget):
 		f = self.follow
 		if not f or f.get("v") is None:
 			return
-		x, y, _z = self.project(self.to3([f["v"]]))[0]
+		v = self.to3([f["v"]])[0]
+		self.drop(p, v, theme.qc(theme.ACCENT2, 160))
+		x, y, _z = self.project(v[None])[0]
 		p.setPen(QPen(theme.qc(theme.ACCENT2), 1.6))
 		p.drawEllipse(QPointF(x, y), 7, 7)
 		p.drawText(QPointF(x + 10, y + 4), shown(f["str"]))
@@ -296,31 +364,56 @@ class SpaceView(QWidget):
 		p.drawText(QPointF(4, top + 11), text)
 
 	def mousePressEvent(self, e):
-		if e.button() == Qt.MouseButton.LeftButton:
-			self.press = e.position()
-			self.moved = False
+		b = e.button()
+		self.press = (e.position(), b, 1)
+		if b == BUTTONS[self.orbit_name]:
+			self.drag = (e.position(), self.az, self.el)
+		elif b == BUTTONS[self.pan_name]:
+			self.pan_drag = (e.position(), list(self.pan))
+			self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
 	def mouseMoveEvent(self, e):
 		pos = e.position()
-		if self.press is not None and e.buttons() & Qt.MouseButton.LeftButton:
-			dx, dy = pos.x() - self.press.x(), pos.y() - self.press.y()
-			if self.moved or abs(dx) + abs(dy) > DRAG:
-				self.moved = True
-				self.ry += dx * 0.01
-				self.rx = max(-1.45, min(1.45, self.rx + dy * 0.01))
-				self.press = pos
-				self.update()
+		if self.pan_drag is not None:
+			start, (px, pz) = self.pan_drag
+			dx, dy = pos.x() - start.x(), pos.y() - start.y()
+			k = DIST * self.zoom * 0.0016
+			sa, ca = math.sin(self.az), math.cos(self.az)
+			self.pan = [max(-PAN, min(PAN, px - sa * dx * k - ca * dy * k)), max(-PAN, min(PAN, pz + ca * dx * k - sa * dy * k))]
+			self.update()
+			return
+		if self.drag is not None:
+			start, az, el = self.drag
+			self.az = az + (pos.x() - start.x()) * 0.006
+			self.el = max(EL_MIN, min(EL_MAX, el + (pos.y() - start.y()) * 0.005))
+			self.update()
 			return
 		self.hover, self.hover_layer = self.hit_text(pos), self.strip_layer(pos)
 		self.update()
 
 	def mouseReleaseEvent(self, e):
-		if e.button() != Qt.MouseButton.LeftButton or self.press is None:
+		b = e.button()
+		press = self.press
+		if self.pan_drag is not None and b == BUTTONS[self.pan_name]:
+			self.pan_drag = None
+			self.unsetCursor()
+		if self.drag is not None and b == BUTTONS[self.orbit_name]:
+			self.drag = None
+		if press is None or press[1] != b:
 			return
 		self.press = None
-		if self.moved:
-			return
 		pos = e.position()
+		if (pos - press[0]).manhattanLength() > DRAG:
+			return
+		action = self.click_map.get((NAMES.get(b), press[2]))
+		if action == "center":
+			self.center_view()
+			return
+		if action == "reset":
+			self.reset_view()
+			return
+		if b != Qt.MouseButton.LeftButton or press[2] != 1:
+			return
 		k = self.hit_trail(pos)
 		if k is not None:
 			self.sel = k
@@ -331,12 +424,24 @@ class SpaceView(QWidget):
 		if i is not None:
 			self.picked.emit({"id": int(self.ids[i]), "str": self.strs[i]})
 
-	def mouseDoubleClickEvent(self, _e):
-		self.ry, self.rx, self.zoom = 0.7, -0.35, 1.0
-		self.update()
+	def mouseDoubleClickEvent(self, e):
+		self.mousePressEvent(e)
+		if self.press is not None and self.press[1] == e.button():
+			self.press = (self.press[0], self.press[1], 2)
+
+	def keyPressEvent(self, e):
+		if e.key() == Qt.Key.Key_Home:
+			self.reset_view()
+		elif e.key() == Qt.Key.Key_C and not e.modifiers():
+			self.center_view()
+		else:
+			super().keyPressEvent(e)
+
+	def contextMenuEvent(self, e):
+		e.accept()
 
 	def wheelEvent(self, e):
-		self.zoom = max(0.4, min(6.0, self.zoom * (1.12 if e.angleDelta().y() > 0 else 1 / 1.12)))
+		self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, self.zoom * (0.88 if e.angleDelta().y() > 0 else 1 / 0.88)))
 		self.update()
 		e.accept()
 
@@ -574,4 +679,4 @@ class SpaceBox(QWidget):
 		if self.busy or getattr(self, "note_text", "").startswith("could not"):
 			return
 		n = len(self.view.trail)
-		self.set_note((f"token {k + 1} of {n} · " if n else "") + (f"{len(self.view.ids)} words · " if self.view.ids else "") + ("click a cyan point to pick a token of the reply · " if n else "the reply draws its trail here · ") + "drag to turn, wheel to zoom, double-click to reset")
+		self.set_note((f"token {k + 1} of {n} · " if n else "") + (f"{len(self.view.ids)} words · " if self.view.ids else "") + ("click a cyan point to pick a token of the reply · " if n else "the reply draws its trail here · ") + "mouse as in the iris (SETTINGS), wheel to zoom, Home: reset, C: center")

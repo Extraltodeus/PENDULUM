@@ -1040,6 +1040,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris.set_cmode(self.prefs.get("concepts_mode", "auto"))
 		self.iris.set_buttons(self.prefs.get("orbit_button", "left"), self.prefs.get("pan_button", "right"))
 		self.iris.set_clicks(self.prefs.get("center_click", "none"), self.prefs.get("reset_click", "none"))
+		self.space.view.set_controls(self.prefs.get("orbit_button", "left"), self.prefs.get("pan_button", "right"), self.prefs.get("center_click", "none"), self.prefs.get("reset_click", "none"))
 		self.iris.set_spread(self.prefs.get("concepts_spread", True))
 		self.iris.set_order(self.prefs.get("arm_order", "profile"))
 		self.concepts.set_fade(self.prefs.get("concepts_fade", False))
