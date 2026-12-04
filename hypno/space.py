@@ -4,6 +4,7 @@ import torch
 CLOUD_N = 2400
 EDGE_N = 40
 SPOT_K = 8
+TOP_N = 3
 NEAR_N = 300
 SEED = 7
 
@@ -24,7 +25,12 @@ def spots(s, p):
 	_A, _F, At, keep = s.space_axes
 	v, idx = (p.to(keep.device) * keep).topk(SPOT_K, dim=-1)
 	w = v / v.sum(-1, keepdim=True).clamp_min(1e-12)
-	return (w[..., None] * At[idx]).sum(-2)
+	return (w[..., None] * At[idx]).sum(-2), idx[..., :TOP_N]
+
+
+def tops(s, idx):
+	rows = idx.cpu().tolist()
+	return {"ids": rows, "str": [[s.strings[i].strip() for i in r] for r in rows]}
 
 
 def cloud(s, n=CLOUD_N):
@@ -61,8 +67,8 @@ def live(s, layers, tok):
 	if A is None or last is None:
 		return None
 	logits, lse = last
-	pos = spots(s, (logits.float() - lse.float()).exp())
-	return {"layers": list(layers), "path": pos.cpu().numpy().round(5).tolist(), "tok": point(s, tok)}
+	pos, idx = spots(s, (logits.float() - lse.float()).exp())
+	return {"layers": list(layers), "path": pos.cpu().numpy().round(5).tolist(), "tok": point(s, tok), "top": tops(s, idx)}
 
 
 @torch.no_grad()
@@ -91,7 +97,9 @@ def compare(s, reply, i):
 			eng.set_capture(None)
 			H = np.stack([caps[l][-1] for l in layers])
 			lp = s.readout.layers_logprobs(H, layers)
-			out[key] = spots(s, lp.exp()).cpu().numpy().round(5).tolist()
+			pos, idx = spots(s, lp.exp())
+			out[key] = pos.cpu().numpy().round(5).tolist()
+			out[key + "_top"] = tops(s, idx)
 	finally:
 		eng.set_capture(None)
 		eng.reset()

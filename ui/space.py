@@ -1,9 +1,10 @@
 import math
+import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ui import theme
 from ui.iris import BUTTONS, CLICKS, NAMES
@@ -67,6 +68,9 @@ class SpaceView(QWidget):
 		self.lines_on = True
 		self.az, self.el, self.zoom, self.pan, self.lift = AZ0, EL0, 1.0, [0.0, 0.0], 0.0
 		self.press = None
+		self.path_hits = []
+		self.rdrag = None
+		self.menu_block = 0.0
 		self.drag = None
 		self.pan_drag = None
 		self.set_controls("left", "right", "middle click", "middle double-click")
@@ -179,6 +183,15 @@ class SpaceView(QWidget):
 		t = self.trail[k]
 		return (np.asarray(t["path"], dtype=np.float32) if t.get("path") is not None else None), None, list(t.get("layers") or [])
 
+	def sel_tops(self):
+		k = self.sel_index()
+		if k is None:
+			return None, None
+		c = self.compare
+		if c and c.get("i") == k:
+			return c.get("with_top"), c.get("without_top")
+		return self.trail[k].get("top"), None
+
 	def strip(self):
 		w, wo, layers = self.sel_paths() if self.path_on else (None, None, [])
 		if w is None or wo is None or w.shape != wo.shape:
@@ -200,6 +213,7 @@ class SpaceView(QWidget):
 		self.draw_cloud(p, fm)
 		self.draw_arrow(p)
 		self.draw_trail(p)
+		self.path_hits = []
 		if self.path_on:
 			self.draw_paths(p)
 		self.draw_follow(p, fm)
@@ -347,7 +361,17 @@ class SpaceView(QWidget):
 		if marks:
 			p.setPen(QColor(color))
 			for k in sorted({0, n // 2, n - 1}):
-				p.drawText(QPointF(q[k, 0] - 16, q[k, 1] - 6), f"L{layers[k]}" if k < len(layers) else "")
+				if q[k, 2] > NEAR and k < len(layers):
+					p.drawText(QPointF(q[k, 0] - 16, q[k, 1] - 6), f"L{layers[k]}")
+			k = self.sel_index()
+			if q[-1, 2] > NEAR and k is not None:
+				p.drawText(QPointF(q[-1, 0] + 8, q[-1, 1] + 12), "→ " + shown(self.trail[k]["str"]))
+		p.setPen(Qt.PenStyle.NoPen)
+		p.setBrush(QColor(color))
+		for k in range(n - 1):
+			if q[k, 2] > NEAR:
+				p.drawEllipse(QPointF(q[k, 0], q[k, 1]), 2.0, 2.0)
+		p.setBrush(Qt.BrushStyle.NoBrush)
 		return q
 
 	def draw_paths(self, p):
@@ -355,9 +379,12 @@ class SpaceView(QWidget):
 		if w is None or not len(w):
 			return
 		qs = []
+		wt, wot = self.sel_tops()
 		if wo is not None:
 			qs.append(self.draw_path(p, wo, layers, theme.qc(theme.MUTED), 1.4, False))
+			self.path_hits.append((qs[-1], wo, layers, wot, " · without levers"))
 		qs.append(self.draw_path(p, w, layers, theme.qc(theme.ACCENT), 2.0, True))
+		self.path_hits.insert(0, (qs[-1], w, layers, wt, ""))
 		h = self.hover_layer
 		if h is not None and h < len(layers):
 			p.setPen(QPen(theme.qc(theme.TEXT), 1.2))
@@ -409,8 +436,21 @@ class SpaceView(QWidget):
 		text = f"L{layers[h]} · apart {d[h]:.2f}" if h is not None and h < len(layers) else (f"SPLIT FROM L{layers[split]}" if split is not None and mx > 1e-3 else "LEVERS BARELY MOVE IT")
 		p.drawText(QPointF(4, top + 11), text)
 
+	def eventFilter(self, obj, e):
+		if e.type() == QEvent.Type.ContextMenu and ((self.rdrag is not None and self.rdrag[1]) or time.perf_counter() < self.menu_block):
+			e.accept()
+			return True
+		return False
+
+	def unfilter(self):
+		if self.rdrag is None:
+			QApplication.instance().removeEventFilter(self)
+
 	def mousePressEvent(self, e):
 		b = e.button()
+		if b == Qt.MouseButton.RightButton:
+			self.rdrag = [e.position(), False]
+			QApplication.instance().installEventFilter(self)
 		self.press = (e.position(), b, 1)
 		if b == BUTTONS[self.orbit_name]:
 			self.drag = (e.position(), self.az, self.el)
@@ -420,6 +460,8 @@ class SpaceView(QWidget):
 
 	def mouseMoveEvent(self, e):
 		pos = e.position()
+		if self.rdrag is not None and not self.rdrag[1] and (pos - self.rdrag[0]).manhattanLength() > DRAG:
+			self.rdrag[1] = True
 		if self.pan_drag is not None:
 			start, (px, pz) = self.pan_drag
 			dx, dy = pos.x() - start.x(), pos.y() - start.y()
@@ -439,6 +481,11 @@ class SpaceView(QWidget):
 
 	def mouseReleaseEvent(self, e):
 		b = e.button()
+		if b == Qt.MouseButton.RightButton and self.rdrag is not None:
+			if self.rdrag[1] or (e.position() - self.rdrag[0]).manhattanLength() > DRAG:
+				self.menu_block = time.perf_counter() + 0.5
+			self.rdrag = None
+			QTimer.singleShot(700, self.unfilter)
 		press = self.press
 		if self.pan_drag is not None and b == BUTTONS[self.pan_name]:
 			self.pan_drag = None
@@ -465,6 +512,11 @@ class SpaceView(QWidget):
 			if v is not None:
 				self.focus(self.to3([v])[0])
 				self.near_wanted.emit([float(x) for x in v], [float(x) for x in self.scale])
+			return
+		h = self.hit_path(pos)
+		if h is not None:
+			if h["ids"]:
+				self.picked.emit({"id": int(h["ids"][0]), "str": h["words"][0]})
 			return
 		k = self.hit_trail(pos)
 		if k is not None:
@@ -502,6 +554,9 @@ class SpaceView(QWidget):
 		self.update()
 
 	def full_at(self, pos):
+		h = self.hit_path(pos)
+		if h is not None:
+			return h["v"]
 		k = self.hit_trail(pos)
 		if k is not None:
 			pts = [t["tok"] for t in self.trail if t.get("tok") is not None]
@@ -532,7 +587,26 @@ class SpaceView(QWidget):
 		i = int(np.argmin(d))
 		return i if d[i] <= HIT else None
 
+	def hit_path(self, pos):
+		best = None
+		for q, V, layers, top, tag in self.path_hits:
+			if not len(q):
+				continue
+			d = np.where(q[:, 2] > NEAR, np.hypot(q[:, 0] - pos.x(), q[:, 1] - pos.y()), np.inf)
+			k = int(np.argmin(d))
+			if d[k] <= HIT and (best is None or d[k] < best[0]):
+				best = (d[k], k, V, layers, top, tag)
+		if best is None:
+			return None
+		_d, k, V, layers, top, tag = best
+		words = (top or {}).get("str") or []
+		ids = (top or {}).get("ids") or []
+		return {"layer": layers[k] if k < len(layers) else k, "v": np.asarray(V[k], dtype=np.float32), "words": words[k] if k < len(words) else [], "ids": ids[k] if k < len(ids) else [], "tag": tag}
+
 	def hit_text(self, pos):
+		h = self.hit_path(pos)
+		if h is not None:
+			return (pos.x(), pos.y(), f"L{h['layer']}{h['tag']} · " + (" · ".join(shown(w) for w in h["words"]) or "words not read") + ("  (click: follow the first)" if h["ids"] else ""))
 		k = self.hit_trail(pos)
 		if k is not None:
 			return (pos.x(), pos.y(), shown(self.trail[k]["str"]) + f" · reply token {k + 1}")
@@ -727,7 +801,7 @@ class SpaceBox(QWidget):
 			self.clear_trail()
 		if len(self.view.trail) >= TRAIL_MAX:
 			return
-		self.view.trail.append({"tid": int(p.get("tid", -1)), "str": p.get("tok") or "", "tok": sp.get("tok"), "path": sp.get("path"), "layers": sp.get("layers")})
+		self.view.trail.append({"tid": int(p.get("tid", -1)), "str": p.get("tok") or "", "tok": sp.get("tok"), "path": sp.get("path"), "layers": sp.get("layers"), "top": sp.get("top")})
 		self.view.update()
 		self.update_buttons()
 
