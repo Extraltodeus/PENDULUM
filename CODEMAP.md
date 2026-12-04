@@ -9,7 +9,7 @@ This file says where things live. It does not explain the logic: read the code f
 3. **Profile**: battery replies read by the lens, trait × layer matrix, radar.
 4. **Lever**: contrastive persona direction per layer, 7-layer window, calibrated gain.
 5. **Apply**: sum of the levers, guard (KL, then judge per mode), `llama_set_adapter_cvec`.
-6. **Chat**: steered generation, live lens frame per token (heat strip, lens grid, iris, token explorer).
+6. **Chat**: steered generation, live lens frame per token (heat strip, lens grid, iris, token explorer, embedding space).
 
 ## Root
 | File | Role |
@@ -69,6 +69,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `session.py` | `Session`: every operation the UI can ask (load, profile, levers, goals, chat, TRAIN, ALIGN) |
 | `export.py` | Exports: control vector, baked GGUF, LoRA, launcher, LM Studio block |
 | `lorafit.py` | Levers → rank-1 LoRA in closed form, fidelity |
+| `space.py` | Embedding space data (no Qt): token cloud on the lever axes (`axis_stack`), live layer path (lens reading as expected position per layer), with / without levers pass for one reply token (`compare`) |
 | `livelens.py` | `LiveLens`: what the lens grid needs per token (top 10 per layer, English by cosine, projection on unmeasured levers) |
 | `lorakeys.py` | LoRA layer name styles (pure Python) |
 | `catalog.py` | Model scan (GGUF and safetensors sources) |
@@ -98,6 +99,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `widgets.py` → `WorkspaceChart` | WORKSPACE panel: persistence bars, output line, PUSH strip (applied push per layer as a share of the residual norm, `Session.push_info`; a hovered lever shows its own, `shape` at +1 when not applied), one-line readout on top, click / press-and-slide to cut the levers on layers, right-click presets |
 | `lensgrid.py` | LENS GRID panel: layers × tokens (tokens above and below), hover card (Shift freezes it), lever tint, pinned token, layer strip (`LayerStrip`: numbered buttons, press-and-slide painting; picked layers are read live through `Session.chat(pick=)`), WORKSPACE ONLY switches the outside ones |
 | `tokens.py` | TOKEN EXPLORER panel (`TokenBox`): PROFILE (`Session.token_rows`, from the per-profile distributions `Session.pmeans`, vs neutral text) or LIVE (`frame["tokens"]`, band reading per token from `Readout.frame_extra`); a picked word is followed everywhere (`MainWindow.follow_token`: lens grid pin, dialogue marks, iris mark, lever mark; `Session.token_follow` / `token_info`, its per-layer curve from `follow_ids` in the live frames) |
+| `space.py` | EMBEDDING SPACE panel (`SpaceBox`, `SpaceView`, hidden by default): 3D cloud with three levers as axes, steering arrow, reply trail, layer path of the selected token, WITHOUT LEVERS on demand (`Session.space_compare`, SPLIT PER LAYER strip); cloud asked by `MainWindow.want_space` when shown |
 | `layerchart.py` | Per-layer probability chart of a followed word (`draw_chart`, `LayerChart` with the layer under the pointer), drawn in the TOKEN EXPLORER card or in IRIS CARD when that panel is shown (`CardBox.set_token`) |
 | `goals.py` | GOALS dialog |
 | `models.py` | MODELS window |

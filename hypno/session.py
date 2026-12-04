@@ -27,6 +27,7 @@ from hypno import transfer as TF
 from hypno import presets as PS
 from hypno.export import write_lora
 from hypno.layerset import layer_text
+from hypno import space as SP
 from hypno.livelens import K as LENS_K, LiveLens
 from lens.lens import Lens, build_index, resolve_path
 from lens.fit import slug
@@ -71,7 +72,7 @@ EN_MIN = 0.3
 NEAR_FILL = 40
 CROWD_MIN = 0.03
 LIGHT_STEP = 3
-LIVE_ALL = {"lens": True, "band": True, "watch": True}
+LIVE_ALL = {"lens": True, "band": True, "watch": True, "space": True}
 FOLLOW_MAX = 8
 OVERCOUNT = 1.5
 SEED_LOCK = 42
@@ -1577,6 +1578,7 @@ class Session:
 			eff = [{"tid": t, "score": float(s[k]), "dose": float(doses[k]), "effect": float(s[k] * doses[k])} for k, t in enumerate(self.scorer.ids)]
 			out["levers"] = sorted([e for e in eff if abs(e["effect"]) >= 0.002], key=lambda e: -abs(e["effect"]))[:6]
 		out["near"] = self.near_words(i)
+		out["space"] = SP.point(self, i)
 		return _jsonable(out)
 
 	def token_follow(self, i=None, word=""):
@@ -3697,20 +3699,30 @@ class Session:
 		layers = self.live_layers()
 		self.readout.frame(np.zeros((len(layers), self.info["n_embd"]), dtype=np.float32), layers, self.scorer)
 
+	def prompt_tokens(self, msgs):
+		head = [{"role": "system", "content": self.system_prompt}] if self.system_prompt else []
+		room = self.engine.n_ctx - int(self.sampling.get("max_tokens") or 512) - 8
+		past = list(msgs)
+		toks = self.engine.chat_tokens(head + past)
+		while len(toks) > room and len(past) > 1:
+			past = past[2:] if len(past) > 2 else past[1:]
+			toks = self.engine.chat_tokens(head + past)
+		return toks, len(past)
+
+	def space_cloud(self):
+		return SP.cloud(self)
+
+	def space_compare(self, reply, i):
+		return SP.compare(self, reply, int(i))
+
 	def chat(self, text, stop=None, live=True, retry=False, pick=None):
 		if not retry and self.history and self.history[-1]["role"] == "user":
 			self.history.pop()
 		turn = sum(1 for m in self.history if m["role"] == "user")
 		self.history.append({"role": "user", "content": text})
-		head = [{"role": "system", "content": self.system_prompt}] if self.system_prompt else []
-		room = self.engine.n_ctx - int(self.sampling.get("max_tokens") or 512) - 8
-		past = list(self.history)
-		toks = self.engine.chat_tokens(head + past)
-		while len(toks) > room and len(past) > 1:
-			past = past[2:] if len(past) > 2 else past[1:]
-			toks = self.engine.chat_tokens(head + past)
-		if len(past) < len(self.history):
-			self.log(f"the dialogue is longer than the context ({self.engine.n_ctx} tokens): its {len(self.history) - len(past)} oldest messages are left out of this reply (CLEAR starts a new dialogue)", "warn")
+		toks, kept = self.prompt_tokens(self.history)
+		if kept < len(self.history):
+			self.log(f"the dialogue is longer than the context ({self.engine.n_ctx} tokens): its {len(self.history) - kept} oldest messages are left out of this reply (CLEAR starts a new dialogue)", "warn")
 		L = self.engine.n_layer
 		parts = dict(LIVE_ALL, **live) if isinstance(live, dict) else LIVE_ALL
 		live = bool(live) and any(parts.values())
@@ -3736,6 +3748,13 @@ class Session:
 				if not getattr(self, "live_extra_warned", False):
 					self.live_extra_warned = True
 					self.log(f"TOKEN EXPLORER: no live reading ({exc})", "warn")
+			if parts.get("space"):
+				try:
+					payload["space"] = SP.live(self, layers, tok)
+				except Exception as exc:
+					if not getattr(self, "space_warned", False):
+						self.space_warned = True
+						self.log(f"EMBEDDING SPACE: no live path ({exc})", "warn")
 			self.emit("frame", payload)
 
 		seed = SEED_LOCK if self.settings.get("chat_seed_lock") else int(np.random.default_rng().integers(1, 2**31 - 1))

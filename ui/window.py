@@ -27,6 +27,7 @@ from ui.lensgrid import LensGridBox
 from ui.card import CardBox
 from ui.errors import Catcher, ErrorDialog
 from ui.tokens import TokenBox
+from ui.space import SpaceBox
 from ui.shutdown import DELAYS, Shutdown
 from ui.layoutstore import LayoutStore
 from ui.snap import Snapper
@@ -438,6 +439,14 @@ class MainWindow(Frameless, QMainWindow):
 		self.chat.marks_changed.connect(self.tokens.set_hits)
 		self.tokens.card_changed.connect(self.on_token_card)
 		self.tokens.peek_wanted.connect(lambda row: self.snap.get("loaded") and self.worker.light("token_peek", lambda s, i=int(row["id"]): s.token_info([i]), "reading a token"))
+		self.space_panel = Panel("EMBEDDING SPACE")
+		self.space = SpaceBox()
+		self.space.load_state(self.ui.get("space"))
+		self.space.follow.connect(self.follow_token)
+		self.space.compare_wanted.connect(self.ask_space_compare)
+		self.space.changed.connect(self.keep_space)
+		self.space_panel.body.addWidget(self.space)
+		self.space_key = None
 		self.status_panel = Panel("STATUS")
 		self.status_box = StatusBox()
 		self.status_panel.body.addWidget(self.status_box)
@@ -584,6 +593,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels.insert(2, {"key": "tokens", "label": "TOKEN EXPLORER", "panel": self.tokens_panel, "row": "top", "stretch": 1, "minw": 260, "menu": "", "hidden": True})
 		panels.append({"key": "status", "label": "STATUS", "panel": self.status_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
 		panels.append({"key": "card", "label": "IRIS CARD", "panel": self.card_panel, "row": "top", "stretch": 1, "minw": 130, "menu": "", "hidden": True})
+		panels.append({"key": "space", "label": "EMBEDDING SPACE", "panel": self.space_panel, "row": "top", "stretch": 1, "minw": 240, "menu": "", "hidden": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
@@ -682,6 +692,26 @@ class MainWindow(Frameless, QMainWindow):
 		if getattr(self, "panels_breath", None) is not None:
 			self.panels_breath.set_on(not any(self.dock.is_shown(k) for k in self.dock.panels))
 		self.sync_layer_mask()
+		self.want_space()
+
+	def want_space(self):
+		if not self.snap.get("loaded") or not self.dock.is_shown("space"):
+			return
+		key = (self.model_path(), tuple(t["id"] for t in self.snap.get("traits") or []))
+		if key == self.space_key:
+			return
+		self.space_key = key
+		self.worker.light("space_cloud", lambda s: s.space_cloud(), "embedding space")
+
+	def keep_space(self):
+		self.ui["space"] = self.space.state()
+		self.save_ui()
+
+	def ask_space_compare(self, k, tids):
+		if not self.snap.get("loaded"):
+			self.space.set_compare(None, "could not read it again: no model loaded")
+			return
+		self.submit("space_compare", lambda s, t=list(tids), i=int(k): s.space_compare(t, i), "embedding space: one token read again with and without levers")
 
 	def apply_rows(self):
 		boxes = self.row_boxes()
@@ -2749,7 +2779,7 @@ class MainWindow(Frameless, QMainWindow):
 	def live_wanted(self):
 		lens = self.dock.is_shown("lens") or self.dock.is_shown("grid")
 		tokens = self.dock.is_shown("tokens")
-		parts = {"lens": lens, "band": tokens and self.tokens.mode == "live", "watch": self.followed is not None and (tokens or self.dock.is_shown("card"))}
+		parts = {"lens": lens, "band": tokens and self.tokens.mode == "live", "watch": self.followed is not None and (tokens or self.dock.is_shown("card")), "space": self.dock.is_shown("space")}
 		return parts if any(parts.values()) else False
 
 	def nothing_waits(self):
@@ -2886,6 +2916,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.on_token_info(res)
 		elif name == "token_peek":
 			self.tokens.set_peek(res)
+		elif name == "space_cloud":
+			self.space.set_cloud(res)
 		elif name == "mix_report" and isinstance(res, dict):
 			if self.mix_dlg is not None:
 				self.mix_dlg.set_report(res)
@@ -3023,6 +3055,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.chat.set_marks("")
 			self.iris.set_token_mark(None)
 			self.lever_table.set_follow(None)
+			self.space.set_follow("")
 			if self.snap.get("loaded"):
 				self.worker.light("token_unfollow", lambda s: s.follow([]))
 			return
@@ -3058,6 +3091,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.grid.set_pin({"tid": f["id"], "s": res.get("str") or f["str"]})
 			self.pin_sync = False
 		self.tokens.set_follow(f["str"], res)
+		self.space.set_follow(f["str"], res)
 		cl = res.get("closest") or {}
 		tv = float(cl.get("tv") or 0.0)
 		tid = cl.get("tid") if abs(tv) >= 0.005 else None
@@ -3138,6 +3172,9 @@ class MainWindow(Frameless, QMainWindow):
 			self.iris.set_state(demo_state())
 			self.tokens.set_levers({})
 			self.tokens_key = None
+			self.space_key = None
+			self.space.set_levers({}, [], {})
+			self.space.clear_cloud()
 			self.fill_levers(None, None)
 			return
 		every = self.snap.get("traits") or []
@@ -3177,6 +3214,8 @@ class MainWindow(Frameless, QMainWindow):
 		}
 		self.iris.set_state(st)
 		self.tokens.set_levers({t["id"]: t["name"] for t in every}, [t["id"] for t in every if t["id"] not in self.inactive])
+		self.space.set_levers({t["id"]: t["name"] for t in every}, [t["id"] for t in every if t["id"] not in self.inactive], {t: self.applied.get(t, 0.0) * scale for t in self.applied})
+		self.want_space()
 		self.tokens.set_band(st["band"])
 		self.tokens_moved()
 		self.fill_levers(ref, cur)
@@ -3502,6 +3541,8 @@ class MainWindow(Frameless, QMainWindow):
 		if kind in ("done", "error") and p.get("name") in ("calibrate", "recalibrate", "levers", "build") and not (self.planned("calibrate") or self.planned("recalibrate") or self.planned("build")):
 			self.calib_pending.clear()
 			self.sync_pending()
+		if kind == "done" and p.get("stopped") and p.get("name") == "space_compare":
+			self.space.set_compare(None, "could not read it again: stopped")
 		if kind == "done" and p.get("stopped") and p.get("id") in self.superseded:
 			self.superseded.discard(p.get("id"))
 			self.log.add(f"replaced by a newer change: {JOB_LABELS.get(p.get('name'), p.get('name'))} (what it had half done is dropped)")
@@ -3556,8 +3597,12 @@ class MainWindow(Frameless, QMainWindow):
 			elif name == "exempt":
 				self.lever_table.exempt = set(res or [])
 				self.lever_table.update()
+			elif name == "space_compare":
+				self.space.set_compare(res if isinstance(res, dict) else None)
 			return
 		if kind == "error":
+			if p.get("name") == "space_compare":
+				self.space.set_compare(None, f"could not read it again: {p.get('text', '')}")
 			if p.get("name") == "load":
 				self.carry, self.previewed = None, []
 			self.log.add(f"{p.get('name') or ''}: {p['text']}", "error", trace=p.get("trace") or "")
@@ -3721,6 +3766,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.heat.add(p)
 			self.grid.add(p)
 			self.tokens.add_frame(p.get("tokens"))
+			self.space.add_frame(p)
 			if p["i"] % 10 == 0:
 				self.lens_panel.set_info(self.heat.span_text())
 			if self.ref_odds is not None:
@@ -3750,6 +3796,7 @@ class MainWindow(Frameless, QMainWindow):
 		if kind == "chat_reset":
 			self.heat.clear()
 			self.grid.clear()
+			self.space.clear_trail()
 			return
 		if kind == "image_words":
 			return
