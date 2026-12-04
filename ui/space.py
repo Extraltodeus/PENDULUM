@@ -28,6 +28,7 @@ EL_MAX = 1.35
 ZOOM_MIN = 0.02
 NEAR = 0.03
 CLOSE = 0.6
+CLOSE_FOCUS = 0.25
 ZOOM_MAX = 3.0
 PAN = 2.0
 FLOOR = -1.3
@@ -79,6 +80,7 @@ class SpaceView(QWidget):
 		self.lines_on = True
 		self.az, self.el, self.zoom, self.pan, self.lift = AZ0, EL0, 1.0, [0.0, 0.0], 0.0
 		self.press = None
+		self.focused = False
 		self.path_hits = []
 		self.rdrag = None
 		self.menu_block = 0.0
@@ -198,15 +200,21 @@ class SpaceView(QWidget):
 
 	def reset_view(self):
 		self.az, self.el, self.zoom, self.pan, self.lift = AZ0, EL0, 1.0, [0.0, 0.0], 0.0
+		self.focused = False
 		self.update()
 
 	def center_view(self):
 		self.pan, self.lift = [0.0, 0.0], 0.0
+		self.focused = False
 		self.update()
+
+	def close_at(self):
+		return CLOSE_FOCUS if self.focused else CLOSE
 
 	def focus(self, v):
 		self.pan = [float(max(-PAN, min(PAN, v[0]))), float(max(-PAN, min(PAN, v[2])))]
 		self.lift = float(max(FLOOR, min(-FLOOR, v[1])))
+		self.focused = True
 		self.update()
 
 	def set_controls(self, orbit, pan, center, reset):
@@ -337,7 +345,7 @@ class SpaceView(QWidget):
 			p.setPen(QPen(col, 2.0 if b == 0 else 1.6))
 			p.drawPoints(QPolygonF([QPointF(float(q[i, 0]), float(q[i, 1])) for i in sel]))
 		r0 = self.room()
-		if self.zoom < CLOSE:
+		if self.zoom < self.close_at():
 			cand = seen[np.argsort(np.hypot(q[seen, 0] - r0.center().x(), q[seen, 1] - r0.center().y()))]
 		else:
 			cand = [i for i in seen[np.argsort(q[seen, 2])] if self.edge[i]]
@@ -559,6 +567,7 @@ class SpaceView(QWidget):
 			k = DIST * self.zoom * 0.0016
 			sa, ca = math.sin(self.az), math.cos(self.az)
 			self.pan = [max(-PAN, min(PAN, px - sa * dx * k - ca * dy * k)), max(-PAN, min(PAN, pz + ca * dx * k - sa * dy * k))]
+			self.focused = False
 			self.update()
 			return
 		if self.drag is not None:
