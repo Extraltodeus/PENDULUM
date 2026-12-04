@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBox
 from ui import theme
 from ui.iris import BUTTONS, CLICKS, NAMES
 from ui.tokens import lever_color
-from ui.widgets import SegSwitch, guard_wheel
+from ui.widgets import guard_wheel, toggle
 
 LABELS = 40
 TRAIL_MAX = 800
@@ -27,7 +27,8 @@ PAN = 2.0
 FLOOR = -1.3
 GRID = 1.3
 GRID_N = 8
-PATHS = (("off", "PATH OFF", "no layer path: the cloud, the levers and the reply only"), ("on", "PATH", "the selected token's reading layer by layer: where the lens places each layer among the words\nfree while the model writes (the layers the lens already reads), nothing computed afterwards"))
+TIP_PATH = "PATH: the selected token's reading layer by layer, where the lens places each layer among the words\nfree while the model writes (the layers the lens already reads), nothing computed afterwards\noff: no layer path"
+TIP_LINES = "LINES: the reply's tokens joined in the order they were written\noff: the tokens as points only (still clickable)"
 
 
 def unit(v):
@@ -58,7 +59,8 @@ class SpaceView(QWidget):
 		self.follow = None
 		self.compare = None
 		self.path_on = True
-		self.az, self.el, self.zoom, self.pan = AZ0, EL0, 1.0, [0.0, 0.0]
+		self.lines_on = True
+		self.az, self.el, self.zoom, self.pan, self.lift = AZ0, EL0, 1.0, [0.0, 0.0], 0.0
 		self.press = None
 		self.drag = None
 		self.pan_drag = None
@@ -96,9 +98,10 @@ class SpaceView(QWidget):
 	def camera(self):
 		dist = DIST * self.zoom
 		tx, tz = self.pan
+		ty = self.lift
 		ce, se, ca, sa = math.cos(self.el), math.sin(self.el), math.cos(self.az), math.sin(self.az)
-		eye = np.array([tx + dist * ce * ca, dist * se, tz + dist * ce * sa], dtype=np.float32)
-		f = unit(np.array([tx, 0.0, tz], dtype=np.float32) - eye)
+		eye = np.array([tx + dist * ce * ca, ty + dist * se, tz + dist * ce * sa], dtype=np.float32)
+		f = unit(np.array([tx, ty, tz], dtype=np.float32) - eye)
 		right = unit(np.cross(f, np.array([0.0, 1.0, 0.0], dtype=np.float32)))
 		return eye, right, np.cross(right, f), f, dist
 
@@ -111,11 +114,16 @@ class SpaceView(QWidget):
 		return np.stack([r.center().x() + (D @ right) * k, r.center().y() - (D @ up) * k, z], 1)
 
 	def reset_view(self):
-		self.az, self.el, self.zoom, self.pan = AZ0, EL0, 1.0, [0.0, 0.0]
+		self.az, self.el, self.zoom, self.pan, self.lift = AZ0, EL0, 1.0, [0.0, 0.0], 0.0
 		self.update()
 
 	def center_view(self):
-		self.pan = [0.0, 0.0]
+		self.pan, self.lift = [0.0, 0.0], 0.0
+		self.update()
+
+	def focus(self, v):
+		self.pan = [float(max(-PAN, min(PAN, v[0]))), float(max(-PAN, min(PAN, v[2])))]
+		self.lift = float(max(FLOOR, min(-FLOOR, v[1])))
 		self.update()
 
 	def set_controls(self, orbit, pan, center, reset):
@@ -268,9 +276,9 @@ class SpaceView(QWidget):
 		q = self.trail_q()
 		if q is None:
 			return
-		col = theme.qc(theme.CYAN, 120)
-		p.setPen(QPen(col, 1.0))
-		p.drawPolyline(QPolygonF([QPointF(float(x), float(y)) for x, y, _z in q]))
+		if self.lines_on:
+			p.setPen(QPen(theme.qc(theme.CYAN, 120), 1.0))
+			p.drawPolyline(QPolygonF([QPointF(float(x), float(y)) for x, y, _z in q]))
 		p.setPen(Qt.PenStyle.NoPen)
 		p.setBrush(theme.qc(theme.CYAN, 200))
 		for x, y, _z in q:
@@ -412,7 +420,12 @@ class SpaceView(QWidget):
 		if action == "reset":
 			self.reset_view()
 			return
-		if b != Qt.MouseButton.LeftButton or press[2] != 1:
+		if b != Qt.MouseButton.LeftButton:
+			return
+		if press[2] == 2:
+			v = self.point_at(pos)
+			if v is not None:
+				self.focus(v)
 			return
 		k = self.hit_trail(pos)
 		if k is not None:
@@ -448,6 +461,22 @@ class SpaceView(QWidget):
 	def leaveEvent(self, _e):
 		self.hover = self.hover_layer = None
 		self.update()
+
+	def point_at(self, pos):
+		k = self.hit_trail(pos)
+		if k is not None:
+			pts = [t["tok"] for t in self.trail if t.get("tok") is not None]
+			return self.to3([pts[k]])[0]
+		i = self.hit_cloud(pos)
+		if i is not None:
+			return self.to3(self.S[i:i + 1])[0]
+		f = self.follow
+		if f and f.get("v") is not None:
+			v = self.to3([f["v"]])[0]
+			x, y, _z = self.project(v[None])[0]
+			if math.hypot(x - pos.x(), y - pos.y()) <= HIT + 4:
+				return v
+		return None
 
 	def hit_trail(self, pos):
 		q = self.trail_q()
@@ -518,10 +547,14 @@ class SpaceBox(QWidget):
 		bar2 = QHBoxLayout()
 		bar2.setContentsMargins(0, 0, 0, 0)
 		bar2.setSpacing(6)
-		self.paths = SegSwitch(PATHS)
-		self.paths.set_value("on")
-		self.paths.picked.connect(self.set_path)
-		bar2.addWidget(self.paths)
+		self.b_path = toggle("PATH", TIP_PATH, True)
+		self.b_path.setFont(theme.mono(8))
+		self.b_path.clicked.connect(lambda on: self.set_path("on" if on else "off"))
+		bar2.addWidget(self.b_path)
+		self.b_lines = toggle("LINES", TIP_LINES, True)
+		self.b_lines.setFont(theme.mono(8))
+		self.b_lines.clicked.connect(lambda on: self.set_lines("lines" if on else "dots"))
+		bar2.addWidget(self.b_lines)
 		bar2.addStretch(1)
 		self.b_cmp = QPushButton("COMPARE")
 		self.b_cmp.setFont(theme.mono(8))
@@ -546,13 +579,15 @@ class SpaceBox(QWidget):
 		self.view.update()
 
 	def state(self):
-		return {"axes": list(self.picked_axes), "path": self.view.path_on}
+		return {"axes": list(self.picked_axes), "path": self.view.path_on, "lines": self.view.lines_on}
 
 	def load_state(self, d):
 		d = d if isinstance(d, dict) else {}
 		self.picked_axes = [str(t) for t in d.get("axes") or []][:3]
 		self.view.path_on = d.get("path", True) is not False
-		self.paths.set_value("on" if self.view.path_on else "off")
+		self.b_path.setChecked(self.view.path_on)
+		self.view.lines_on = d.get("lines", True) is not False
+		self.b_lines.setChecked(self.view.lines_on)
 
 	def set_levers(self, names, active, doses):
 		self.names = {k: v for k, v in (names or {}).items() if k}
@@ -614,8 +649,14 @@ class SpaceBox(QWidget):
 		self.fill_combos()
 		self.changed.emit()
 
+	def set_lines(self, v):
+		self.b_lines.setChecked(v == "lines")
+		self.view.lines_on = v == "lines"
+		self.view.update()
+		self.changed.emit()
+
 	def set_path(self, v):
-		self.paths.set_value(v)
+		self.b_path.setChecked(v == "on")
 		self.view.path_on = v == "on"
 		self.view.update()
 		self.update_buttons()
@@ -679,4 +720,4 @@ class SpaceBox(QWidget):
 		if self.busy or getattr(self, "note_text", "").startswith("could not"):
 			return
 		n = len(self.view.trail)
-		self.set_note((f"token {k + 1} of {n} · " if n else "") + (f"{len(self.view.ids)} words · " if self.view.ids else "") + ("click a cyan point to pick a token of the reply · " if n else "the reply draws its trail here · ") + "mouse as in the iris (SETTINGS), wheel to zoom, Home: reset, C: center")
+		self.set_note((f"token {k + 1} of {n} · " if n else "") + (f"{len(self.view.ids)} words · " if self.view.ids else "") + ("click a cyan point to pick a token of the reply · " if n else "the reply draws its trail here · ") + "mouse as in the iris (SETTINGS), wheel to zoom, double-click a word to center on it, Home: reset, C: center")

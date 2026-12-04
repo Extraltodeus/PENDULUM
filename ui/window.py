@@ -593,7 +593,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels.insert(2, {"key": "tokens", "label": "TOKEN EXPLORER", "panel": self.tokens_panel, "row": "top", "stretch": 1, "minw": 260, "menu": "", "hidden": True})
 		panels.append({"key": "status", "label": "STATUS", "panel": self.status_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
 		panels.append({"key": "card", "label": "IRIS CARD", "panel": self.card_panel, "row": "top", "stretch": 1, "minw": 130, "menu": "", "hidden": True})
-		panels.append({"key": "space", "label": "EMBEDDING SPACE", "panel": self.space_panel, "row": "top", "stretch": 1, "minw": 240, "menu": "", "hidden": True})
+		panels.append({"key": "space", "label": "EMBEDDING SPACE", "panel": self.space_panel, "row": "top", "stretch": 1, "minw": 260, "menu": "", "hidden": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
