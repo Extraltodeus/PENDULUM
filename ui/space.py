@@ -32,6 +32,8 @@ HUD_SEG = 34
 SPIN = 0.035
 MARKS = ("neutral", "model", "now")
 EASE = 6.0
+LIN_RATE = 0.85
+CAM_RATE = 1.2
 REPLY_EMA = 0.15
 FOLLOW_EVERY = 4
 MARK_TIPS = {"reply": "where the reply being written stands (running mean of its tokens)", "neutral": "neutral text", "model": "the model alone, on its profile", "now": "the model with your levers, on the last measure"}
@@ -291,15 +293,27 @@ class SpaceView(QWidget):
 			if self.M_goal.shape != self.M.shape:
 				self.M_goal = None
 			else:
-				self.M = self.M + (self.M_goal - self.M) * k
-				if np.abs(self.M_goal - self.M).max() < 2e-3 * max(1.0, float(np.abs(self.M_goal).max())):
+				delta = self.M_goal - self.M
+				ref = max(1.0, float(np.abs(self.M_goal).max()))
+				d = float(np.abs(delta).max())
+				if self.follow_on:
+					step = LIN_RATE * dt * ref
+					self.M = self.M_goal.copy() if d <= step else self.M + delta * (step / d)
+				else:
+					self.M = self.M + delta * k
+				if np.abs(self.M_goal - self.M).max() < 2e-3 * ref:
 					self.M, self.M_goal = self.M_goal, None
 				else:
 					busy = True
 		if self.goal is not None:
 			gx, gy, gz = self.goal
-			self.pan = [self.pan[0] + (gx - self.pan[0]) * k, self.pan[1] + (gz - self.pan[1]) * k]
-			self.lift += (gy - self.lift) * k
+			if self.follow_on:
+				d = math.sqrt((gx - self.pan[0]) ** 2 + (gz - self.pan[1]) ** 2 + (gy - self.lift) ** 2)
+				f = 1.0 if d <= CAM_RATE * dt else CAM_RATE * dt / d
+			else:
+				f = k
+			self.pan = [self.pan[0] + (gx - self.pan[0]) * f, self.pan[1] + (gz - self.pan[1]) * f]
+			self.lift += (gy - self.lift) * f
 			if abs(gx - self.pan[0]) + abs(gz - self.pan[1]) + abs(gy - self.lift) < 1e-3:
 				self.pan, self.lift, self.goal = [gx, gz], gy, None
 			else:
