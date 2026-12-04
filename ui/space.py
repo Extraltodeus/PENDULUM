@@ -11,6 +11,7 @@ from ui.tokens import lever_color
 from ui.widgets import guard_wheel, toggle
 
 LABELS = 40
+EXTRA_MAX = 2400
 TRAIL_MAX = 800
 STRIP_H = 44
 HIT = 7
@@ -21,7 +22,9 @@ AZ0 = 0.75
 EL0 = 0.52
 EL_MIN = 0.08
 EL_MAX = 1.35
-ZOOM_MIN = 0.25
+ZOOM_MIN = 0.02
+NEAR = 0.03
+CLOSE = 0.6
 ZOOM_MAX = 3.0
 PAN = 2.0
 FLOOR = -1.3
@@ -39,6 +42,7 @@ def unit(v):
 class SpaceView(QWidget):
 	picked = Signal(object)
 	selected = Signal(int)
+	near_wanted = Signal(list, list)
 
 	def __init__(self, parent=None):
 		super().__init__(parent)
@@ -49,6 +53,7 @@ class SpaceView(QWidget):
 		self.colors = {}
 		self.ids = []
 		self.strs = []
+		self.base_n = 0
 		self.edge = np.zeros(0, dtype=bool)
 		self.S = np.zeros((0, 0), dtype=np.float32)
 		self.scale = np.ones(0, dtype=np.float32)
@@ -81,7 +86,29 @@ class SpaceView(QWidget):
 		self.edge = np.asarray(d.get("edge") or [], dtype=bool)
 		self.S = np.asarray(d.get("s") or np.zeros((0, len(self.tids))), dtype=np.float32).reshape(-1, len(self.tids)) if self.tids else np.zeros((0, 0), dtype=np.float32)
 		self.scale = np.maximum(np.percentile(np.abs(self.S), 99, axis=0), 1e-3).astype(np.float32) if len(self.S) else np.ones(len(self.tids), dtype=np.float32)
+		self.base_n = len(self.ids)
 		self.empty = "" if len(self.S) else "load a model: its levers become the axes" if not d else "no measured lever: a lever needs words on both sides to be an axis" if not self.tids else "no readable word in the vocabulary"
+		self.update()
+
+	def add_points(self, d):
+		if not d or list(d.get("tids") or []) != self.tids or not len(self.S):
+			return
+		have = set(self.ids)
+		new = [k for k, i in enumerate(d.get("ids") or []) if i not in have]
+		if not new:
+			return
+		S = np.asarray(d["s"], dtype=np.float32)[new]
+		self.ids += [d["ids"][k] for k in new]
+		self.strs += [d["str"][k] for k in new]
+		self.edge = np.concatenate([self.edge, np.zeros(len(new), dtype=bool)])
+		self.S = np.vstack([self.S, S])
+		cut = len(self.ids) - self.base_n - EXTRA_MAX
+		if cut > 0:
+			keep = np.r_[0:self.base_n, self.base_n + cut:len(self.ids)]
+			self.ids = [self.ids[k] for k in keep]
+			self.strs = [self.strs[k] for k in keep]
+			self.edge, self.S = self.edge[keep], self.S[keep]
+		self.proj = None
 		self.update()
 
 	def set_axes(self, tids):
@@ -108,9 +135,9 @@ class SpaceView(QWidget):
 	def project(self, P):
 		eye, right, up, f, _dist = self.camera()
 		D = np.asarray(P, dtype=np.float32).reshape(-1, 3) - eye
-		z = np.maximum(D @ f, 0.05)
+		z = D @ f
 		r = self.room()
-		k = r.height() * FOCAL / z
+		k = r.height() * FOCAL / np.maximum(z, NEAR)
 		return np.stack([r.center().x() + (D @ right) * k, r.center().y() - (D @ up) * k, z], 1)
 
 	def reset_view(self):
@@ -193,15 +220,15 @@ class SpaceView(QWidget):
 			near = 1.0 - ((a[2] + b[2]) / 2 - lo) / max(hi - lo, 1e-6)
 			edge = k in (0, 1, 2 * GRID_N, 2 * GRID_N + 1)
 			p.setPen(QPen(theme.qc(theme.LINE2 if not edge else theme.HANDLE, int(70 + 120 * near)), 1.0))
-			p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
+			seg(p, a, b)
 		o, f = self.project(np.array([[0, 0, 0], [0, FLOOR, 0]], dtype=np.float32))
 		p.setPen(QPen(theme.qc(theme.HANDLE, 140), 1.0, Qt.PenStyle.DotLine))
-		p.drawLine(QPointF(o[0], o[1]), QPointF(f[0], f[1]))
+		seg(p, o, f)
 
 	def drop(self, p, v, color):
 		a, b = self.project(np.array([v, [v[0], FLOOR, v[2]]], dtype=np.float32))
 		p.setPen(QPen(color, 1.0, Qt.PenStyle.DotLine))
-		p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
+		seg(p, a, b)
 		p.drawEllipse(QPointF(b[0], b[1]), 2.5, 1.2)
 
 	def draw_axes(self, p):
@@ -213,22 +240,27 @@ class SpaceView(QWidget):
 			col = QColor(self.colors.get(tid, QColor(theme.MUTED)))
 			col.setAlpha(150)
 			p.setPen(QPen(col, 1.2))
-			p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
+			seg(p, a, b)
 			col.setAlpha(255)
 			p.setPen(col)
 			name = "+ " + self.names.get(tid, tid).upper()
 			x = max(2.0, min(b[0] + 4, self.width() - p.fontMetrics().horizontalAdvance(name) - 2))
-			p.drawText(QPointF(x, b[1] + 3), name)
-			p.drawText(QPointF(max(2.0, a[0] - 10), a[1] + 3), "−")
+			if b[2] > NEAR:
+				p.drawText(QPointF(x, b[1] + 3), name)
+			if a[2] > NEAR:
+				p.drawText(QPointF(max(2.0, a[0] - 10), a[1] + 3), "−")
 
 	def draw_cloud(self, p, fm):
 		P = self.to3(self.S)
 		q = self.project(P)
 		self.proj = q
-		order = np.argsort(-q[:, 2])
+		seen = np.nonzero(q[:, 2] > NEAR)[0]
+		if not len(seen):
+			return
+		order = seen[np.argsort(-q[seen, 2])]
 		col = QColor(theme.MUTED)
 		near = q[:, 2]
-		lo, hi = float(near.min()), float(near.max())
+		lo, hi = float(near[seen].min()), float(near[seen].max())
 		buckets = 4
 		for b in range(buckets):
 			a, z = lo + (hi - lo) * b / buckets, lo + (hi - lo) * (b + 1) / buckets
@@ -238,7 +270,11 @@ class SpaceView(QWidget):
 			col.setAlpha(int(200 - 150 * b / (buckets - 1)))
 			p.setPen(QPen(col, 2.0 if b == 0 else 1.6))
 			p.drawPoints(QPolygonF([QPointF(float(q[i, 0]), float(q[i, 1])) for i in sel]))
-		cand = [i for i in np.argsort(q[:, 2]) if self.edge[i]]
+		r0 = self.room()
+		if self.zoom < CLOSE:
+			cand = seen[np.argsort(np.hypot(q[seen, 0] - r0.center().x(), q[seen, 1] - r0.center().y()))]
+		else:
+			cand = [i for i in seen[np.argsort(q[seen, 2])] if self.edge[i]]
 		taken = []
 		p.setPen(theme.qc(theme.TEXT, 150))
 		for i in cand:
@@ -258,7 +294,7 @@ class SpaceView(QWidget):
 		end = d / max(1.0, float(np.abs(d).max())) * 0.9
 		a, b = self.project(np.stack([np.zeros(3, dtype=np.float32), end]))
 		p.setPen(QPen(theme.qc(theme.TEXT), 1.8))
-		p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
+		seg(p, a, b)
 		ang = math.atan2(b[1] - a[1], b[0] - a[0])
 		tip = QPolygonF([QPointF(b[0], b[1]), QPointF(b[0] - 8 * math.cos(ang - 0.4), b[1] - 8 * math.sin(ang - 0.4)), QPointF(b[0] - 8 * math.cos(ang + 0.4), b[1] - 8 * math.sin(ang + 0.4))])
 		p.setBrush(theme.qc(theme.TEXT))
@@ -278,11 +314,13 @@ class SpaceView(QWidget):
 			return
 		if self.lines_on:
 			p.setPen(QPen(theme.qc(theme.CYAN, 120), 1.0))
-			p.drawPolyline(QPolygonF([QPointF(float(x), float(y)) for x, y, _z in q]))
+			for k in range(1, len(q)):
+				seg(p, q[k - 1], q[k])
 		p.setPen(Qt.PenStyle.NoPen)
 		p.setBrush(theme.qc(theme.CYAN, 200))
-		for x, y, _z in q:
-			p.drawEllipse(QPointF(float(x), float(y)), 2.2, 2.2)
+		for x, y, z in q:
+			if z > NEAR:
+				p.drawEllipse(QPointF(float(x), float(y)), 2.2, 2.2)
 		k = self.sel_index()
 		p.setBrush(Qt.BrushStyle.NoBrush)
 		if k is not None and k < len(q):
@@ -299,7 +337,7 @@ class SpaceView(QWidget):
 			c = QColor(color)
 			c.setAlpha(int(60 + 195 * k / max(1, n - 1)))
 			p.setPen(QPen(c, width))
-			p.drawLine(QPointF(q[k - 1, 0], q[k - 1, 1]), QPointF(q[k, 0], q[k, 1]))
+			seg(p, q[k - 1], q[k])
 		if not n:
 			return q
 		p.setPen(Qt.PenStyle.NoPen)
@@ -423,9 +461,10 @@ class SpaceView(QWidget):
 		if b != Qt.MouseButton.LeftButton:
 			return
 		if press[2] == 2:
-			v = self.point_at(pos)
+			v = self.full_at(pos)
 			if v is not None:
-				self.focus(v)
+				self.focus(self.to3([v])[0])
+				self.near_wanted.emit([float(x) for x in v], [float(x) for x in self.scale])
 			return
 		k = self.hit_trail(pos)
 		if k is not None:
@@ -462,27 +501,26 @@ class SpaceView(QWidget):
 		self.hover = self.hover_layer = None
 		self.update()
 
-	def point_at(self, pos):
+	def full_at(self, pos):
 		k = self.hit_trail(pos)
 		if k is not None:
 			pts = [t["tok"] for t in self.trail if t.get("tok") is not None]
-			return self.to3([pts[k]])[0]
+			return np.asarray(pts[k], dtype=np.float32)
 		i = self.hit_cloud(pos)
 		if i is not None:
-			return self.to3(self.S[i:i + 1])[0]
+			return self.S[i]
 		f = self.follow
 		if f and f.get("v") is not None:
-			v = self.to3([f["v"]])[0]
-			x, y, _z = self.project(v[None])[0]
-			if math.hypot(x - pos.x(), y - pos.y()) <= HIT + 4:
-				return v
+			x, y, z = self.project(self.to3([f["v"]]))[0]
+			if z > NEAR and math.hypot(x - pos.x(), y - pos.y()) <= HIT + 4:
+				return np.asarray(f["v"], dtype=np.float32)
 		return None
 
 	def hit_trail(self, pos):
 		q = self.trail_q()
 		if q is None:
 			return None
-		d = np.hypot(q[:, 0] - pos.x(), q[:, 1] - pos.y())
+		d = np.where(q[:, 2] > NEAR, np.hypot(q[:, 0] - pos.x(), q[:, 1] - pos.y()), np.inf)
 		k = int(np.argmin(d))
 		return k if d[k] <= HIT else None
 
@@ -490,7 +528,7 @@ class SpaceView(QWidget):
 		q = self.proj
 		if q is None or not len(q) or len(q) != len(self.ids):
 			return None
-		d = np.hypot(q[:, 0] - pos.x(), q[:, 1] - pos.y())
+		d = np.where(q[:, 2] > NEAR, np.hypot(q[:, 0] - pos.x(), q[:, 1] - pos.y()), np.inf)
 		i = int(np.argmin(d))
 		return i if d[i] <= HIT else None
 
@@ -511,6 +549,11 @@ class SpaceView(QWidget):
 		return max(0, min(n - 1, int(pos.x() / max(1.0, self.width()) * n)))
 
 
+def seg(p, a, b):
+	if a[2] > NEAR and b[2] > NEAR:
+		p.drawLine(QPointF(float(a[0]), float(a[1])), QPointF(float(b[0]), float(b[1])))
+
+
 def shown(s):
 	t = " ".join((s or "").replace("\n", "↵").split())
 	return t or "␠"
@@ -519,6 +562,7 @@ def shown(s):
 class SpaceBox(QWidget):
 	follow = Signal(object)
 	compare_wanted = Signal(int, list)
+	near_wanted = Signal(list, list)
 	changed = Signal()
 
 	def __init__(self, parent=None):
@@ -564,6 +608,7 @@ class SpaceBox(QWidget):
 		lay.addLayout(bar2)
 		self.view = SpaceView()
 		self.view.picked.connect(self.follow.emit)
+		self.view.near_wanted.connect(self.near_wanted.emit)
 		self.view.selected.connect(lambda _k: self.update_buttons())
 		lay.addWidget(self.view, 1)
 		self.note = QLabel("")
@@ -601,6 +646,9 @@ class SpaceBox(QWidget):
 		self.cloud = d
 		self.view.set_cloud(d, self.names)
 		self.fill_combos()
+
+	def add_near(self, d):
+		self.view.add_points(d)
 
 	def clear_cloud(self):
 		self.cloud = None

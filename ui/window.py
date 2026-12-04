@@ -444,6 +444,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.space.load_state(self.ui.get("space"))
 		self.space.follow.connect(self.follow_token)
 		self.space.compare_wanted.connect(self.ask_space_compare)
+		self.space.near_wanted.connect(lambda v, sc: self.snap.get("loaded") and self.worker.light("space_near", lambda s, v=list(v), sc=list(sc): s.space_near(v, sc), "embedding space: close words"))
 		self.space.changed.connect(self.keep_space)
 		self.space_panel.body.addWidget(self.space)
 		self.space_key = None
@@ -2919,6 +2920,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.tokens.set_peek(res)
 		elif name == "space_cloud":
 			self.space.set_cloud(res)
+		elif name == "space_near":
+			self.space.add_near(res)
 		elif name == "mix_report" and isinstance(res, dict):
 			if self.mix_dlg is not None:
 				self.mix_dlg.set_report(res)

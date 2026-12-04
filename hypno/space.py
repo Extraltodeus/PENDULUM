@@ -4,6 +4,7 @@ import torch
 CLOUD_N = 2400
 EDGE_N = 40
 SPOT_K = 8
+NEAR_N = 300
 SEED = 7
 
 
@@ -96,3 +97,18 @@ def compare(s, reply, i):
 		eng.reset()
 		s.resteer()
 	return {"i": int(i), "tid": reply[i], "layers": layers, **out}
+
+
+@torch.no_grad()
+def near(s, v, scale, n=NEAR_N):
+	A = axes32(s)
+	if A is None or not s.scorer or not s.scorer.ids:
+		return None
+	_A, _F, At, keep = s.space_axes
+	v = torch.as_tensor(v, dtype=torch.float32, device=At.device)
+	sc = torch.as_tensor(scale, dtype=torch.float32, device=At.device).clamp_min(1e-6)
+	if v.shape[0] != At.shape[1] or sc.shape[0] != At.shape[1]:
+		return None
+	d = (((At - v) / sc) ** 2).sum(1).masked_fill(keep == 0, float("inf"))
+	ids = d.topk(min(n, int((keep > 0).sum())), largest=False).indices.tolist()
+	return {"tids": list(s.scorer.ids), "ids": ids, "str": [s.strings[i].strip() for i in ids], "edge": [False] * len(ids), "s": At[ids].cpu().numpy().round(5).tolist()}
