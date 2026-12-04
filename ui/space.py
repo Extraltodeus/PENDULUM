@@ -33,10 +33,9 @@ HUD_SAT = 1.3
 SPIN = 0.035
 MARKS = ("neutral", "model", "now")
 EASE = 6.0
-LIN_T = 1.2
-PACE_MIN = 0.12
+LIN_RATE = 0.85
+CAM_RATE = 1.2
 REPLY_EMA = 0.15
-PACE_EMA = 0.3
 FOLLOW_EVERY = 4
 MARK_TIPS = {"reply": "where the reply being written stands (running mean of its tokens)", "neutral": "neutral text", "model": "the model alone, on its profile", "now": "the model with your levers, on the last measure"}
 EXTRA_MAX = 2400
@@ -113,11 +112,6 @@ class SpaceView(QWidget):
 		self.smooth = True
 		self.M_goal = None
 		self.goal = None
-		self.lin = None
-		self.cam_lin = None
-		self.reply_lin = None
-		self.pace = None
-		self.pace_until = 0.0
 		self.anim_t = QTimer(self)
 		self.anim_t.timeout.connect(self.animate)
 		self.t_anim = time.perf_counter()
@@ -207,7 +201,6 @@ class SpaceView(QWidget):
 		self.axes = [b[0] if b[2] < 0.5 else b[1] for b in self.blend]
 		if self.smooth and self.isVisible() and old.shape == self.M.shape and np.abs(old - self.M).max() > 1e-6:
 			self.M_goal, self.M = self.M, old
-			self.lin = {"from": old.copy(), "t0": time.perf_counter(), "T": self.horizon()} if self.follow_on else None
 			self.start_anim()
 		else:
 			self.M_goal = None
@@ -282,7 +275,6 @@ class SpaceView(QWidget):
 		v = np.sign(X) * np.sqrt(np.abs(X))
 		if self.smooth and self.isVisible():
 			self.goal = [float(max(-PAN, min(PAN, v[0]))), float(max(FLOOR, min(-FLOOR, v[1]))), float(max(-PAN, min(PAN, v[2])))]
-			self.cam_lin = {"from": (self.pan[0], self.lift, self.pan[1]), "t0": time.perf_counter(), "T": self.horizon()} if self.follow_on else None
 			self.focused = True
 			self.start_anim()
 		else:
@@ -302,74 +294,36 @@ class SpaceView(QWidget):
 			if self.M_goal.shape != self.M.shape:
 				self.M_goal = None
 			else:
+				delta = self.M_goal - self.M
 				ref = max(1.0, float(np.abs(self.M_goal).max()))
-				lin = self.lin if self.lin is not None and self.lin["from"].shape == self.M_goal.shape else None
-				if lin is not None:
-					f = min(1.0, (now - lin["t0"]) / lin["T"])
-					self.M = lin["from"] + (self.M_goal - lin["from"]) * f
-					done = f >= 1.0
+				d = float(np.abs(delta).max())
+				if self.follow_on:
+					step = LIN_RATE * dt * ref
+					self.M = self.M_goal.copy() if d <= step else self.M + delta * (step / d)
 				else:
-					self.M = self.M + (self.M_goal - self.M) * k
-					done = np.abs(self.M_goal - self.M).max() < 2e-3 * ref
-				if done:
-					self.M, self.M_goal, self.lin = self.M_goal, None, None
+					self.M = self.M + delta * k
+				if np.abs(self.M_goal - self.M).max() < 2e-3 * ref:
+					self.M, self.M_goal = self.M_goal, None
 				else:
 					busy = True
 		if self.goal is not None:
 			gx, gy, gz = self.goal
-			cl = self.cam_lin
-			if cl is not None:
-				f = min(1.0, (now - cl["t0"]) / cl["T"])
-				fx, fy, fz = cl["from"]
-				self.pan = [fx + (gx - fx) * f, fz + (gz - fz) * f]
-				self.lift = fy + (gy - fy) * f
-				done = f >= 1.0
+			if self.follow_on:
+				d = math.sqrt((gx - self.pan[0]) ** 2 + (gz - self.pan[1]) ** 2 + (gy - self.lift) ** 2)
+				f = 1.0 if d <= CAM_RATE * dt else CAM_RATE * dt / d
 			else:
-				self.pan = [self.pan[0] + (gx - self.pan[0]) * k, self.pan[1] + (gz - self.pan[1]) * k]
-				self.lift += (gy - self.lift) * k
-				done = abs(gx - self.pan[0]) + abs(gz - self.pan[1]) + abs(gy - self.lift) < 1e-3
-			if done:
-				self.pan, self.lift, self.goal, self.cam_lin = [gx, gz], gy, None, None
-			else:
-				busy = True
-		if self.reply_lin is not None:
-			if now - self.reply_lin["t0"] >= self.reply_lin["T"]:
-				self.reply_lin = None
+				f = k
+			self.pan = [self.pan[0] + (gx - self.pan[0]) * f, self.pan[1] + (gz - self.pan[1]) * f]
+			self.lift += (gy - self.lift) * f
+			if abs(gx - self.pan[0]) + abs(gz - self.pan[1]) + abs(gy - self.lift) < 1e-3:
+				self.pan, self.lift, self.goal = [gx, gz], gy, None
 			else:
 				busy = True
 		if not busy:
 			self.anim_t.stop()
 		self.update()
 
-	def horizon(self):
-		return self.pace if self.pace and time.perf_counter() < self.pace_until else LIN_T
-
-	def set_pace(self, tok_dt, every):
-		self.pace = max(PACE_MIN, float(tok_dt) * every)
-		self.pace_until = time.perf_counter() + self.pace * 3 + 0.5
-
-	def set_reply(self, v, top, tok_dt):
-		old = self.reply_now()
-		self.marks["reply"] = {"v": list(v), "top": top}
-		if old is not None and self.smooth and self.isVisible() and len(old) == len(v):
-			self.reply_lin = {"from": np.asarray(old, dtype=np.float32), "t0": time.perf_counter(), "T": max(0.03, float(tok_dt))}
-			self.start_anim()
-		else:
-			self.reply_lin = None
-		self.update()
-
-	def reply_now(self):
-		m = self.marks.get("reply")
-		if m is None:
-			return None
-		r = self.reply_lin
-		if r is None:
-			return np.asarray(m["v"], dtype=np.float32)
-		f = min(1.0, (time.perf_counter() - r["t0"]) / r["T"])
-		return r["from"] + (np.asarray(m["v"], dtype=np.float32) - r["from"]) * f
-
 	def settle(self):
-		self.lin = self.cam_lin = self.reply_lin = None
 		if self.M_goal is not None:
 			self.M, self.M_goal = self.M_goal, None
 		if self.goal is not None:
@@ -751,7 +705,7 @@ class SpaceView(QWidget):
 		keys = [k for k in MARKS + ("reply",) if k in self.marks]
 		if not keys or len(self.blend) < 3:
 			return {}
-		q = self.project(self.to3([self.reply_now() if k == "reply" else self.marks[k]["v"] for k in keys]))
+		q = self.project(self.to3([self.marks[k]["v"] for k in keys]))
 		return dict(zip(keys, q))
 
 	def draw_marks(self, p):
@@ -1385,15 +1339,8 @@ class SpaceBox(QWidget):
 		if not path or len(path[-1]) != len(self.view.tids):
 			return
 		last = np.asarray(path[-1], dtype=np.float32)
-		now = time.perf_counter()
-		gap = now - getattr(self, "frame_t", 0.0)
-		self.frame_t = now
-		if 0.0 < gap < 2.0:
-			self.tok_dt = gap if getattr(self, "tok_dt", None) is None else self.tok_dt * (1 - PACE_EMA) + gap * PACE_EMA
-		if getattr(self, "tok_dt", None):
-			self.view.set_pace(self.tok_dt, FOLLOW_EVERY)
 		self.reply = last if getattr(self, "reply", None) is None else self.reply * (1 - REPLY_EMA) + last * REPLY_EMA
-		self.view.set_reply(self.reply.tolist(), (sp.get("top") or {}).get("str", [[]])[-1] if sp.get("top") else [], getattr(self, "tok_dt", None) or 0.05)
+		self.view.marks["reply"] = {"v": self.reply.tolist(), "top": (sp.get("top") or {}).get("str", [[]])[-1] if sp.get("top") else []}
 		if not self.view.follow_on or i % FOLLOW_EVERY:
 			return
 		order = self.ranking(self.view.marks["reply"])
