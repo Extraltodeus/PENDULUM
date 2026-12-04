@@ -29,6 +29,7 @@ HELP = "\n".join([
 ])
 CHIP_TIPS = {"reset": "reset the view: tilt, zoom and position   (Home)", "center": "back to the middle, keeping zoom and tilt   (C)", "rotate": "start / stop the slow turn", "follow": "while a reply is written, the axes glide to the levers where the reply stands furthest from neutral text (checked every few tokens)\nthe REPLY marker shows where the reply stands", "track": "keep the model in the middle: NOW once measured with your levers, else MODEL\nfollows it when the slider or a new measure moves it\nmoving the view yourself, CENTER or RESET stop it"}
 HUD_SEG = 34
+HUD_SAT = 1.3
 SPIN = 0.035
 MARKS = ("neutral", "model", "now")
 EASE = 6.0
@@ -406,7 +407,7 @@ class SpaceView(QWidget):
 		head = f"LEVERS {k + 1}–{(k + 2) % n + 1} OF {n}" + (f" · {self.hud_tag}" if self.hud_tag else "")
 		lines = [(head, QColor(theme.MUTED))]
 		for a in range(3):
-			lines.append(("XYZ"[a] + "  " + self.axis_name(a), self.axis_color(a)))
+			lines.append(("XYZ"[a] + "  " + self.axis_name(a), vivid(self.axis_color(a))))
 		for key in ("model", "now"):
 			m = self.marks.get(key)
 			if m:
@@ -426,7 +427,7 @@ class SpaceView(QWidget):
 		for i, j in enumerate(self.seq):
 			r = QRectF(x0 + i * seg, ys, seg - 2, 7)
 			inside = (i - self.u) % n < 3 or (i + 1 - self.u) % n < 1
-			col = QColor(self.colors.get(self.tids[j], QColor(theme.MUTED)))
+			col = vivid(QColor(self.colors.get(self.tids[j], QColor(theme.MUTED))))
 			col.setAlpha(230 if inside else 70)
 			p.fillRect(r, col)
 			self.hud_segs.append((r.adjusted(0, -3, 0, 3), i))
@@ -997,6 +998,13 @@ class SpaceView(QWidget):
 			return None
 		n = len(st[0])
 		return max(0, min(n - 1, int(pos.x() / max(1.0, self.width()) * n)))
+
+
+def vivid(c, gain=HUD_SAT):
+	h, s, v, a = c.getHsvF()
+	if h < 0:
+		return QColor(c)
+	return QColor.fromHsvF(h, min(1.0, s * gain), v, a)
 
 
 def seg(p, a, b):
