@@ -12,6 +12,8 @@ class Readout:
 		self.softcap = float(cap) if cap else None
 		dtype = torch.float16 if self.device.type == "cuda" else torch.float32
 		self.W = gguf.dequant(gguf.unembed_name(), device=self.device, dtype=dtype)
+		if vocab_mask is not None and self.W.shape[0] > len(vocab_mask):
+			self.W = self.W[:len(vocab_mask)].contiguous()
 		self.gamma = gguf.dequant("output_norm.weight", device=self.device).flatten().float()
 		self.n_vocab, self.d = self.W.shape
 		layers = [l for l in sorted(lens.jacobians) if l < n_layer]
