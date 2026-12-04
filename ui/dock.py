@@ -370,7 +370,7 @@ class Dock(QObject):
 		r.moveTop(max(avail.top(), min(r.top(), avail.bottom() - r.height() + 1)))
 		return r
 
-	def add_window(self, key=None, geom=None):
+	def add_window(self, key=None, geom=None, maxed=False):
 		n = int(key[1:]) if key else next(i for i in range(2, 99) if f"w{i}" not in self.windows)
 		key = f"w{n}"
 		if key in self.windows:
@@ -388,6 +388,8 @@ class Dock(QObject):
 			r.moveCenter(self.win.frameGeometry().center() + QPoint(40 * (n - 1), 40 * (n - 1)))
 		w.setGeometry(self.fit_screen(r))
 		w.show()
+		if maxed:
+			w.toggle_max()
 		self.changed()
 		return w
 
@@ -1381,7 +1383,7 @@ class Dock(QObject):
 		wins = []
 		for k, w in self.windows.items():
 			g = w.normal_geom or w.geometry()
-			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "heights": w.split.sizes()})
+			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "maxed": w.maxed(), "heights": w.split.sizes()})
 		return {"v": 2, "windows": wins, "rows": {name: [T.leaves(s) for s in slots] for name, slots in self.slots.items()}, "trees": {name: T.copy(slots) for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.is_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if k in self.stacks}, "sizes": {**self.sizes, **sizes}}
 
 	def load(self, d):
@@ -1395,7 +1397,7 @@ class Dock(QObject):
 		for wd in d.get("windows") or []:
 			key = str((wd or {}).get("key") or "")
 			if key[:1] == "w" and key[1:].isdigit():
-				self.add_window(key, wd.get("geom"))
+				self.add_window(key, wd.get("geom"), bool(wd.get("maxed")))
 				heights[key] = wd.get("heights")
 		floating = [k for k in d.get("floating") or [] if k in self.panels]
 		seen = set(floating)
