@@ -39,8 +39,51 @@ def writing(path, mode="w", **kw):
 
 
 def write_json(path, data, **kw):
+	held = UNREADABLE.get(os.path.abspath(path))
+	if held:
+		raise RuntimeError(f"{os.path.basename(path)} could not be read ({held['why']}), so it is not written over: what it holds would be lost. A copy is in {held['copy']}. Repair or move the file; it is read again at the next change")
 	with writing(path) as f:
 		json.dump(data, f, ensure_ascii=False, **kw)
+
+
+UNREADABLE = {}
+TELL = []
+
+
+def read_kept(path, kind, tries=6):
+	key = os.path.abspath(path)
+	if not os.path.exists(path):
+		UNREADABLE.pop(key, None)
+		return None
+	for n in range(tries):
+		try:
+			with open(path, encoding="utf-8") as f:
+				data = json.load(f)
+			if not isinstance(data, kind):
+				raise ValueError(f"a {type(data).__name__} instead of a {kind.__name__}")
+			UNREADABLE.pop(key, None)
+			return data
+		except PermissionError as exc:
+			why = exc
+			time.sleep(0.05 * (1 + n))
+		except Exception as exc:
+			why = exc
+			break
+	if key not in UNREADABLE:
+		stamp = f"{path}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}"
+		copy, n = stamp, 1
+		while os.path.exists(copy):
+			n += 1
+			copy = f"{stamp}-{n}"
+		try:
+			shutil.copy2(path, copy)
+		except OSError as exc:
+			copy = f"nowhere (copy failed: {exc})"
+		UNREADABLE[key] = {"why": str(why) or type(why).__name__, "copy": copy}
+		msg = f"{os.path.basename(path)} could not be read ({UNREADABLE[key]['why']}): it is kept as it is and will not be written over. A copy is in {copy}"
+		for fn in TELL:
+			fn(msg)
+	return None
 
 
 def norm_dir(path):

@@ -21,13 +21,7 @@ def builtin_definitions():
 
 
 def load_overrides():
-	try:
-		with open(config.TRAIT_OVERRIDES_PATH, encoding="utf-8") as f:
-			data = json.load(f)
-	except Exception:
-		data = {}
-	if not isinstance(data, dict):
-		data = {}
+	data = config.read_kept(config.TRAIT_OVERRIDES_PATH, dict) or {}
 	edited = {k: {f: v[f] for f in EDITABLE if f in v} for k, v in (data.get("edited") or {}).items() if isinstance(v, dict)}
 	hidden = [h for h in (data.get("hidden") or []) if isinstance(h, str)]
 	return {"edited": edited, "hidden": hidden}
@@ -73,15 +67,7 @@ def hidden_definitions():
 
 
 def load_custom():
-	if not os.path.exists(config.CUSTOM_TRAITS_PATH):
-		return []
-	try:
-		with open(config.CUSTOM_TRAITS_PATH, encoding="utf-8") as f:
-			data = json.load(f)
-	except Exception:
-		return []
-	if not isinstance(data, list):
-		return []
+	data = config.read_kept(config.CUSTOM_TRAITS_PATH, list) or []
 	return [t for t in data if isinstance(t, dict) and all(t.get(k) for k in ("id", "name", "plus", "minus"))]
 
 

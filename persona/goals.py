@@ -84,13 +84,7 @@ TWIN_MIN = 0.1
 
 
 def load():
-	if not os.path.exists(config.GOALS_PATH):
-		return []
-	try:
-		with open(config.GOALS_PATH, encoding="utf-8") as f:
-			return [g for g in json.load(f) if g.get("id")]
-	except Exception:
-		return []
+	return [g for g in config.read_kept(config.GOALS_PATH, list) or [] if isinstance(g, dict) and g.get("id")]
 
 
 def save(goals):

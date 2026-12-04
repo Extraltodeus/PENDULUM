@@ -125,6 +125,7 @@ class Session:
 		config.setup_env()
 		self.settings = config.load_settings()
 		self.emit = emit or (lambda kind, payload: None)
+		config.TELL[:] = [lambda msg: self.log(msg, "error")]
 		self.engine = None
 		self.info = None
 		self.plan = None
