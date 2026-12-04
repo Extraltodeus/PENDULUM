@@ -146,6 +146,9 @@ def history():
 	log = os.path.join(config.DATA_DIR, "qt_errors.log")
 	if os.path.isfile(log):
 		out.append(entry(log, note="Qt errors (useful when reporting a crash)"))
+	native = os.path.join(config.DATA_DIR, "native_crash.log")
+	if os.path.isfile(native):
+		out.append(entry(native, note="llama.cpp aborts and native crashes with the step that ran (useful when reporting a crash)"))
 	return out
 
 

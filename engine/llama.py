@@ -4,6 +4,7 @@ import shutil
 
 import numpy as np
 
+from engine import crashlog
 from engine.llamadist import exe, find_bin, lib_file, system
 
 c_int32 = ctypes.c_int32
@@ -215,6 +216,7 @@ class Lib:
 		self.logs = []
 		self._log_cb = LOG_CB(self._on_log)
 		self.llama_log_set(ctypes.cast(self._log_cb, c_void_p), None)
+		crashlog.watch_ggml(self._libs, self.logs)
 		self.ggml_backend_load_all_from_path(self.dir.encode())
 		self.llama_backend_init()
 		self.model_params, self.context_params = self.pick_layout()

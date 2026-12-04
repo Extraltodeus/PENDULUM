@@ -3,6 +3,7 @@ import os
 import re
 from ctypes import POINTER, byref, c_bool, c_char_p, c_int, c_int32, c_size_t, c_ubyte, c_uint32, c_void_p
 
+from engine import crashlog
 from engine.images import ImageError, load_rgb
 from engine.llamadist import lib_file, system
 
@@ -68,6 +69,11 @@ class Vision:
 			fn = getattr(self.lib, name)
 			fn.restype = sig[0]
 			fn.argtypes = list(sig[1:])
+		log_set = getattr(self.lib, "mtmd_helper_log_set", None)
+		if log_set is not None:
+			log_set.restype = None
+			log_set.argtypes = [c_void_p, c_void_p]
+			log_set(ctypes.cast(engine.lib._log_cb, c_void_p), None)
 		p = self.lib.mtmd_context_params_default()
 		p.use_gpu = True
 		p.print_timings = False
@@ -76,6 +82,7 @@ class Vision:
 			p.image_max_tokens = int(max_tokens)
 			if p.image_min_tokens > p.image_max_tokens:
 				p.image_min_tokens = p.image_max_tokens
+		crashlog.step(f"vision projector · {os.path.basename(mmproj)}")
 		self.ctx = self.lib.mtmd_init_from_file(os.path.abspath(mmproj).encode("utf-8"), engine.model, p)
 		if not self.ctx:
 			raise RuntimeError(f"could not load the vision projector {os.path.basename(mmproj)}: {engine._last_error()}")
@@ -93,6 +100,7 @@ class Vision:
 	def read(self, image, prompt, layers):
 		e = self.engine
 		w, h, rgb = load_rgb(image)
+		crashlog.step(f"vision read · {os.path.basename(str(image))} · {w}x{h}")
 		bitmap = self.lib.mtmd_bitmap_init(w, h, rgb)
 		if not bitmap:
 			raise ImageError(f"llama.cpp refused it ({w}×{h})")

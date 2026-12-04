@@ -35,6 +35,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `deltarule.py` | Qwen3.5 linear attention in closed form (`solve_triangular` instead of transformers' loop), set by `speed_up` on every torch copy |
 | `mtmd.py` | Vision through llama.cpp `mtmd`, mmproj choice |
 | `images.py` | Image decoding with Pillow (`load_rgb`, `ImageError`), accepted extensions |
+| `crashlog.py` | `native_crash.log` in the working folder: faulthandler, ggml abort message + last llama.cpp lines, steps before risky native calls |
 | `chat.py` | Jinja chat template rendering |
 
 ## lens/ : Jacobian lens

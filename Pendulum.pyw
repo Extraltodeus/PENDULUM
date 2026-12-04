@@ -40,6 +40,7 @@ config.setup_env()
 from PySide6.QtCore import QLocale, QTimer
 from PySide6.QtWidgets import QApplication
 
+from engine import crashlog
 from ui import qtlog
 from ui.worker import leave
 
@@ -53,6 +54,7 @@ def main():
 		except Exception:
 			pass
 	if not config.DATA_DIR_ERROR:
+		crashlog.install(config.DATA_DIR)
 		qtlog.install(os.path.join(config.DATA_DIR, "qt_errors.log"))
 	QLocale.setDefault(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))
 	app = QApplication(sys.argv)
@@ -72,6 +74,8 @@ def main():
 		splash.hide()
 		wizard.first_start()
 		splash.show()
+	crashlog.install(config.DATA_DIR)
+	qtlog.install(os.path.join(config.DATA_DIR, "qt_errors.log"))
 	from ui.window import MainWindow
 
 	win = MainWindow(args)
