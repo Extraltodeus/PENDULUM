@@ -35,7 +35,7 @@ from lens.readout import Readout, selfcheck
 from lens.vocab import masks
 from lens.workspace import analyze, detect_band
 from engine.images import ImageError
-from engine.mtmd import Vision, pick_mmproj
+from engine.mtmd import Vision, pick_mmproj, vision_bytes
 from persona import imagepairs as IP
 from persona import imagewords as IW
 from persona import levers as LV
@@ -732,7 +732,7 @@ class Session:
 		entry = self.pick_lens(s, lens_entry)
 		n_ctx = int(n_ctx or self.settings.get("n_ctx", 8192))
 		lb = lens_vram(s, entry)
-		plan = plan_load(self.engine.lib.dir, path, self.engine.lib.gpus(), n_ctx, s["n_layer"], lens_bytes=lb, base_margin_mib=int(self.settings.get("vram_reserve_mb", 900)), options=self.load_options(path))
+		plan = plan_load(self.engine.lib.dir, path, self.engine.lib.gpus(), n_ctx, s["n_layer"], lens_bytes=lb, base_margin_mib=int(self.settings.get("vram_reserve_mb", 900)), options=self.load_options(path), vision_bytes=vision_bytes(pick_mmproj(path, self.settings.get("mmproj"))))
 		return {"summary": s, "lens": entry, "plan": plan, "lens_bytes": lb}
 
 	def load_options(self, path):
@@ -2062,7 +2062,7 @@ class Session:
 				build.image(where[path][0], "reused")
 				return agg
 			if vis[0] is None:
-				vis[0] = Vision(self.engine, mm, cap)
+				vis[0] = self.open_vision(mm, cap)
 			got = self.read_image(vis[0], path, prompt, layers, bad)
 			if got is None:
 				build.skip(where[path][0], *bad[-1])
@@ -2158,6 +2158,12 @@ class Session:
 		while len(self.image_cache) > self.image_room:
 			self.image_cache.pop(next(iter(self.image_cache)))
 
+	def open_vision(self, mm, cap):
+		vis = Vision(self.engine, mm, cap)
+		if vis.cpu_why:
+			self.log(f"vision on CPU, slower: {vis.cpu_why} · free some VRAM (smaller context, fewer GPU layers) to read images on GPU", "warn")
+		return vis
+
 	def mmproj(self):
 		return pick_mmproj((self.info or {}).get("path", ""), self.settings.get("mmproj")) if self.engine is not None and self.engine.loaded else ""
 
@@ -2190,7 +2196,7 @@ class Session:
 		done = 0
 		self.engine.set_steering(None)
 		self.log(f"reading {len(plus)} + {len(minus)} images through {os.path.basename(mm)} (lens on L{lo}–L{hi}, {where} tokens)")
-		vis = Vision(self.engine, mm, cap)
+		vis = self.open_vision(mm, cap)
 		profiles, tops, bad = {}, {}, []
 		self.image_room = max(IMAGE_ROOM, len(plus) + len(minus))
 		try:

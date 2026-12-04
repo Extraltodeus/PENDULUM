@@ -9,6 +9,8 @@ from engine.llamadist import lib_file, system
 
 CHUNK_TEXT, CHUNK_IMAGE = 0, 1
 PREFER = ("f16", "bf16", "f32", "q8")
+MIB = 1024 * 1024
+WORK_BYTES = 640 * MIB
 
 
 class Params(ctypes.Structure):
@@ -52,6 +54,22 @@ def find_mmproj(model_path):
 	return os.path.join(folder, sorted(names, key=lambda n: (rank(n), n))[0])
 
 
+def vision_bytes(mmproj):
+	if not mmproj or not os.path.isfile(mmproj):
+		return 0
+	return os.path.getsize(mmproj) + WORK_BYTES
+
+
+def pick_device(lib, need):
+	gpus = lib.gpus()
+	if not gpus:
+		return None, "no GPU found"
+	g = max(gpus, key=lambda d: d["free"])
+	if g["free"] >= need:
+		return lib.ggml_backend_dev_get(g["index"]), ""
+	return None, f"{need // MIB} MiB needed, at most {g['free'] // MIB} MiB free ({g['name']})"
+
+
 def pick_mmproj(model_path, choices=None):
 	choice = (choices or {}).get(model_path, "")
 	if choice == "none":
@@ -75,14 +93,16 @@ class Vision:
 			log_set.argtypes = [c_void_p, c_void_p]
 			log_set(ctypes.cast(engine.lib._log_cb, c_void_p), None)
 		p = self.lib.mtmd_context_params_default()
-		p.use_gpu = True
+		dev, self.cpu_why = pick_device(engine.lib, vision_bytes(mmproj))
+		p.use_gpu = dev is not None
+		p.device = dev
 		p.print_timings = False
 		p.warmup = False
 		if max_tokens and max_tokens > 0:
 			p.image_max_tokens = int(max_tokens)
 			if p.image_min_tokens > p.image_max_tokens:
 				p.image_min_tokens = p.image_max_tokens
-		crashlog.step(f"vision projector · {os.path.basename(mmproj)}")
+		crashlog.step(f"vision projector · {os.path.basename(mmproj)} · {'CPU, ' + self.cpu_why if dev is None else 'GPU ' + str(dev)}")
 		self.ctx = self.lib.mtmd_init_from_file(os.path.abspath(mmproj).encode("utf-8"), engine.model, p)
 		if not self.ctx:
 			raise RuntimeError(f"could not load the vision projector {os.path.basename(mmproj)}: {engine._last_error()}")

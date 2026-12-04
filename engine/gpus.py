@@ -122,8 +122,8 @@ def fit(llama_dir, path, n_ctx, margins_mib, n_layer=0, extra=()):
 	return plan
 
 
-def plan_load(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes=0, base_margin_mib=BASE_MARGIN_MIB, options=None):
-	plan = _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, load_args(options))
+def plan_load(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes=0, base_margin_mib=BASE_MARGIN_MIB, options=None, vision_bytes=0):
+	plan = _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, load_args(options), vision_bytes)
 	o = {**LOAD_DEFAULTS, **(options or {})}
 	for k in ("split_mode", "main_gpu", "flash_attn", "kv_type"):
 		plan[k] = o[k]
@@ -135,15 +135,20 @@ def plan_load(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes=0, base_margin_m
 	return plan
 
 
-def _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, extra):
+def _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, extra, vision_bytes=0):
 	n = len(gpus)
 	if not n:
 		return {"n_ctx": n_ctx, "n_gpu_layers": 0, "tensor_split": None, "overrides": [], "lens_device": "cpu", "spill": True, "estimate": {}, "notes": ["no GPU found: CPU only"]}
 	base = reserve_mibs(n, base_margin_mib)
+	vision_note = []
+	if vision_bytes:
+		v = max(range(n), key=lambda i: gpus[i]["free"])
+		base[v] += int(vision_bytes / MIB)
+		vision_note = [f"{int(vision_bytes / MIB)} MiB kept free on CUDA{v} for vision (mmproj + image reads)"]
 	plain = fit(llama_dir, path, n_ctx, base, n_layer, extra)
 	if plain is None:
 		return {"n_ctx": n_ctx, "n_gpu_layers": -1, "tensor_split": None, "overrides": [], "lens_device": f"cuda:{max(range(n), key=lambda i: gpus[i]['free'])}", "spill": False, "estimate": {}, "notes": ["llama-fit-params unavailable: default split"]}
-	notes = []
+	notes = list(vision_note)
 	if plain["n_ctx"] and plain["n_ctx"] < n_ctx:
 		notes.append(f"context reduced to {plain['n_ctx']} to stay on GPU")
 	plain["lens_device"] = "cpu"
