@@ -17,6 +17,7 @@ OUTER = 16
 STRIP = 24
 ZONE = 34
 WINDOW_ROWS = 3
+WINDOW_SLOTS = (2, 3)
 ROW_WORDS = ("TOP", "MIDDLE", "BOTTOM")
 COL_SHARE = 0.45
 
@@ -188,7 +189,7 @@ class WindowBar(QWidget):
 		theme.tag_font(self.name, 8, True)
 		self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 		row.addWidget(self.name, 1)
-		for kind, fn, hint in (("max", win.toggle_max, "full screen or back (double-click the bar does the same)"), ("close", win.close, "close this window: its panels are hidden (PANELS shows them again, here or elsewhere)")):
+		for kind, fn, hint in (("max", win.toggle_max, "full screen or back (double-click the bar does the same)"), ("close", win.close, "hide this window with its panels, as they are: WINDOWS shows it again")):
 			b = WindowButton(kind)
 			b.setFixedSize(26, 20)
 			b.setToolTip(hint)
@@ -225,6 +226,7 @@ class PanelWindow(Frameless, QWidget):
 		lay = QVBoxLayout(self)
 		lay.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
 		lay.setSpacing(2)
+		self.label_name = ""
 		self.bar = WindowBar(self, f"PENDULUM · WINDOW {number}")
 		lay.addWidget(self.bar)
 		self.body = QWidget()
@@ -264,6 +266,14 @@ class PanelWindow(Frameless, QWidget):
 			sp.setStyleSheet(f"QSplitter::handle {{ background: transparent; }} QSplitter::handle:hover {{ background: {theme.LINE2}; }}")
 		self.update()
 
+	def title(self):
+		return self.label_name or f"WINDOW {self.number}"
+
+	def set_name(self, name):
+		self.label_name = " ".join(str(name or "").split())[:40]
+		self.bar.name.setText(f"PENDULUM · {self.title().upper()}")
+		self.setWindowTitle(f"Pendulum · {self.title()}")
+
 	def refresh(self):
 		on = any(not box.isHidden() for _n, _sp, box in self.rows)
 		self.split.setVisible(on)
@@ -278,7 +288,7 @@ class PanelWindow(Frameless, QWidget):
 
 	def closeEvent(self, e):
 		e.ignore()
-		QTimer.singleShot(0, lambda: self.dock.close_window(self.key))
+		QTimer.singleShot(0, lambda: self.dock.hide_window(self.key))
 
 	def keyPressEvent(self, e):
 		if not self.dock.win.shortcut_key(e):
@@ -312,6 +322,7 @@ class Dock(QObject):
 		for name, sp, box in cols or []:
 			self.rows[name], self.boxes[name] = sp, box
 		self.windows = {}
+		self.window_names = {}
 		self.defs = {d["key"]: d for d in panels}
 		self.panels = {k: d["panel"] for k, d in self.defs.items()}
 		self.labels = {k: d["label"] for k, d in self.defs.items()}
@@ -376,6 +387,7 @@ class Dock(QObject):
 		if key in self.windows:
 			return self.windows[key]
 		w = PanelWindow(self, key, n)
+		w.set_name(self.window_names.get(key, ""))
 		self.windows[key] = w
 		self.markers[key] = Marker(w)
 		for name, sp, box in w.rows:
@@ -460,7 +472,50 @@ class Dock(QObject):
 
 	def is_shown(self, key):
 		fw = self.floats.get(key)
-		return not (fw.isHidden() if fw is not None else self.panels[key].isHidden())
+		if fw is not None:
+			return not fw.isHidden()
+		w = self.panels[key].window()
+		if isinstance(w, PanelWindow) and w.isHidden():
+			return False
+		return not self.panels[key].isHidden()
+
+	def hide_window(self, key):
+		w = self.windows.get(key)
+		if w is None or w.isHidden():
+			return
+		w.hide()
+		self.changed()
+
+	def show_window(self, key):
+		w = self.windows.get(key)
+		if w is None:
+			self.add_window(key)
+			return
+		if w.isHidden():
+			w.show()
+			self.changed()
+		w.raise_()
+
+	def name_window(self, key, name):
+		self.window_names[key] = " ".join(str(name or "").split())[:40]
+		w = self.windows.get(key)
+		if w is not None:
+			w.set_name(self.window_names[key])
+		self.changed()
+
+	def slot_state(self):
+		out = []
+		for n in WINDOW_SLOTS:
+			key = f"w{n}"
+			w = self.windows.get(key)
+			out.append({"key": key, "number": n, "name": self.window_names.get(key, ""), "exists": w is not None, "hidden": w is not None and w.isHidden(), "panels": len(self.window_panels(key)) if w is not None else 0})
+		return out
+
+	def window_panels(self, key):
+		w = self.windows.get(key)
+		if w is None:
+			return []
+		return [k for name, _sp, _box in w.rows for slot in self.slots.get(name, []) for k in T.leaves(slot)]
 
 	def holder(self, slot):
 		return self.panels[slot[0]] if len(slot) == 1 and isinstance(slot[0], str) else self.stacks.get(T.name(slot))
@@ -1299,6 +1354,9 @@ class Dock(QObject):
 
 	def set_shown(self, key, on):
 		on = bool(on)
+		w = self.panels[key].window() if key not in self.floats else None
+		if on and isinstance(w, PanelWindow) and w.isHidden():
+			self.show_window(w.key)
 		if on == self.is_shown(key):
 			if on and key in self.floats:
 				self.floats[key].raise_()
@@ -1383,8 +1441,8 @@ class Dock(QObject):
 		wins = []
 		for k, w in self.windows.items():
 			g = w.normal_geom or w.geometry()
-			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "maxed": w.maxed(), "heights": w.split.sizes()})
-		return {"v": 2, "windows": wins, "rows": {name: [T.leaves(s) for s in slots] for name, slots in self.slots.items()}, "trees": {name: T.copy(slots) for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.is_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if k in self.stacks}, "sizes": {**self.sizes, **sizes}}
+			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "maxed": w.maxed(), "hidden": w.isHidden(), "name": w.label_name, "heights": w.split.sizes()})
+		return {"v": 2, "windows": wins, "window_names": {k: v for k, v in self.window_names.items() if v}, "rows": {name: [T.leaves(s) for s in slots] for name, slots in self.slots.items()}, "trees": {name: T.copy(slots) for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.is_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if k in self.stacks}, "sizes": {**self.sizes, **sizes}}
 
 	def load(self, d):
 		if not isinstance(d, dict) or not isinstance(d.get("rows"), dict):
@@ -1394,11 +1452,18 @@ class Dock(QObject):
 		for key in list(self.floats):
 			self.take_in(key)
 		heights = {}
+		names = d.get("window_names") if isinstance(d.get("window_names"), dict) else {}
+		self.window_names = {str(k): str(v) for k, v in names.items() if v}
+		hide = []
 		for wd in d.get("windows") or []:
 			key = str((wd or {}).get("key") or "")
 			if key[:1] == "w" and key[1:].isdigit():
+				if wd.get("name"):
+					self.window_names[key] = str(wd["name"])
 				self.add_window(key, wd.get("geom"), bool(wd.get("maxed")))
 				heights[key] = wd.get("heights")
+				if wd.get("hidden"):
+					hide.append(key)
 		floating = [k for k in d.get("floating") or [] if k in self.panels]
 		seen = set(floating)
 		rows = {name: [] for name in self.rows}
@@ -1443,6 +1508,9 @@ class Dock(QObject):
 			if w is not None and isinstance(h, list) and len(h) == w.split.count() and sum(h) > 0:
 				w.split.setSizes([int(v) for v in h])
 		self.restore_sizes()
+		for key in hide:
+			if key in self.windows:
+				self.windows[key].hide()
 		self.changed()
 
 	def restore_sizes(self):
