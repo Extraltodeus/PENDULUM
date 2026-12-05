@@ -130,6 +130,9 @@ class SpaceView(QWidget):
 		self.frame_ms = FRAME_MS
 		self.cam = None
 		self.cloud_img = None
+		self.back_img = None
+		self.back_key = None
+		self.cloud_ver = 0
 		self.widths = {}
 		self.labelled = []
 		self.labelled_mode = None
@@ -149,6 +152,7 @@ class SpaceView(QWidget):
 
 	def set_cloud(self, d, names):
 		d = d or {}
+		self.cloud_ver = getattr(self, "cloud_ver", 0) + 1
 		self.labelled = []
 		self.names = dict(names or {})
 		self.colors = {t: lever_color(n) for n, t in enumerate(self.names)}
@@ -177,6 +181,7 @@ class SpaceView(QWidget):
 		self.strs += [d["str"][k] for k in new]
 		self.edge = np.concatenate([self.edge, np.zeros(len(new), dtype=bool)])
 		self.S = np.vstack([self.S, S])
+		self.cloud_ver += 1
 		cut = len(self.ids) - self.base_n - EXTRA_MAX
 		if cut > 0:
 			self.labelled = []
@@ -539,9 +544,7 @@ class SpaceView(QWidget):
 			p.setPen(theme.qc(theme.MUTED))
 			p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.empty or "needs three measured levers to pick the axes from")
 			return
-		self.draw_floor(p)
-		self.draw_axes(p)
-		self.draw_cloud(p, fm)
+		self.draw_back(p, fm)
 		self.draw_arrow(p)
 		self.draw_trail(p)
 		self.path_hits = []
@@ -553,6 +556,29 @@ class SpaceView(QWidget):
 		self.draw_chips(p)
 		self.draw_hover(p, fm)
 		self.draw_strip(p)
+
+	def back_key_now(self):
+		return (self.az, self.el, self.zoom, tuple(self.pan), self.lift, id(self.M), float(self.M.sum()) if self.M.size else 0.0, len(self.S), self.cloud_ver, self.width(), self.height(), self.room().height(), self.devicePixelRatioF(), self.focused, theme.MUTED, theme.TEXT, theme.LINE2, theme.HANDLE, tuple(self.names.items()), tuple(sorted((k, v.name()) for k, v in self.colors.items())))
+
+	def draw_back(self, p, fm):
+		key = self.back_key_now()
+		if key != self.back_key or self.back_img is None:
+			dpr = self.devicePixelRatioF()
+			img = self.back_img
+			W, H = max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr))
+			if img is None or img.width() != W or img.height() != H:
+				img = self.back_img = QImage(W, H, QImage.Format.Format_ARGB32_Premultiplied)
+			img.setDevicePixelRatio(dpr)
+			img.fill(Qt.GlobalColor.transparent)
+			q = QPainter(img)
+			q.setRenderHint(QPainter.RenderHint.Antialiasing)
+			q.setFont(p.font())
+			self.draw_floor(q)
+			self.draw_axes(q)
+			self.draw_cloud(q, fm)
+			q.end()
+			self.back_key = key
+		p.drawImage(QPointF(0, 0), self.back_img)
 
 	def draw_floor(self, p):
 		ticks = np.linspace(-GRID, GRID, GRID_N + 1, dtype=np.float32)

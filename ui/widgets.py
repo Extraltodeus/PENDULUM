@@ -474,6 +474,9 @@ class DialogTitle(QWidget):
 		p.end()
 
 
+PANEL_HEAD = 30
+
+
 class Panel(QFrame):
 	def __init__(self, title, parent=None):
 		super().__init__(parent)
@@ -484,17 +487,19 @@ class Panel(QFrame):
 		self.setObjectName("panel")
 		self.restyle()
 		self.body = QVBoxLayout(self)
-		self.body.setContentsMargins(10, 30, 10, 8)
+		self.body.setContentsMargins(10, PANEL_HEAD, 10, 8)
 		self.body.setSpacing(4)
 
 	def restyle(self):
 		self.setStyleSheet(f"QFrame#panel {{ background: {theme.PANEL}; border: {'none' if eva.on() else '1px solid ' + theme.LINE}; }}")
 
 	def set_info(self, text, color=None):
+		if text == getattr(self, "info", None) and (color or theme.MUTED) == getattr(self, "info_color", None):
+			return
 		self.info = text
 		self.info_color = color or theme.MUTED
 		self.setToolTip(text if self.info_elided(text) else "")
-		self.update()
+		self.update(0, 0, self.width(), PANEL_HEAD)
 
 	def info_elided(self, text):
 		if not text:

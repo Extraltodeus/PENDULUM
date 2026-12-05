@@ -188,6 +188,9 @@ class LensGrid(QAbstractScrollArea):
 		self.counted = None
 		self.cache = {}
 		self.cache_key = None
+		self.tok_cache = {}
+		self.gut_cache = None
+		self.vcache = None
 		self.style_ver = 0
 		self.card = LensCard()
 		self.card.picked.connect(self.pin_token)
@@ -286,7 +289,13 @@ class LensGrid(QAbstractScrollArea):
 			return None, None
 		if tid in self.trait_ids:
 			k = self.trait_ids.index(tid)
-			rows = [f["odds"][k] if f["odds"] is not None and len(f["odds"]) > k else np.zeros(n, dtype=np.float32) for f in self.frames]
+			key = (tid, k, id(self.frames[0]), n)
+			vc = self.vcache
+			if vc is None or vc[0] != key or vc[1] > len(self.frames):
+				vc = (key, 0, [])
+			row = lambda f: f["odds"][k] if f["odds"] is not None and len(f["odds"]) > k else np.zeros(n, dtype=np.float32)
+			rows = vc[2] + [row(f) for f in self.frames[vc[1]:]]
+			self.vcache = (key, len(self.frames), rows)
 			v = np.stack(rows)
 			if self.ref is not None and self.ref.ndim == 2 and self.ref.shape[0] > k and self.ref.shape[1] > max(self.layers):
 				self.center = None
@@ -471,19 +480,23 @@ class LensGrid(QAbstractScrollArea):
 		p.setClipRect(GUT, HEAD, vw - GUT, fy - HEAD)
 		key = self.col_key(rows, ch)
 		if key != self.cache_key:
-			self.cache, self.cache_key = {}, key
+			self.cache, self.cache_key, self.tok_cache, self.gut_cache = {}, key, {}, None
 		used = set()
 		for c in range(c0, c1):
 			fr = self.frames[c]
 			nxt = self.frames[c + 1]["tid"] if c + 1 < len(self.frames) else None
-			k = (id(fr), nxt)
-			img = self.cache.get(k)
-			if img is None:
-				img = self.cache[k] = self.render_col(c, fr, nxt, rows, cw, ch)
+			k = id(fr)
+			got = self.cache.get(k)
+			if got is None or (got[1] is not None and got[1] != nxt):
+				got = self.cache[k] = [self.render_col(c, fr, nxt, rows, cw, ch), nxt]
+			elif got[1] != nxt:
+				self.mark_next(got[0], fr, nxt, rows, cw, ch)
+				got[1] = nxt
 			used.add(k)
-			p.drawImage(QPointF(GUT + c * cw - ox, HEAD - oy), img)
+			p.drawImage(QPointF(GUT + c * cw - ox, HEAD - oy), got[0])
 		if len(self.cache) > len(used) + CACHE_SPARE:
 			self.cache = {k: v for k, v in self.cache.items() if k in used}
+			self.tok_cache = {k: v for k, v in self.tok_cache.items() if k[0] in used}
 		if self.hover is not None and self.hover[1] in at:
 			c, li = self.hover
 			p.setPen(QPen(theme.qc(theme.TEXT), 1))
@@ -500,16 +513,24 @@ class LensGrid(QAbstractScrollArea):
 		p.fillRect(0, fy, vw, vh - fy, theme.qc(theme.PANEL))
 		self.tokens(p, 0, HEAD, c0, c1, left)
 		self.tokens(p, fy, FOOT, c0, c1, left)
-		p.setClipRect(0, HEAD, GUT, fy - HEAD)
-		lo, hi = self.band or (-1, -1)
-		for r in range(r0, r1):
-			li = rows[r]
-			layer = self.layers[li]
-			hot = self.hover is not None and self.hover[1] == li
-			p.setFont(self.bold if hot else self.font)
-			p.setPen(theme.qc(theme.TEXT if hot else (theme.ACCENT2 if lo <= layer <= hi else theme.MUTED)))
-			p.drawText(QRectF(0, HEAD + r * ch - oy, GUT - 5, ch - 1), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"L{layer}")
-		p.setClipping(False)
+		gk = (tuple(rows), ch, oy, fy, self.hover[1] if self.hover is not None else None, tuple(self.band or ()), r0, r1)
+		if self.gut_cache is None or self.gut_cache[0] != gk:
+			dpr = self.devicePixelRatioF()
+			img = QImage(max(1, int(round(GUT * dpr))), max(1, int(round(max(1, fy - HEAD) * dpr))), QImage.Format.Format_ARGB32_Premultiplied)
+			img.setDevicePixelRatio(dpr)
+			img.fill(Qt.GlobalColor.transparent)
+			q = QPainter(img)
+			lo, hi = self.band or (-1, -1)
+			for r in range(r0, r1):
+				li = rows[r]
+				layer = self.layers[li]
+				hot = self.hover is not None and self.hover[1] == li
+				q.setFont(self.bold if hot else self.font)
+				q.setPen(theme.qc(theme.TEXT if hot else (theme.ACCENT2 if lo <= layer <= hi else theme.MUTED)))
+				q.drawText(QRectF(0, r * ch - oy, GUT - 5, ch - 1), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"L{layer}")
+			q.end()
+			self.gut_cache = (gk, img)
+		p.drawImage(QPointF(0, HEAD), self.gut_cache[1])
 		p.setPen(QPen(theme.qc(theme.LINE2), 1))
 		p.drawLine(0, HEAD - 1, vw, HEAD - 1)
 		p.drawLine(0, fy, vw, fy)
@@ -523,6 +544,14 @@ class LensGrid(QAbstractScrollArea):
 		center = getattr(self, "center", None)
 		drift = tuple(np.round(center[0] / max(self.scale, 1e-9) * SHADES * 2).astype(int).tolist()) if tinted and center is not None else None
 		return (self.cell, ch, tuple(rows), self.pin["tid"] if self.pin else None, self.lever if tinted else None, self.kind if tinted else None, round(math.log(max(self.scale, 1e-9)) / SCALE_STEP) if tinted else None, drift, self.style_ver, self.devicePixelRatioF(), self.ref is not None)
+
+	def mark_next(self, img, fr, nxt, rows, cw, ch):
+		p = QPainter(img)
+		ok = theme.qc(theme.OK)
+		for r, li in enumerate(rows):
+			if fr["ids"][li][0] == nxt:
+				p.fillRect(0, r * ch + ch - 3, cw - 1, 2, ok)
+		p.end()
 
 	def render_col(self, c, fr, nxt, rows, cw, ch):
 		dpr = self.devicePixelRatioF()
@@ -571,11 +600,22 @@ class LensGrid(QAbstractScrollArea):
 	def tokens(self, p, y, h, c0, c1, left):
 		cw, ox = self.cell, self.horizontalScrollBar().value()
 		p.setClipRect(GUT, y, self.viewport().width() - GUT, h)
+		dpr = self.devicePixelRatioF()
 		for c in range(c0, c1):
 			hot = self.hover is not None and self.hover[0] == c
-			p.setFont(self.bold if hot else self.font)
-			p.setPen(theme.qc(theme.TEXT if hot else theme.ACCENT2))
-			p.drawText(QRectF(GUT + c * cw - ox + 3, y + 1, cw - 6, h - 2), left, self.fit(self.frames[c]["tok"], cw - 7))
+			k = (id(self.frames[c]), hot, h)
+			img = self.tok_cache.get(k)
+			if img is None:
+				img = QImage(max(1, int(round(cw * dpr))), max(1, int(round(h * dpr))), QImage.Format.Format_ARGB32_Premultiplied)
+				img.setDevicePixelRatio(dpr)
+				img.fill(Qt.GlobalColor.transparent)
+				q = QPainter(img)
+				q.setFont(self.bold if hot else self.font)
+				q.setPen(theme.qc(theme.TEXT if hot else theme.ACCENT2))
+				q.drawText(QRectF(3, 1, cw - 6, h - 2), left, self.fit(self.frames[c]["tok"], cw - 7))
+				q.end()
+				self.tok_cache[k] = img
+			p.drawImage(QPointF(GUT + c * cw - ox, y), img)
 
 	def legend(self, p, vw, vh):
 		names = self.names.get(self.lever) or {}
@@ -730,7 +770,10 @@ class LayerStrip(QWidget):
 		self.update()
 
 	def set_read(self, layers):
-		self.read = set(layers) if layers else None
+		read = set(layers) if layers else None
+		if read == self.read:
+			return
+		self.read = read
 		self.update()
 
 	def in_band(self, l):
