@@ -1,6 +1,8 @@
+import math
+
 import numpy as np
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QImage, QPainter, QPen
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QHBoxLayout, QLabel, QToolTip, QVBoxLayout, QWidget
 
 from ui import eva, theme
@@ -15,6 +17,8 @@ CELL = 66
 CELL_MIN = 34
 CELL_MAX = 180
 HISTORY = 4096
+CACHE_SPARE = 96
+SCALE_STEP = math.log(1.15)
 SHADES = 32
 FLOORS = {"odds": 0.2, "proj": 0.03}
 LEAN = 0.15
@@ -182,6 +186,9 @@ class LensGrid(QAbstractScrollArea):
 		self.pick = None
 		self.pin = None
 		self.counted = None
+		self.cache = {}
+		self.cache_key = None
+		self.style_ver = 0
 		self.card = LensCard()
 		self.card.picked.connect(self.pin_token)
 		self.poll = QTimer(self)
@@ -196,6 +203,7 @@ class LensGrid(QAbstractScrollArea):
 		self.restyle()
 
 	def restyle(self):
+		self.style_ver = getattr(self, "style_ver", 0) + 1
 		self.font = theme.mono(8)
 		self.bold = theme.mono(8, True)
 		self.fits = {}
@@ -281,13 +289,16 @@ class LensGrid(QAbstractScrollArea):
 			rows = [f["odds"][k] if f["odds"] is not None and len(f["odds"]) > k else np.zeros(n, dtype=np.float32) for f in self.frames]
 			v = np.stack(rows)
 			if self.ref is not None and self.ref.ndim == 2 and self.ref.shape[0] > k and self.ref.shape[1] > max(self.layers):
+				self.center = None
 				return v - self.ref[k][self.layers][None, :], "odds"
-			return v - np.median(v, axis=0, keepdims=True), "odds"
+			self.center = np.median(v, axis=0, keepdims=True)
+			return v - self.center, "odds"
 		if tid in self.frames[-1]["proj"]:
 			return np.stack([np.asarray(f["proj"].get(tid) or [0.0] * n, dtype=np.float32) for f in self.frames]), "proj"
 		return None, None
 
 	def retint(self, repaint=True):
+		self.center = None
 		self.tint, self.kind = self.values(self.lever)
 		if self.tint is not None:
 			self.scale = max(FLOORS[self.kind], float(np.percentile(np.abs(self.tint), 95)))
@@ -455,46 +466,24 @@ class LensGrid(QAbstractScrollArea):
 		c0, c1 = max(0, ox // cw), min(len(self.frames), (ox + vw - GUT) // cw + 1)
 		r0, r1 = max(0, oy // ch), min(n, (oy + vh - HEAD - FOOT) // ch + 1)
 		fy = self.foot_y()
-		pin = self.pin
-		veil, ring = theme.qc("#000000", 150), theme.ACCENT2
-		small = theme.mono(6.5, True)
 		left = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
-		tint, scale = self.tint, self.scale
-		ok = theme.qc(theme.OK)
+		tint = self.tint
 		p.setClipRect(GUT, HEAD, vw - GUT, fy - HEAD)
-		p.setFont(self.font)
+		key = self.col_key(rows, ch)
+		if key != self.cache_key:
+			self.cache, self.cache_key = {}, key
+		used = set()
 		for c in range(c0, c1):
 			fr = self.frames[c]
-			x = GUT + c * cw - ox
 			nxt = self.frames[c + 1]["tid"] if c + 1 < len(self.frames) else None
-			for r in range(r0, r1):
-				li = rows[r]
-				y = HEAD + r * ch - oy
-				prob = fr["p"][li][0]
-				if tint is not None and c < len(tint):
-					v = float(tint[c, li])
-					k = int(round(min(1.0, abs(v) / scale) ** 0.8 * SHADES))
-					side = "plus" if v >= 0 else "minus"
-					bg, fg = self.lut[side][k], self.ink[side][k] if k > SHADES // 3 else self.lut["ink"][min(SHADES, int(prob * SHADES))]
-				else:
-					k = min(SHADES, int(round(prob * SHADES)))
-					bg, fg = self.lut["conf"][k], self.lut["ink"][k]
-				p.fillRect(x, y, cw - 1, ch - 1, bg)
-				if nxt is not None and fr["ids"][li][0] == nxt:
-					p.fillRect(x, y + ch - 3, cw - 1, 2, ok)
-				p.setPen(fg)
-				p.drawText(QRectF(x + 3, y, cw - 6, ch - 1), left, self.fit(fr["s"][li][0], cw - 7))
-				if pin is not None:
-					rank, pp = self.pin_hits(fr, li)
-					if rank is None:
-						p.fillRect(x, y, cw - 1, ch - 1, veil)
-					else:
-						p.setPen(QPen(theme.qc(ring, int(90 + 165 * min(1.0, pp / 0.5) ** 0.5)), 2))
-						p.drawRect(x + 1, y + 1, cw - 3, ch - 3)
-						p.setFont(small)
-						p.setPen(theme.qc(ring))
-						p.drawText(QRectF(x, y, cw - 4, ch - 1), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight, f"{rank + 1}" if rank else "")
-						p.setFont(self.font)
+			k = (id(fr), nxt)
+			img = self.cache.get(k)
+			if img is None:
+				img = self.cache[k] = self.render_col(c, fr, nxt, rows, cw, ch)
+			used.add(k)
+			p.drawImage(QPointF(GUT + c * cw - ox, HEAD - oy), img)
+		if len(self.cache) > len(used) + CACHE_SPARE:
+			self.cache = {k: v for k, v in self.cache.items() if k in used}
 		if self.hover is not None and self.hover[1] in at:
 			c, li = self.hover
 			p.setPen(QPen(theme.qc(theme.TEXT), 1))
@@ -528,6 +517,56 @@ class LensGrid(QAbstractScrollArea):
 		if self.lever is not None and tint is not None:
 			self.legend(p, vw, fy)
 		p.end()
+
+	def col_key(self, rows, ch):
+		tinted = self.tint is not None
+		center = getattr(self, "center", None)
+		drift = tuple(np.round(center[0] / max(self.scale, 1e-9) * SHADES * 2).astype(int).tolist()) if tinted and center is not None else None
+		return (self.cell, ch, tuple(rows), self.pin["tid"] if self.pin else None, self.lever if tinted else None, self.kind if tinted else None, round(math.log(max(self.scale, 1e-9)) / SCALE_STEP) if tinted else None, drift, self.style_ver, self.devicePixelRatioF(), self.ref is not None)
+
+	def render_col(self, c, fr, nxt, rows, cw, ch):
+		dpr = self.devicePixelRatioF()
+		img = QImage(max(1, int(round(cw * dpr))), max(1, int(round(len(rows) * ch * dpr))), QImage.Format.Format_ARGB32_Premultiplied)
+		img.setDevicePixelRatio(dpr)
+		img.fill(theme.qc(theme.PANEL))
+		p = QPainter(img)
+		pin = self.pin
+		veil, ring = theme.qc("#000000", 150), theme.ACCENT2
+		small = theme.mono(6.5, True)
+		left = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+		tint, scale = self.tint, self.scale
+		ok = theme.qc(theme.OK)
+		p.setFont(self.font)
+		x = 0
+		for r, li in enumerate(rows):
+			y = r * ch
+			prob = fr["p"][li][0]
+			if tint is not None and c < len(tint):
+				v = float(tint[c, li])
+				k = int(round(min(1.0, abs(v) / scale) ** 0.8 * SHADES))
+				side = "plus" if v >= 0 else "minus"
+				bg, fg = self.lut[side][k], self.ink[side][k] if k > SHADES // 3 else self.lut["ink"][min(SHADES, int(prob * SHADES))]
+			else:
+				k = min(SHADES, int(round(prob * SHADES)))
+				bg, fg = self.lut["conf"][k], self.lut["ink"][k]
+			p.fillRect(x, y, cw - 1, ch - 1, bg)
+			if nxt is not None and fr["ids"][li][0] == nxt:
+				p.fillRect(x, y + ch - 3, cw - 1, 2, ok)
+			p.setPen(fg)
+			p.drawText(QRectF(x + 3, y, cw - 6, ch - 1), left, self.fit(fr["s"][li][0], cw - 7))
+			if pin is not None:
+				rank, pp = self.pin_hits(fr, li)
+				if rank is None:
+					p.fillRect(x, y, cw - 1, ch - 1, veil)
+				else:
+					p.setPen(QPen(theme.qc(ring, int(90 + 165 * min(1.0, pp / 0.5) ** 0.5)), 2))
+					p.drawRect(x + 1, y + 1, cw - 3, ch - 3)
+					p.setFont(small)
+					p.setPen(theme.qc(ring))
+					p.drawText(QRectF(x, y, cw - 4, ch - 1), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight, f"{rank + 1}" if rank else "")
+					p.setFont(self.font)
+		p.end()
+		return img
 
 	def tokens(self, p, y, h, c0, c1, left):
 		cw, ox = self.cell, self.horizontalScrollBar().value()
