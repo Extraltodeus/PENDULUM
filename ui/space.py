@@ -4,7 +4,7 @@ import time
 import numpy as np
 from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QToolTip, QVBoxLayout, QWidget
 
 from ui import theme
 from ui.iris import BUTTONS, CLICKS, NAMES
@@ -125,6 +125,8 @@ class SpaceView(QWidget):
 		self.chip_hover = None
 		self.hud_segs = []
 		self.hud_rect = QRectF()
+		self.hud_geo = (8.0, HUD_SEG, 1)
+		self.hud_drag = False
 		self.hud_tag = ""
 		self.t_last = time.perf_counter()
 		self.frame_ms = FRAME_MS
@@ -439,6 +441,7 @@ class SpaceView(QWidget):
 				c = np.asarray(m["v"], dtype=np.float32) @ self.M
 				lines.append((f"{key.upper():<6} " + "  ".join(f"{'XYZ'[a]} {c[a]:+.2f}" for a in range(3)), QColor(theme.ACCENT if key == "now" else theme.TEXT)))
 		x0, y0 = 8.0, 8.0
+		self.hud_geo = (x0, seg, n)
 		w = max(n * seg, max(fm.horizontalAdvance(s) for s, _c in lines)) + 12
 		h = 14 + 10 + 13 * len(lines) + 4
 		self.hud_rect = QRectF(x0 - 4, y0 - 4, w, h)
@@ -466,6 +469,10 @@ class SpaceView(QWidget):
 			p.setPen(c)
 			p.drawText(QPointF(x0, y), s)
 			y += 13
+
+	def hud_u(self, x):
+		x0, seg, n = self.hud_geo
+		return min(n - 0.01, max(0.0, (x - x0) / seg - 0.5))
 
 	def hud_at(self, pos):
 		return next((i for r, i in self.hud_segs if r.contains(pos)), None)
@@ -885,6 +892,12 @@ class SpaceView(QWidget):
 
 	def mousePressEvent(self, e):
 		b = e.button()
+		if b == Qt.MouseButton.LeftButton and self.hud_rect.contains(e.position()) and len(self.seq) > 3:
+			self.hud_drag = True
+			self.press = None
+			i = self.hud_at(e.position())
+			self.slide_to.emit(float(i) if i is not None else self.hud_u(e.position().x()))
+			return
 		if b == Qt.MouseButton.LeftButton and self.chip_at(e.position()):
 			self.chip_action(self.chip_at(e.position()))
 			self.press = None
@@ -901,6 +914,9 @@ class SpaceView(QWidget):
 
 	def mouseMoveEvent(self, e):
 		pos = e.position()
+		if self.hud_drag:
+			self.slide_to.emit(self.hud_u(pos.x()))
+			return
 		if self.rdrag is not None and not self.rdrag[1] and (pos - self.rdrag[0]).manhattanLength() > DRAG:
 			self.rdrag[1] = True
 		if self.pan_drag is not None:
@@ -934,6 +950,9 @@ class SpaceView(QWidget):
 
 	def mouseReleaseEvent(self, e):
 		b = e.button()
+		if self.hud_drag and b == Qt.MouseButton.LeftButton:
+			self.hud_drag = False
+			return
 		if b == Qt.MouseButton.RightButton and self.rdrag is not None:
 			if self.rdrag[1] or (e.position() - self.rdrag[0]).manhattanLength() > DRAG:
 				self.menu_block = time.perf_counter() + 0.5
@@ -1115,6 +1134,20 @@ def shown(s):
 	return t or "␠"
 
 
+class SlideBar(QSlider):
+	def wheelEvent(self, e):
+		d = e.angleDelta().y() or e.angleDelta().x()
+		if d:
+			step = self.singleStep() * QApplication.wheelScrollLines()
+			self.setValue(self.value() - (step if d > 0 else -step))
+		e.accept()
+
+	def mousePressEvent(self, e):
+		if e.button() == Qt.MouseButton.LeftButton and self.maximum() > self.minimum():
+			self.setValue(QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(e.position().x()), max(1, self.width())))
+		super().mousePressEvent(e)
+
+
 class SpaceBox(QWidget):
 	follow = Signal(object)
 	compare_wanted = Signal(int, list)
@@ -1173,7 +1206,7 @@ class SpaceBox(QWidget):
 		bar3 = QHBoxLayout()
 		bar3.setContentsMargins(0, 0, 0, 0)
 		bar3.setSpacing(6)
-		self.slide = QSlider(Qt.Orientation.Horizontal)
+		self.slide = SlideBar(Qt.Orientation.Horizontal)
 		self.slide.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 		self.slide.setToolTip(TIP_SLIDE)
 		self.slide.valueChanged.connect(self.on_slide)
@@ -1452,7 +1485,13 @@ class SpaceBox(QWidget):
 		self.view.marks["reply"] = {"v": self.reply.tolist(), "top": (sp.get("top") or {}).get("str", [[]])[-1] if sp.get("top") else []}
 		if not self.view.follow_on or i % FOLLOW_EVERY:
 			return
-		self.place_order(self.ranking(self.view.marks["reply"]))
+		order = self.ranking(self.view.marks["reply"])
+		if order[:3] == [self.view.tids[j] for j in self.view.seq[:3]] and self.view.u == 0.0:
+			return
+		self.order = order
+		self.picked_axes = order[:3]
+		self.u0 = 0.0
+		self.fill_combos()
 
 	def ask_compare(self):
 		k = self.view.sel_index()
