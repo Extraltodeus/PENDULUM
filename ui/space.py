@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QToolTip, QVBoxLayout, QWidget
 
-from ui import theme
+from ui import eva, evahud, theme
 from ui.iris import BUTTONS, CLICKS, NAMES
 from ui.tokens import lever_color
 from ui.widgets import guard_wheel, toggle
@@ -394,8 +394,18 @@ class SpaceView(QWidget):
 		self.az += self.spin * dt
 		self.update()
 
+	def help_tip(self):
+		return evahud.help_html(HELP) if eva.on() else HELP
+
+	def show_help(self):
+		r = self.chips.get("help")
+		at = self.mapToGlobal(r.topLeft().toPoint() if r else self.rect().center())
+		QToolTip.showText(at, self.help_tip(), self, self.rect(), 30000)
+
 	def chip_action(self, key):
-		if key == "reset":
+		if key == "help":
+			self.show_help()
+		elif key == "reset":
 			self.reset_view()
 		elif key == "center":
 			self.center_view()
@@ -964,7 +974,7 @@ class SpaceView(QWidget):
 		if chip != self.chip_hover:
 			self.chip_hover = chip
 			QToolTip.hideText()
-			self.setToolTip(HELP if chip == "help" else CHIP_TIPS.get(chip, ""))
+			self.setToolTip(self.help_tip() if chip == "help" else CHIP_TIPS.get(chip, ""))
 			if chip:
 				self.setCursor(Qt.CursorShape.PointingHandCursor)
 			else:
