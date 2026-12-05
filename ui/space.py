@@ -110,6 +110,7 @@ class SpaceView(QWidget):
 		self.az, self.el, self.zoom, self.pan, self.lift = AZ0, EL0, 1.0, [0.0, 0.0], 0.0
 		self.press = None
 		self.focused = False
+		self.focus_full = None
 		self.track = False
 		self.follow_on = False
 		self.smooth = True
@@ -219,6 +220,7 @@ class SpaceView(QWidget):
 			self.M[j0, a] += (1 - f) / self.scale[j0]
 			self.M[j1, a] += f / self.scale[j1]
 		self.axes = [b[0] if b[2] < 0.5 else b[1] for b in self.blend]
+		self.keep_focus()
 		if self.smooth and self.isVisible() and old.shape == self.M.shape and np.abs(old - self.M).max() > 1e-6:
 			self.M_goal, self.M = self.M, old
 			self.start_anim()
@@ -279,6 +281,7 @@ class SpaceView(QWidget):
 
 	def reset_view(self):
 		self.goal = None
+		self.focus_full = None
 		self.az, self.el, self.zoom, self.pan, self.lift = AZ0, EL0, 1.0, [0.0, 0.0], 0.0
 		self.focused = False
 		self.set_track(False)
@@ -286,6 +289,7 @@ class SpaceView(QWidget):
 
 	def center_view(self):
 		self.goal = None
+		self.focus_full = None
 		self.pan, self.lift = [0.0, 0.0], 0.0
 		self.focused = False
 		self.set_track(False)
@@ -347,6 +351,7 @@ class SpaceView(QWidget):
 				self.pan, self.lift, self.goal = [gx, gz], gy, None
 			else:
 				busy = True
+		self.keep_focus()
 		if not busy:
 			self.anim_t.stop()
 		self.update()
@@ -404,7 +409,7 @@ class SpaceView(QWidget):
 
 	def draw_chips(self, p):
 		fm = p.fontMetrics()
-		items = [("help", "?"), ("reset", "⌖ RESET"), ("center", "◎ CENTER"), ("rotate", "⟳ ROTATE" if self.rotate else "❚❚ ROTATE"), ("track", "◉ TRACK" if self.track else "○ TRACK")]
+		items = [("help", "?"), ("reset", "⌖ RESET"), ("rotate", "⟳ ROTATE" if self.rotate else "❚❚ ROTATE"), ("center", "◎ CENTER"), ("track", "◉ TRACK" if self.track else "○ TRACK")]
 		x = self.width() - 8.0
 		y = self.room().bottom() - 26.0
 		self.chips = {}
@@ -488,12 +493,25 @@ class SpaceView(QWidget):
 		x = min(1.0, max(0.0, (start - self.zoom) / max(start - full, 1e-6)))
 		return x * x * (3 - 2 * x)
 
-	def focus(self, v):
+	def focus(self, v, full=None):
 		self.goal = None
+		self.focus_full = None if full is None else np.asarray(full, dtype=np.float32)
 		self.pan = [float(max(-PAN, min(PAN, v[0]))), float(max(-PAN, min(PAN, v[2])))]
 		self.lift = float(max(FLOOR, min(-FLOOR, v[1])))
 		self.focused = True
 		self.update()
+
+	def keep_focus(self):
+		f = getattr(self, "focus_full", None)
+		if f is None or self.track or len(f) != len(self.tids) or len(self.blend) < 3:
+			return
+		X = f @ self.M
+		v = np.sign(X) * np.sqrt(np.abs(X))
+		self.pan = [float(max(-PAN, min(PAN, v[0]))), float(max(-PAN, min(PAN, v[2])))]
+		self.lift = float(max(FLOOR, min(-FLOOR, v[1])))
+
+	def drop_focus(self):
+		self.focus_full = None
 
 	def set_controls(self, orbit, pan, center, reset, spin=None):
 		if spin is not None:
@@ -927,6 +945,7 @@ class SpaceView(QWidget):
 		if self.pan_drag is not None:
 			self.goal = None
 			start, (px, pz) = self.pan_drag
+			self.focus_full = None
 			dx, dy = pos.x() - start.x(), pos.y() - start.y()
 			k = DIST * self.zoom * 0.0016
 			sa, ca = math.sin(self.az), math.cos(self.az)
@@ -990,7 +1009,7 @@ class SpaceView(QWidget):
 		if press[2] == 2:
 			v = self.full_at(pos)
 			if v is not None:
-				self.focus(self.to3([v])[0])
+				self.focus(self.to3([v])[0], v)
 				self.near_wanted.emit([float(x) for x in v], [float(x) for x in self.scale])
 			return
 		h = self.hit_path(pos)
@@ -1147,10 +1166,32 @@ class SlideBar(QSlider):
 			self.setValue(self.value() - (step if d > 0 else -step))
 		e.accept()
 
+	def at(self, x):
+		return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(x), max(1, self.width()))
+
 	def mousePressEvent(self, e):
-		if e.button() == Qt.MouseButton.LeftButton and self.maximum() > self.minimum():
-			self.setValue(QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(e.position().x()), max(1, self.width())))
-		super().mousePressEvent(e)
+		if e.button() != Qt.MouseButton.LeftButton or self.maximum() <= self.minimum():
+			super().mousePressEvent(e)
+			return
+		self.held = True
+		self.setSliderDown(True)
+		self.setValue(self.at(e.position().x()))
+		e.accept()
+
+	def mouseMoveEvent(self, e):
+		if getattr(self, "held", False):
+			self.setValue(self.at(e.position().x()))
+			e.accept()
+			return
+		super().mouseMoveEvent(e)
+
+	def mouseReleaseEvent(self, e):
+		if getattr(self, "held", False) and e.button() == Qt.MouseButton.LeftButton:
+			self.held = False
+			self.setSliderDown(False)
+			e.accept()
+			return
+		super().mouseReleaseEvent(e)
 
 
 class SpaceBox(QWidget):
@@ -1370,9 +1411,12 @@ class SpaceBox(QWidget):
 		if save:
 			self.changed.emit()
 
+	def replying(self):
+		return self.auto and time.perf_counter() - self.view.reply_t < 2.0
+
 	def step_play(self):
 		n = len(self.view.seq)
-		if n <= 3 or not self.isVisible():
+		if n <= 3 or not self.isVisible() or self.replying():
 			return
 		self.slide.setValue(int(round(((self.view.u + PLAY_STEP) % n) * 100)))
 
@@ -1484,7 +1528,9 @@ class SpaceBox(QWidget):
 		if not self.auto or i % FOLLOW_EVERY:
 			return
 		order = self.ranking(self.view.marks["reply"])
-		if order[:3] == [self.view.tids[j] for j in self.view.seq[:3]] and self.view.u == 0.0:
+		if order[:3] == [self.view.tids[j] for j in self.view.seq[:3]]:
+			if self.view.u != 0.0:
+				self.slide.setValue(0)
 			return
 		self.order = order
 		self.picked_axes = order[:3]
@@ -1497,6 +1543,9 @@ class SpaceBox(QWidget):
 			return
 		self.busy = True
 		self.update_buttons()
+		m = self.view.model_mark()
+		if m and not self.view.track:
+			self.view.focus(self.view.to3([m["v"]])[0], m["v"])
 		self.compare_wanted.emit(k, [t["tid"] for t in self.view.trail])
 
 	def set_compare(self, res, error=""):

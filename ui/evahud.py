@@ -273,7 +273,7 @@ def chip_icon(p, key, cx, cy, fg, on, mode):
 
 def chips(view, p):
 	f = eva.font(12, 700)
-	items = tuple((key, text) for key, text in (("help", "?"), ("reset", "RESET"), ("center", "CENTER"), ("rotate", "ROTATE"), ("concepts", f"CONCEPTS {view.cmode.upper()}")))
+	items = tuple((key, text) for key, text in (("help", "?"), ("reset", "RESET"), ("rotate", "ROTATE"), ("center", "CENTER"), ("concepts", f"CONCEPTS {view.cmode.upper()}")))
 	x = view.width() - 10.0
 	y = view.height() - 30.0
 	view.chips = {}

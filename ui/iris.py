@@ -1002,7 +1002,7 @@ class IrisView(QWidget):
 			return
 		p.setFont(theme.mono(7.5))
 		fm = p.fontMetrics()
-		items = [("help", "?"), ("reset", "⌖ RESET"), ("center", "◎ CENTER"), ("rotate", "⟳ ROTATE" if self.rotate else "❚❚ ROTATE"), ("concepts", f"◇ CONCEPTS {self.cmode.upper()}")]
+		items = [("help", "?"), ("reset", "⌖ RESET"), ("rotate", "⟳ ROTATE" if self.rotate else "❚❚ ROTATE"), ("center", "◎ CENTER"), ("concepts", f"◇ CONCEPTS {self.cmode.upper()}")]
 		x = self.width() - 10.0
 		y = self.height() - 30.0
 		self.chips = {}
