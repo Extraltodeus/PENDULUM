@@ -130,6 +130,8 @@ class SpaceView(QWidget):
 		self.cam = None
 		self.cloud_img = None
 		self.widths = {}
+		self.labelled = []
+		self.labelled_mode = None
 		self.rot_t = QTimer(self)
 		self.rot_t.timeout.connect(self.tick)
 		self.path_hits = []
@@ -146,6 +148,7 @@ class SpaceView(QWidget):
 
 	def set_cloud(self, d, names):
 		d = d or {}
+		self.labelled = []
 		self.names = dict(names or {})
 		self.colors = {t: lever_color(n) for n, t in enumerate(self.names)}
 		self.tids = list(d.get("tids") or [])
@@ -175,6 +178,7 @@ class SpaceView(QWidget):
 		self.S = np.vstack([self.S, S])
 		cut = len(self.ids) - self.base_n - EXTRA_MAX
 		if cut > 0:
+			self.labelled = []
 			keep = np.r_[0:self.base_n, self.base_n + cut:len(self.ids)]
 			self.ids = [self.ids[k] for k in keep]
 			self.strs = [self.strs[k] for k in keep]
@@ -603,10 +607,15 @@ class SpaceView(QWidget):
 			return
 		self.paint_points(p, q, seen)
 		r0 = self.room()
-		if self.zoom < self.close_at():
+		close = self.zoom < self.close_at()
+		if close:
 			cand = seen[np.argsort(np.hypot(q[seen, 0] - r0.center().x(), q[seen, 1] - r0.center().y()))][:LABEL_TRY]
 		else:
 			cand = [i for i in seen[np.argsort(q[seen, 2])] if self.edge[i]][:LABEL_TRY]
+		keep = [i for i in self.labelled if i < len(q) and q[i, 2] > NEAR and (close or self.edge[i])] if self.labelled_mode == close else []
+		held = set(keep)
+		cand = keep + [i for i in cand if i not in held]
+		shown_now = []
 		W, H = self.width(), self.height()
 		grid = np.zeros((H // CELL + 2, W // CELL + 2), dtype=bool)
 		n = 0
@@ -626,7 +635,9 @@ class SpaceView(QWidget):
 				continue
 			grid[r0_:r1, c0:c1] = True
 			n += 1
+			shown_now.append(int(i))
 			p.drawText(QPointF(x, float(q[i, 1]) - 2), s)
+		self.labelled, self.labelled_mode = shown_now, close
 
 	def paint_points(self, p, q, seen):
 		dpr = self.devicePixelRatioF()
