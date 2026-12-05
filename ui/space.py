@@ -1321,7 +1321,8 @@ class SpaceBox(QWidget):
 		self.set_play(self.play_wanted, save=False)
 		self.view.set_rotate(bool(d.get("rotate", False)))
 
-	def set_levers(self, names, active, doses):
+	def set_levers(self, names, active, doses, order=None):
+		self.lever_order = [t for t in order or [] if t]
 		self.names = {k: v for k, v in (names or {}).items() if k}
 		self.active = [t for t in active or [] if t in self.names]
 		self.view.doses = dict(doses or {})
@@ -1353,8 +1354,9 @@ class SpaceBox(QWidget):
 		return sorted(tids, key=lambda t: (t not in self.active, -abs(float(self.view.doses.get(t, 0.0)))))
 
 	def default_axes(self):
-		have = list(self.view.tids)
-		live = sorted([t for t in self.active if t in have], key=lambda t: -abs(float(self.view.doses.get(t, 0.0))))
+		have = self.listed()
+		on = set(self.active)
+		live = sorted([t for t in have if t in on], key=lambda t: -abs(float(self.view.doses.get(t, 0.0))))
 		out = [t for t in self.picked_axes if t in have]
 		for t in live + have:
 			if len(out) >= 3:
@@ -1363,19 +1365,28 @@ class SpaceBox(QWidget):
 				out.append(t)
 		return out[:3]
 
+	def listed(self):
+		rank = {t: k for k, t in enumerate(getattr(self, "lever_order", []) or [])}
+		tids = list(self.view.tids)
+		return sorted(tids, key=lambda t: (rank.get(t, len(rank)), tids.index(t)))
+
+	def set_order(self, order):
+		self.lever_order = [t for t in order or [] if t]
+		self.fill_combos()
+
 	def fill_combos(self):
 		axes = self.default_axes()
 		for k, c in enumerate(self.combos):
 			c.blockSignals(True)
 			c.clear()
-			for t in self.view.tids:
+			for t in self.listed():
 				c.addItem(self.names.get(t, t).upper(), t)
 			if k < len(axes):
 				c.setCurrentIndex(max(0, c.findData(axes[k])))
 				col = self.view.colors.get(axes[k])
 				c.setStyleSheet(f"color: {col.name()};" if col else "")
 			c.blockSignals(False)
-		self.view.set_axes(axes, self.order, getattr(self, "u0", self.view.u))
+		self.view.set_axes(axes, self.order or self.listed(), getattr(self, "u0", self.view.u))
 		if len(self.view.seq) > 3:
 			self.u0 = self.view.u
 		self.sync_slide()

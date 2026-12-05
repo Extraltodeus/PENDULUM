@@ -3028,6 +3028,7 @@ class MainWindow(Frameless, QMainWindow):
 			ids = list(ids) + [t for t in self.ui.get("lever_order") or [] if t not in shown]
 		self.ui["lever_order"] = ids
 		self.lever_table.custom_order = bool(ids)
+		self.space.set_order([r["id"] for r in order_rows(list(self.snap.get("traits") or []), ids or [])])
 		if not ids:
 			self.lever_table.set_traits(self.lever_rows())
 		self.save_ui()
@@ -3222,7 +3223,7 @@ class MainWindow(Frameless, QMainWindow):
 		}
 		self.iris.set_state(st)
 		self.tokens.set_levers({t["id"]: t["name"] for t in every}, [t["id"] for t in every if t["id"] not in self.inactive])
-		self.space.set_levers({t["id"]: t["name"] for t in every}, [t["id"] for t in every if t["id"] not in self.inactive], {t: self.applied.get(t, 0.0) * scale for t in self.applied})
+		self.space.set_levers({t["id"]: t["name"] for t in every}, [t["id"] for t in every if t["id"] not in self.inactive], {t: self.applied.get(t, 0.0) * scale for t in self.applied}, [r["id"] for r in order_rows(list(every), self.ui.get("lever_order") or [])])
 		self.want_space()
 		self.tokens.set_band(st["band"])
 		self.tokens_moved()
