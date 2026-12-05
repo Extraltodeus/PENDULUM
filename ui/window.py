@@ -28,6 +28,7 @@ from ui.card import CardBox
 from ui.errors import Catcher, ErrorDialog
 from ui.tokens import TokenBox
 from ui.space import SpaceBox
+from ui.windows import WindowsBox
 from ui.shutdown import DELAYS, Shutdown
 from ui.layoutstore import LayoutStore
 from ui.snap import Snapper
@@ -447,6 +448,12 @@ class MainWindow(Frameless, QMainWindow):
 		self.space.near_wanted.connect(lambda v, sc: self.snap.get("loaded") and self.worker.light("space_near", lambda s, v=list(v), sc=list(sc): s.space_near(v, sc), "embedding space: close words"))
 		self.space.changed.connect(self.keep_space)
 		self.space_panel.body.addWidget(self.space)
+		self.windows_panel = Panel("WINDOWS")
+		self.windows_box = WindowsBox()
+		self.windows_box.shown.connect(lambda k, on: self.dock.show_window(k) if on else self.dock.hide_window(k))
+		self.windows_box.added.connect(lambda k: self.dock.show_window(k))
+		self.windows_box.named.connect(lambda k, name: self.dock.name_window(k, name))
+		self.windows_panel.body.addWidget(self.windows_box)
 		self.space_key = None
 		self.status_panel = Panel("STATUS")
 		self.status_box = StatusBox()
@@ -595,6 +602,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels.append({"key": "status", "label": "STATUS", "panel": self.status_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
 		panels.append({"key": "card", "label": "IRIS CARD", "panel": self.card_panel, "row": "top", "stretch": 1, "minw": 130, "menu": "", "hidden": True})
 		panels.append({"key": "space", "label": "EMBEDDING SPACE", "panel": self.space_panel, "row": "top", "stretch": 1, "minw": 260, "menu": "", "hidden": True})
+		panels.append({"key": "windows", "label": "WINDOWS", "panel": self.windows_panel, "row": "bottom", "stretch": 1, "minw": 200, "menu": "", "main_only": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
@@ -683,6 +691,7 @@ class MainWindow(Frameless, QMainWindow):
 		return (("top", self.top_box), ("middle", self.sync_box), ("bottom", self.bottom_box))
 
 	def on_dock_change(self):
+		self.windows_box.set_state(self.dock.slot_state())
 		seen = tuple(not b.isHidden() for _n, b in self.row_boxes())
 		if seen != self.rows_seen and self.apply_rows():
 			self.rows_seen = seen

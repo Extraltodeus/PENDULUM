@@ -17,7 +17,7 @@ OUTER = 16
 STRIP = 24
 ZONE = 34
 WINDOW_ROWS = 3
-WINDOW_SLOTS = (2, 3)
+WINDOW_SLOTS = (2, 3, 4)
 ROW_WORDS = ("TOP", "MIDDLE", "BOTTOM")
 COL_SHARE = 0.45
 
@@ -617,10 +617,15 @@ class Dock(QObject):
 			return "out-top"
 		return "out-bottom" if pos.y() >= h.height() - OUTER else ""
 
+	def main_only(self, key):
+		return bool((self.defs.get(key) or {}).get("main_only"))
+
 	def allowed(self, a, hit):
 		if hit is None or hit[0] == a:
 			return None
 		b, zone = hit
+		if self.main_only(a) and self.host_of(b if zone == "row" else (self.where(b) or ("",))[0]) != "main":
+			return None
 		if zone not in ("row", "center") and not self.fits(a, b, zone):
 			return b, "center"
 		return hit
@@ -778,7 +783,7 @@ class Dock(QObject):
 			return
 		if target is not None:
 			self.drop(key, *target)
-		elif self.host_at(g) is None:
+		elif self.host_at(g) is None and not self.main_only(key):
 			self.float_out(key, at=g)
 
 	def dock_at(self, key, b, zone):
@@ -933,7 +938,7 @@ class Dock(QObject):
 		return r
 
 	def float_out(self, key, at=None, shown=None):
-		if key in self.floats:
+		if key in self.floats or self.main_only(key):
 			return
 		p = self.panels[key]
 		was = not p.isHidden() if shown is None else bool(shown)
@@ -1234,6 +1239,8 @@ class Dock(QObject):
 		return self.host_of(here[0]) if here is not None else None
 
 	def bring(self, key, host):
+		if self.main_only(key):
+			host = "main"
 		row = self.entry_row(host, key)
 		if key in self.floats:
 			self.dock_in(key, row)
@@ -1299,7 +1306,7 @@ class Dock(QObject):
 				a = m.addAction(f"DOCK {name}")
 				a.setToolTip("put it back where it was before it got its own window")
 				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.dock_in(k)))
-			else:
+			elif not self.main_only(key):
 				a = m.addAction(f"FLOAT {name}")
 				a.setToolTip("give it its own window, to put anywhere (another screen for instance)\n(dragging its title out of the window does it too)")
 				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.float_out(k)))
@@ -1315,7 +1322,7 @@ class Dock(QObject):
 				a = m.addAction(f"MOVE {name} TO THE {'LEFT' if n == 0 else 'RIGHT'} COLUMN")
 				a.setToolTip("a column takes the whole height of the main window, next to the rows: handy for a long list of levers\ndragging its title onto the left or right edge of the window does it too")
 				a.triggered.connect(lambda _c=False, k=key, r=col: (m.close(), self.dock_in(k, r) if k in self.floats else self.move_to(k, r)))
-			for h in ["main"] + list(self.windows):
+			for h in ["main"] + ([] if self.main_only(key) else list(self.windows)):
 				if h == own and key not in self.floats:
 					continue
 				if h == "main" and key in self.floats:
@@ -1323,9 +1330,10 @@ class Dock(QObject):
 				a = m.addAction(f"MOVE {name} TO {self.host_label(h)}")
 				a.setToolTip("into that window (dragging its title there does it too)")
 				a.triggered.connect(lambda _c=False, k=key, h=h: (m.close(), self.bring(k, h)))
-			a = m.addAction(f"MOVE {name} TO A NEW WINDOW")
-			a.setToolTip("opens an extra window and puts this panel in it")
-			a.triggered.connect(lambda _c=False, k=key: (m.close(), self.bring(k, self.add_window().key)))
+			if not self.main_only(key):
+				a = m.addAction(f"MOVE {name} TO A NEW WINDOW")
+				a.setToolTip("opens an extra window and puts this panel in it")
+				a.triggered.connect(lambda _c=False, k=key: (m.close(), self.bring(k, self.add_window().key)))
 			if at is not None and len(T.leaves(self.slots[at[0]][at[1]])) > 1:
 				u = m.addAction(f"UNSTACK {name}")
 				u.setToolTip("put it back in its own place, right of the stack\n(dragging its title onto the left or right edge of a panel does it too)")
