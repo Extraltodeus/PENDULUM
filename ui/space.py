@@ -23,14 +23,13 @@ HELP = "\n".join([
 	"double-click      center on a word, a reply token, a layer or a marker",
 	"◎ CENTER / C      back to the middle   ⌖ RESET / Home   tilt, zoom and position",
 	"⟳ ROTATE          slow turn, as the iris",
-	"◉ TRACK           keep the model (NOW, else MODEL) in the middle",
-	"◈ FOLLOW          while a reply is written, the axes glide to where it stands",
+	"◉ TRACK           center on the model (NOW, else MODEL) and keep it in the middle",
 	"",
 	"top left          the levers in slider order, the three axes framed,",
 	"                  the model's place on them; click a lever to go there",
 	"slider            each axis slides on to the next lever (click it first: the wheel then moves it)",
 ])
-CHIP_TIPS = {"reset": "reset the view: tilt, zoom and position   (Home)", "center": "back to the middle, keeping zoom and tilt   (C)", "rotate": "start / stop the slow turn", "follow": "while a reply is written, the axes glide to the levers where the reply stands furthest from neutral text (checked every few tokens)\nthe REPLY marker shows where the reply stands", "track": "keep the model in the middle: NOW once measured with your levers, else MODEL\nfollows it when the slider or a new measure moves it\nmoving the view yourself, CENTER or RESET stop it"}
+CHIP_TIPS = {"reset": "reset the view: tilt, zoom and position   (Home)", "center": "back to the middle, keeping zoom and tilt   (C)", "rotate": "start / stop the slow turn", "track": "center on the model and keep it in the middle: NOW once measured with your levers, else MODEL\nits close words are brought in when it starts\nfollows it when the slider or a new measure moves it\nmoving the view yourself, CENTER or RESET stop it"}
 HUD_SEG = 34
 HUD_SAT = 1.3
 SPIN = 0.035
@@ -63,7 +62,7 @@ FLOOR = -1.3
 GRID = 1.3
 GRID_N = 8
 TIP_PATH = "PATH: the selected token's reading layer by layer, where the lens places each layer among the words\nfree while the model writes (the layers the lens already reads), nothing computed afterwards\noff: no layer path"
-TIP_AUTO = "AUTO: the axes go to the levers where the model stands furthest from neutral text (NOW once measured with your levers, else MODEL)\nthe slider then goes through the other levers in that order\nonly a new profile or measure moves them, never a reply being written\noff: the axes stay where you put them"
+TIP_AUTO = "AUTO: the levers that tell the most come first, the axes follow them\nwhile a reply is written: from where the reply stands (every few tokens, the slider at the start)\nafter a new profile or measure: from where the model stands, NOW with your levers or else MODEL (your slider position kept)\nthe info box says which one it uses\noff: the axes stay where you put them"
 TIP_SLIDE = "slide each axis on to the next lever: the cloud moves from one view of the levers to the next\nwheel over it to move it (it lights up), elsewhere the wheel zooms the view\nAUTO: from the most telling levers to the least"
 PLAY_MS = 40
 PLAY_STEP = 0.01
@@ -128,6 +127,8 @@ class SpaceView(QWidget):
 		self.hud_geo = (8.0, HUD_SEG, 1)
 		self.hud_drag = False
 		self.hud_tag = ""
+		self.hud_auto = False
+		self.reply_t = 0.0
 		self.t_last = time.perf_counter()
 		self.frame_ms = FRAME_MS
 		self.cam = None
@@ -364,6 +365,9 @@ class SpaceView(QWidget):
 			return
 		self.track = on
 		self.follow_model()
+		m = self.model_mark()
+		if on and m and len(self.scale) == len(m["v"]):
+			self.near_wanted.emit([float(x) for x in m["v"]], [float(x) for x in self.scale])
 		self.update()
 		self.state_changed.emit()
 
@@ -394,17 +398,13 @@ class SpaceView(QWidget):
 			self.set_rotate(not self.rotate)
 		elif key == "track":
 			self.set_track(not self.track)
-		elif key == "follow":
-			self.follow_on = not self.follow_on
-			self.update()
-			self.state_changed.emit()
 
 	def chip_at(self, pos):
 		return next((k for k, r in self.chips.items() if r.contains(pos)), None)
 
 	def draw_chips(self, p):
 		fm = p.fontMetrics()
-		items = [("help", "?"), ("reset", "⌖ RESET"), ("center", "◎ CENTER"), ("rotate", "⟳ ROTATE" if self.rotate else "❚❚ ROTATE"), ("track", "◉ TRACK" if self.track else "○ TRACK"), ("follow", "◈ FOLLOW" if self.follow_on else "◇ FOLLOW")]
+		items = [("help", "?"), ("reset", "⌖ RESET"), ("center", "◎ CENTER"), ("rotate", "⟳ ROTATE" if self.rotate else "❚❚ ROTATE"), ("track", "◉ TRACK" if self.track else "○ TRACK")]
 		x = self.width() - 8.0
 		y = self.room().bottom() - 26.0
 		self.chips = {}
@@ -414,7 +414,7 @@ class SpaceView(QWidget):
 			r = QRectF(x, y, w, 20)
 			self.chips[key] = r
 			hot = key == self.chip_hover
-			on = (key == "rotate" and self.rotate) or (key == "track" and self.track) or (key == "follow" and self.follow_on)
+			on = (key == "rotate" and self.rotate) or (key == "track" and self.track)
 			p.setPen(QPen(theme.qc(theme.ACCENT if hot else (theme.ACCENT2 if on else theme.LINE2), 220 if hot else 160), 1))
 			p.setBrush(theme.qc(theme.PANEL2, 200))
 			p.drawRect(r)
@@ -431,7 +431,12 @@ class SpaceView(QWidget):
 		fm = p.fontMetrics()
 		seg = max(8.0, min(HUD_SEG, min(self.width() * 0.55, 380.0) / n))
 		k = int(math.floor(self.u)) % n
-		head = f"LEVERS {k + 1}–{(k + 2) % n + 1} OF {n}" + (f" · {self.hud_tag}" if self.hud_tag else "")
+		if self.hud_auto:
+			src = "REPLY" if time.perf_counter() - self.reply_t < 2.0 else "NOW" if "now" in self.marks else "MODEL" if "model" in self.marks else "ACTIVE LEVERS"
+			tag = f"AUTO · {src}"
+		else:
+			tag = self.hud_tag
+		head = f"LEVERS {k + 1}–{(k + 2) % n + 1} OF {n}" + (f" · {tag}" if tag else "")
 		lines = [(head, QColor(theme.MUTED))]
 		for a in range(3):
 			lines.append(("XYZ"[a] + "  " + self.axis_name(a), vivid(self.axis_color(a))))
@@ -1216,11 +1221,6 @@ class SpaceBox(QWidget):
 		self.b_play.setFixedWidth(34)
 		self.b_play.clicked.connect(self.set_play)
 		bar3.addWidget(self.b_play)
-		self.b_model = QPushButton("MODEL")
-		self.b_model.setFont(theme.mono(8))
-		self.b_model.setToolTip("center the view on where the model sits: NOW (with your levers) when measured, else MODEL\nits close words are brought in too")
-		self.b_model.clicked.connect(self.go_model)
-		bar3.addWidget(self.b_model)
 		lay.addLayout(bar3)
 		self.play_wanted = False
 		self.play_t = QTimer(self)
@@ -1229,6 +1229,7 @@ class SpaceBox(QWidget):
 		self.save_t.setSingleShot(True)
 		self.save_t.timeout.connect(self.changed.emit)
 		self.view = SpaceView()
+		self.view.follow_on = self.view.hud_auto = self.auto
 		self.view.picked.connect(self.follow.emit)
 		self.view.near_wanted.connect(self.near_wanted.emit)
 		self.view.slide_to.connect(lambda x: self.slide.setValue(int(round(x * 100))))
@@ -1250,13 +1251,13 @@ class SpaceBox(QWidget):
 		self.view.update()
 
 	def state(self):
-		return {"axes": list(self.picked_axes), "order": list(self.order), "auto": self.auto, "u": round(self.view.u, 3), "path": self.view.path_on, "lines": self.view.lines_on, "track": self.view.track, "rotate": self.view.rotate, "follow": self.view.follow_on, "play": self.play_wanted}
+		return {"axes": list(self.picked_axes), "order": list(self.order), "auto": self.auto, "u": round(self.view.u, 3), "path": self.view.path_on, "lines": self.view.lines_on, "track": self.view.track, "rotate": self.view.rotate, "play": self.play_wanted}
 
 	def load_state(self, d):
 		d = d if isinstance(d, dict) else {}
 		self.picked_axes = [str(t) for t in d.get("axes") or []][:3]
 		self.order = [str(x) for x in d.get("order") or []]
-		self.auto = bool(d.get("auto", not self.picked_axes))
+		self.auto = bool(d.get("auto", not self.picked_axes)) or bool(d.get("follow"))
 		self.b_auto.setChecked(self.auto)
 		self.u0 = float(d.get("u") or 0.0)
 		self.view.path_on = d.get("path", True) is not False
@@ -1264,7 +1265,7 @@ class SpaceBox(QWidget):
 		self.view.lines_on = d.get("lines", True) is not False
 		self.b_lines.setChecked(self.view.lines_on)
 		self.view.track = bool(d.get("track", False))
-		self.view.follow_on = bool(d.get("follow", False))
+		self.view.follow_on = self.auto
 		self.play_wanted = bool(d.get("play", False))
 		self.set_play(self.play_wanted, save=False)
 		self.view.set_rotate(bool(d.get("rotate", False)))
@@ -1335,7 +1336,8 @@ class SpaceBox(QWidget):
 		self.slide.setValue(int(round(self.view.u * 100)))
 		self.slide.blockSignals(False)
 		self.slide.setEnabled(n > 3)
-		self.view.hud_tag = "AUTO" if self.auto else ""
+		self.view.hud_tag = ""
+		self.view.hud_auto = self.auto
 		self.b_play.setEnabled(n > 3)
 		if n <= 3 and self.b_play.isChecked() and n:
 			self.set_play(False, save=False)
@@ -1377,6 +1379,8 @@ class SpaceBox(QWidget):
 	def set_auto(self, on):
 		self.auto = bool(on)
 		self.b_auto.setChecked(self.auto)
+		self.view.follow_on = self.auto
+		self.view.hud_auto = self.auto
 		if self.auto:
 			self.apply_auto()
 		self.changed.emit()
@@ -1412,15 +1416,6 @@ class SpaceBox(QWidget):
 			self.auto_key = key
 			self.apply_auto()
 			self.changed.emit()
-		self.b_model.setEnabled(bool(self.view.marks.get("now") or self.view.marks.get("model")))
-
-	def go_model(self):
-		m = self.view.marks.get("now") or self.view.marks.get("model")
-		if not m:
-			return
-		v = np.asarray(m["v"], dtype=np.float32)
-		self.view.focus(self.view.to3([v])[0])
-		self.near_wanted.emit([float(x) for x in v], [float(x) for x in self.view.scale])
 
 	def on_axis(self, k):
 		axes = [c.currentData() for c in self.combos]
@@ -1436,6 +1431,8 @@ class SpaceBox(QWidget):
 		self.picked_axes = [a for a in axes if a]
 		self.auto = False
 		self.b_auto.setChecked(False)
+		self.view.follow_on = False
+		self.view.hud_auto = False
 		self.u0 = 0.0
 		self.fill_combos()
 		self.changed.emit()
@@ -1483,7 +1480,8 @@ class SpaceBox(QWidget):
 		last = np.asarray(path[-1], dtype=np.float32)
 		self.reply = last if getattr(self, "reply", None) is None else self.reply * (1 - REPLY_EMA) + last * REPLY_EMA
 		self.view.marks["reply"] = {"v": self.reply.tolist(), "top": (sp.get("top") or {}).get("str", [[]])[-1] if sp.get("top") else []}
-		if not self.view.follow_on or i % FOLLOW_EVERY:
+		self.view.reply_t = time.perf_counter()
+		if not self.auto or i % FOLLOW_EVERY:
 			return
 		order = self.ranking(self.view.marks["reply"])
 		if order[:3] == [self.view.tids[j] for j in self.view.seq[:3]] and self.view.u == 0.0:
