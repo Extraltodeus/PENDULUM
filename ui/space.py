@@ -54,8 +54,9 @@ EL_MIN = 0.08
 EL_MAX = 1.35
 ZOOM_MIN = 0.02
 NEAR = 0.03
-CLOSE = 0.6
-CLOSE_FOCUS = 0.25
+CENTER_FROM = 1.0
+CENTER_FULL = 0.12
+CENTER_FOCUS = 0.45
 ZOOM_MAX = 3.0
 PAN = 2.0
 FLOOR = -1.3
@@ -464,8 +465,11 @@ class SpaceView(QWidget):
 	def hud_at(self, pos):
 		return next((i for r, i in self.hud_segs if r.contains(pos)), None)
 
-	def close_at(self):
-		return CLOSE_FOCUS if self.focused else CLOSE
+	def center_weight(self):
+		start = CENTER_FROM * (CENTER_FOCUS if self.focused else 1.0)
+		full = CENTER_FULL * (CENTER_FOCUS if self.focused else 1.0)
+		x = min(1.0, max(0.0, (start - self.zoom) / max(start - full, 1e-6)))
+		return x * x * (3 - 2 * x)
 
 	def focus(self, v):
 		self.goal = None
@@ -607,14 +611,17 @@ class SpaceView(QWidget):
 			return
 		self.paint_points(p, q, seen)
 		r0 = self.room()
-		close = self.zoom < self.close_at()
-		if close:
-			cand = seen[np.argsort(np.hypot(q[seen, 0] - r0.center().x(), q[seen, 1] - r0.center().y()))][:LABEL_TRY]
-		else:
-			cand = [i for i in seen[np.argsort(q[seen, 2])] if self.edge[i]][:LABEL_TRY]
-		keep = [i for i in self.labelled if i < len(q) and q[i, 2] > NEAR and (close or self.edge[i])] if self.labelled_mode == close else []
+		w = self.center_weight()
+		z = q[seen, 2]
+		depth = (z - z.min()) / max(float(z.max() - z.min()), 1e-6)
+		half = math.hypot(r0.width(), r0.height()) / 2
+		center = np.hypot(q[seen, 0] - r0.center().x(), q[seen, 1] - r0.center().y()) / max(half, 1.0)
+		score = (1 - w) * depth + w * center + (1 - w) * (~self.edge[seen]).astype(np.float32)
+		cand = seen[np.argsort(score)][:LABEL_TRY]
+		best = set(int(i) for i in cand)
+		keep = [i for i in self.labelled if i in best]
 		held = set(keep)
-		cand = keep + [i for i in cand if i not in held]
+		cand = keep + [int(i) for i in cand if int(i) not in held]
 		shown_now = []
 		W, H = self.width(), self.height()
 		grid = np.zeros((H // CELL + 2, W // CELL + 2), dtype=bool)
@@ -637,7 +644,7 @@ class SpaceView(QWidget):
 			n += 1
 			shown_now.append(int(i))
 			p.drawText(QPointF(x, float(q[i, 1]) - 2), s)
-		self.labelled, self.labelled_mode = shown_now, close
+		self.labelled = shown_now
 
 	def paint_points(self, p, q, seen):
 		dpr = self.devicePixelRatioF()
