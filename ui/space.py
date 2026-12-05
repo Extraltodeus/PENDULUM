@@ -2,8 +2,8 @@ import math
 import time
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QToolTip, QVBoxLayout, QWidget
 
 from ui import theme
@@ -12,6 +12,9 @@ from ui.tokens import lever_color
 from ui.widgets import guard_wheel, toggle
 
 LABELS = 40
+LABEL_TRY = 300
+CELL = 6
+FRAME_MS = 33
 HELP = "\n".join([
 	"EMBEDDING SPACE",
 	"",
@@ -123,6 +126,10 @@ class SpaceView(QWidget):
 		self.hud_rect = QRectF()
 		self.hud_tag = ""
 		self.t_last = time.perf_counter()
+		self.frame_ms = FRAME_MS
+		self.cam = None
+		self.cloud_img = None
+		self.widths = {}
 		self.rot_t = QTimer(self)
 		self.rot_t.timeout.connect(self.tick)
 		self.path_hits = []
@@ -231,7 +238,15 @@ class SpaceView(QWidget):
 		X = V @ self.M
 		return np.sign(X) * np.sqrt(np.abs(X))
 
+	def set_fps(self, fps):
+		self.frame_ms = max(8, int(round(1000.0 / max(1, int(fps)))))
+		for tm in (self.anim_t, self.rot_t):
+			if tm.isActive():
+				tm.start(self.frame_ms)
+
 	def camera(self):
+		if self.cam is not None:
+			return self.cam
 		dist = DIST * self.zoom
 		tx, tz = self.pan
 		ty = self.lift
@@ -283,7 +298,7 @@ class SpaceView(QWidget):
 	def start_anim(self):
 		if not self.anim_t.isActive():
 			self.t_anim = time.perf_counter()
-			self.anim_t.start(33)
+			self.anim_t.start(self.frame_ms)
 
 	def animate(self):
 		now = time.perf_counter()
@@ -344,7 +359,7 @@ class SpaceView(QWidget):
 		self.rotate = bool(on)
 		self.t_last = time.perf_counter()
 		if self.rotate:
-			self.rot_t.start(33)
+			self.rot_t.start(self.frame_ms)
 		else:
 			self.rot_t.stop()
 		self.update()
@@ -499,7 +514,15 @@ class SpaceView(QWidget):
 		d = np.linalg.norm((w - wo) / self.scale, axis=1) if len(self.scale) == w.shape[1] else np.linalg.norm(w - wo, axis=1)
 		return d, layers
 
-	def paintEvent(self, _e):
+	def paintEvent(self, e):
+		self.cam = None
+		self.cam = self.camera()
+		try:
+			self.paint(e)
+		finally:
+			self.cam = None
+
+	def paint(self, _e):
 		p = QPainter(self)
 		p.setRenderHint(QPainter.RenderHint.Antialiasing)
 		p.setFont(theme.mono(7.5))
@@ -532,12 +555,17 @@ class SpaceView(QWidget):
 		ends = self.project(np.array([pt for s in segs for pt in s], dtype=np.float32))
 		depth = ends[:, 2]
 		lo, hi = float(depth.min()), float(depth.max())
+		groups = {}
 		for k in range(len(segs)):
 			a, b = ends[2 * k], ends[2 * k + 1]
+			if a[2] <= NEAR or b[2] <= NEAR:
+				continue
 			near = 1.0 - ((a[2] + b[2]) / 2 - lo) / max(hi - lo, 1e-6)
 			edge = k in (0, 1, 2 * GRID_N, 2 * GRID_N + 1)
-			p.setPen(QPen(theme.qc(theme.LINE2 if not edge else theme.HANDLE, int(70 + 120 * near)), 1.0))
-			seg(p, a, b)
+			groups.setdefault((edge, min(3, int(near * 4))), []).append(QLineF(float(a[0]), float(a[1]), float(b[0]), float(b[1])))
+		for (edge, band), lines in groups.items():
+			p.setPen(QPen(theme.qc(theme.HANDLE if edge else theme.LINE2, int(70 + 120 * (band + 0.5) / 4)), 1.0))
+			p.drawLines(lines)
 		o, f = self.project(np.array([[0, 0, 0], [0, FLOOR, 0]], dtype=np.float32))
 		p.setPen(QPen(theme.qc(theme.HANDLE, 140), 1.0, Qt.PenStyle.DotLine))
 		seg(p, o, f)
@@ -573,35 +601,57 @@ class SpaceView(QWidget):
 		seen = np.nonzero(q[:, 2] > NEAR)[0]
 		if not len(seen):
 			return
-		order = seen[np.argsort(-q[seen, 2])]
-		col = QColor(theme.MUTED)
-		near = q[:, 2]
-		lo, hi = float(near[seen].min()), float(near[seen].max())
-		buckets = 4
-		for b in range(buckets):
-			a, z = lo + (hi - lo) * b / buckets, lo + (hi - lo) * (b + 1) / buckets
-			sel = order[(near[order] >= a) & (near[order] <= z)]
-			if not len(sel):
-				continue
-			col.setAlpha(int(200 - 150 * b / (buckets - 1)))
-			p.setPen(QPen(col, 2.0 if b == 0 else 1.6))
-			p.drawPoints(QPolygonF([QPointF(float(q[i, 0]), float(q[i, 1])) for i in sel]))
+		self.paint_points(p, q, seen)
 		r0 = self.room()
 		if self.zoom < self.close_at():
-			cand = seen[np.argsort(np.hypot(q[seen, 0] - r0.center().x(), q[seen, 1] - r0.center().y()))]
+			cand = seen[np.argsort(np.hypot(q[seen, 0] - r0.center().x(), q[seen, 1] - r0.center().y()))][:LABEL_TRY]
 		else:
-			cand = [i for i in seen[np.argsort(q[seen, 2])] if self.edge[i]]
-		taken = []
+			cand = [i for i in seen[np.argsort(q[seen, 2])] if self.edge[i]][:LABEL_TRY]
+		W, H = self.width(), self.height()
+		grid = np.zeros((H // CELL + 2, W // CELL + 2), dtype=bool)
+		n = 0
 		p.setPen(theme.qc(theme.TEXT, 150))
 		for i in cand:
-			if len(taken) >= LABELS:
+			if n >= LABELS:
 				break
 			s = self.strs[i]
-			r = QRectF(q[i, 0] + 3, q[i, 1] - 11, fm.horizontalAdvance(s) + 2, 11)
-			if not self.rect().contains(r.toRect()) or any(r.intersects(t) for t in taken):
+			w = self.widths.get(s)
+			if w is None:
+				w = self.widths[s] = fm.horizontalAdvance(s) + 2
+			x, y = float(q[i, 0]) + 3, float(q[i, 1]) - 11
+			if x < 0 or y < 0 or x + w > W or y + 11 > H:
 				continue
-			taken.append(r)
-			p.drawText(QPointF(r.x(), q[i, 1] - 2), s)
+			c0, c1, r0_, r1 = int(x) // CELL, int(x + w) // CELL + 1, int(y) // CELL, int(y + 11) // CELL + 1
+			if grid[r0_:r1, c0:c1].any():
+				continue
+			grid[r0_:r1, c0:c1] = True
+			n += 1
+			p.drawText(QPointF(x, float(q[i, 1]) - 2), s)
+
+	def paint_points(self, p, q, seen):
+		dpr = self.devicePixelRatioF()
+		W, H = max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr))
+		img = self.cloud_img
+		if img is None or img.width() != W or img.height() != H:
+			img = self.cloud_img = QImage(W, H, QImage.Format.Format_ARGB32_Premultiplied)
+		img.setDevicePixelRatio(dpr)
+		arr = np.ndarray((H, img.bytesPerLine() // 4), dtype=np.uint32, buffer=img.bits())
+		arr[:] = 0
+		order = seen[np.argsort(-q[seen, 2])]
+		z = q[order, 2]
+		lo, hi = float(z.min()), float(z.max())
+		a = (200 - 150 * (z - lo) / max(hi - lo, 1e-6)).astype(np.uint32)
+		c = QColor(theme.MUTED)
+		val = (a << 24) | ((a * c.red() // 255) << 16) | ((a * c.green() // 255) << 8) | (a * c.blue() // 255)
+		size = max(1, int(round(2 * dpr)))
+		xs = np.round(q[order, 0] * dpr - size / 2).astype(np.int64)
+		ys = np.round(q[order, 1] * dpr - size / 2).astype(np.int64)
+		ok = (xs >= 0) & (ys >= 0) & (xs <= W - size) & (ys <= H - size)
+		xs, ys, val = xs[ok], ys[ok], val[ok]
+		for dy in range(size):
+			for dx in range(size):
+				arr[ys + dy, xs + dx] = val
+		p.drawImage(QPointF(0, 0), img)
 
 	def draw_arrow(self, p):
 		d = np.array(self.axis_mix([float(self.doses.get(t, 0.0)) for t in self.tids]), dtype=np.float32)
@@ -628,15 +678,15 @@ class SpaceView(QWidget):
 		q = self.trail_q()
 		if q is None:
 			return
+		front = q[:, 2] > NEAR
 		if self.lines_on:
-			p.setPen(QPen(theme.qc(theme.CYAN, 120), 1.0))
-			for k in range(1, len(q)):
-				seg(p, q[k - 1], q[k])
-		p.setPen(Qt.PenStyle.NoPen)
-		p.setBrush(theme.qc(theme.CYAN, 200))
-		for x, y, z in q:
-			if z > NEAR:
-				p.drawEllipse(QPointF(float(x), float(y)), 2.2, 2.2)
+			p.setPen(QPen(over(theme.qc(theme.CYAN), theme.qc(theme.PANEL), 120 / 255), 1.0))
+			both = front[1:] & front[:-1]
+			p.drawLines([QLineF(float(q[k, 0]), float(q[k, 1]), float(q[k + 1, 0]), float(q[k + 1, 1])) for k in np.nonzero(both)[0]])
+		pen = QPen(theme.qc(theme.CYAN, 200), 4.4)
+		pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+		p.setPen(pen)
+		p.drawPoints(QPolygonF([QPointF(float(x), float(y)) for x, y, _z in q[front]]))
 		k = self.sel_index()
 		p.setBrush(Qt.BrushStyle.NoBrush)
 		if k is not None and k < len(q):
@@ -1000,6 +1050,10 @@ class SpaceView(QWidget):
 		return max(0, min(n - 1, int(pos.x() / max(1.0, self.width()) * n)))
 
 
+def over(c, ground, a):
+	return QColor.fromRgbF(c.redF() * a + ground.redF() * (1 - a), c.greenF() * a + ground.greenF() * (1 - a), c.blueF() * a + ground.blueF() * (1 - a))
+
+
 def vivid(c, gain=HUD_SAT):
 	h, s, v, a = c.getHsvF()
 	if h < 0:
@@ -1250,16 +1304,27 @@ class SpaceBox(QWidget):
 			self.apply_auto()
 		self.changed.emit()
 
+	def place_order(self, order):
+		n = len(order)
+		if n < 3:
+			return
+		u = self.view.u if len(self.view.seq) == n else 0.0
+		k = int(math.floor(u)) % n
+		now = [self.view.tids[self.view.seq[(k + a) % n]] for a in range(3)] if len(self.view.seq) == n else []
+		if set(now) == set(order[:3]):
+			return
+		turned = order[-k:] + order[:-k] if k else list(order)
+		self.order = turned
+		self.picked_axes = turned[:3]
+		self.u0 = u
+		self.fill_combos()
+
 	def apply_auto(self):
 		if not self.view.tids:
 			return
-		order = self.ranking()
-		if order != self.order:
-			self.u0 = 0.0
-		self.order = order
-		self.picked_axes = self.order[:3]
-		self.fill_combos()
-		self.set_note(("axes set on " if self.view.marks else "no profile yet: axes set on the active levers, ") + ", ".join(self.names.get(t, t) for t in self.picked_axes))
+		r = self.ranking()
+		self.place_order(r)
+		self.set_note(("axes set on " if self.view.marks else "no profile yet: axes set on the active levers, ") + ", ".join(self.names.get(x, x) for x in r[:3]))
 		self.changed.emit()
 
 	def set_model(self, d):
@@ -1343,13 +1408,7 @@ class SpaceBox(QWidget):
 		self.view.marks["reply"] = {"v": self.reply.tolist(), "top": (sp.get("top") or {}).get("str", [[]])[-1] if sp.get("top") else []}
 		if not self.view.follow_on or i % FOLLOW_EVERY:
 			return
-		order = self.ranking(self.view.marks["reply"])
-		if set(order[:3]) == set(self.view.tids[j] for j in self.view.seq[:3]) and self.view.u == 0.0:
-			return
-		self.order = order
-		self.picked_axes = order[:3]
-		self.u0 = 0.0
-		self.fill_combos()
+		self.place_order(self.ranking(self.view.marks["reply"]))
 
 	def ask_compare(self):
 		k = self.view.sel_index()

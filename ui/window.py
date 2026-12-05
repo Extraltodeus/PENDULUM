@@ -1050,6 +1050,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.iris.max_concepts = int(self.prefs.get("concepts", 6))
 		self.iris.ov_dirty = True
 		self.iris.set_fps(int(self.prefs.get("fps_busy", 30)) if self.busy else int(self.prefs.get("fps_idle", 60)))
+		self.space.view.set_fps(int(self.prefs.get("fps_busy", 30)) if self.busy else int(self.prefs.get("fps_idle", 60)))
 		if theme.ACCENT != old or theme.STYLE_NAME != old_style:
 			self.restyle(old)
 		elif self.prefs.get("concept_count", 120) != getattr(self, "_concept_count", None):
@@ -3520,6 +3521,7 @@ class MainWindow(Frameless, QMainWindow):
 				SFX.play("boot" if prev == "load" else ("sync" if sub == "TARGETS REACHED" else "ready"))
 			self.planner.pause(self.busy == "load")
 			self.iris.set_fps(int(self.prefs.get("fps_busy", 30)) if self.busy else int(self.prefs.get("fps_idle", 60)))
+			self.space.view.set_fps(int(self.prefs.get("fps_busy", 30)) if self.busy else int(self.prefs.get("fps_idle", 60)))
 			if self.goals_dlg is not None:
 				self.goals_dlg.set_busy(str(self.busy or "").startswith("goal_"))
 			label = {"build": "BUILDING", "mix": "MIXING", "layers": "APPLYING", "layout": "PLACING", "judge": "JUDGING", "align": "ALIGNING", "calibrate": "CALIBRATING", "load": "LOADING", "unload": "UNLOADING", "chat": "LIVE", "profile": "PROFILING", "measure": "MEASURING", "levers": "APPLYING", "map": "MAPPING", "export": "EXPORTING", "goal_check": "CHECKING", "goal_align": "ALIGNING", "goal_optimize": "TRAINING", "goal_reuse": "MEASURING", "recalibrate": "CALIBRATING", "trait_edit": "SAVING", "add_trait": "BUILDING", "apply_settings": "APPLYING", "system": "APPLYING", "active": "APPLYING", "exempt": "APPLYING", "rebuild": "REBUILDING", "drop": "APPLYING"}.get(self.busy, (self.busy or "").upper())
