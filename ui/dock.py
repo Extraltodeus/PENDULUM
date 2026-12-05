@@ -479,6 +479,10 @@ class Dock(QObject):
 			return False
 		return not self.panels[key].isHidden()
 
+	def own_shown(self, key):
+		fw = self.floats.get(key)
+		return not (fw if fw is not None else self.panels[key]).isHidden()
+
 	def hide_window(self, key):
 		w = self.windows.get(key)
 		if w is None or w.isHidden():
@@ -528,7 +532,7 @@ class Dock(QObject):
 		return QRect(b.mapTo(self.host_win(self.host_of(name)), QPoint(0, 0)), b.size())
 
 	def row_empty(self, name):
-		return not any(self.is_shown(k) for s in self.slots[name] for k in T.leaves(s))
+		return not any(self.own_shown(k) for s in self.slots[name] for k in T.leaves(s))
 
 	def main_rect(self):
 		a = self.col_area if self.col_area is not None else self.area
@@ -1220,7 +1224,7 @@ class Dock(QObject):
 
 	def sync_boxes(self):
 		for name, box in self.boxes.items():
-			on = any(self.is_shown(k) for s in self.slots[name] for k in T.leaves(s))
+			on = any(self.own_shown(k) for s in self.slots[name] for k in T.leaves(s))
 			if box is not None and on == box.isHidden():
 				box.setVisible(on)
 		for w in self.windows.values():
@@ -1450,7 +1454,7 @@ class Dock(QObject):
 		for k, w in self.windows.items():
 			g = w.normal_geom or w.geometry()
 			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "maxed": w.maxed(), "hidden": w.isHidden(), "name": w.label_name, "heights": w.split.sizes()})
-		return {"v": 2, "windows": wins, "window_names": {k: v for k, v in self.window_names.items() if v}, "rows": {name: [T.leaves(s) for s in slots] for name, slots in self.slots.items()}, "trees": {name: T.copy(slots) for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.is_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if k in self.stacks}, "sizes": {**self.sizes, **sizes}}
+		return {"v": 2, "windows": wins, "window_names": {k: v for k, v in self.window_names.items() if v}, "rows": {name: [T.leaves(s) for s in slots] for name, slots in self.slots.items()}, "trees": {name: T.copy(slots) for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.own_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if k in self.stacks}, "sizes": {**self.sizes, **sizes}}
 
 	def load(self, d):
 		if not isinstance(d, dict) or not isinstance(d.get("rows"), dict):
@@ -1501,6 +1505,10 @@ class Dock(QObject):
 		for name, v in self.default_sizes.items():
 			self.sizes.setdefault(name, list(v))
 		hidden = set(d.get("hidden") or []) | {k for k in fresh if self.defs[k].get("hidden")}
+		for key in hide:
+			inside = {k for name, _sp, _box in self.windows[key].rows for s in rows.get(name, []) for k in T.leaves(s)}
+			if inside and inside <= hidden:
+				hidden -= inside
 		self.layout_all()
 		for k, p in self.panels.items():
 			if k not in floating:
