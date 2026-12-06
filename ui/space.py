@@ -70,8 +70,10 @@ PLAY_MS = 40
 PLAY_STEP = 0.01
 TIP_MAP = "MAP: every word of the model placed by what it is close to (UMAP of the model's output words)\nclose points = words the model treats alike, far apart = unrelated\na layer of the path and a marker stand on one of their top words: the one closest to the others, weighted by their odds\nREPLY stands on the word of the last token read\ndrawn once per model (a few seconds on the GPU; a rougher map in 2 to 3 min on the CPU when the GPU is full, redrawn on the GPU at the next MAP when it has room), then kept\noff: back to the lever axes, as you left them"
 MAP_HIDE = 1e9
-TIP_COLOR = "COLOUR: the words tinted by one lever, its + side in the + colour, its − side in the − colour, the stronger the brighter\nits poles are drawn bold on the map (as the poles of the levers you use)\nNO COLOUR: plain grey words"
+TIP_COLOR = "COLOUR: the words tinted by one lever, its + side in the + colour, its − side in the − colour, the stronger the brighter\nits poles are drawn bold on the map (as the poles of the levers you use)\nALL LEVERS: each word in the colour of the lever that marks it the most (each lever measured against its own spread), its + side bright, its − side darker\nNO COLOUR: plain grey words"
 COLOR_GAMMA = 0.5
+ALL = "*all*"
+ALL_DARK = 0.45
 COLOR_PCT = 90
 COLOR_DIM = 0.45
 COLOR_BIG = 0.5
@@ -839,6 +841,8 @@ class SpaceView(QWidget):
 		c = QColor(theme.MUTED)
 		base = np.array([c.red(), c.green(), c.blue()], dtype=np.float32)
 		t = self.color_tid
+		if self.map_live() and t == ALL and self.tids:
+			return self.all_rgb(order, base)
 		if not (self.map_live() and t in self.tids):
 			return tuple(np.full(len(order), int(x), dtype=np.uint32) for x in base) + (None,)
 		j = self.tids.index(t)
@@ -849,6 +853,23 @@ class SpaceView(QWidget):
 		w = np.abs(x) ** COLOR_GAMMA
 		pc, mc = vivid(QColor(theme.PLUS)), vivid(QColor(theme.MINUS))
 		tip = np.where(x[:, None] >= 0, np.array([pc.red(), pc.green(), pc.blue()], dtype=np.float32), np.array([mc.red(), mc.green(), mc.blue()], dtype=np.float32))
+		rgb = (base * (1 - w[:, None]) + tip * w[:, None]).clip(0, 255).astype(np.uint32)
+		return rgb[:, 0], rgb[:, 1], rgb[:, 2], w
+
+	def all_rgb(self, order, base):
+		L = len(self.tids)
+		key = (self.cloud_ver, len(self.S), ALL)
+		if getattr(self, "color_ref", (None, 0))[0] != key:
+			self.color_ref = (key, np.maximum(np.percentile(np.abs(self.S[:, :L]), COLOR_PCT, axis=0), 1e-6))
+		X = np.clip(self.S[order, :L] / self.color_ref[1], -1.0, 1.0)
+		j = np.abs(X).argmax(1)
+		x = X[np.arange(len(order)), j]
+		w = np.abs(x) ** COLOR_GAMMA
+		bg = QColor(theme.BG)
+		dark = np.array([bg.red(), bg.green(), bg.blue()], dtype=np.float32)
+		pal = np.array([[c.red(), c.green(), c.blue()] for c in (vivid(QColor(self.colors.get(tid, QColor(theme.MUTED)))) for tid in self.tids)], dtype=np.float32)
+		tip = pal[j]
+		tip = np.where(x[:, None] >= 0, tip, tip * (1 - ALL_DARK) + dark * ALL_DARK)
 		rgb = (base * (1 - w[:, None]) + tip * w[:, None]).clip(0, 255).astype(np.uint32)
 		return rgb[:, 0], rgb[:, 1], rgb[:, 2], w
 
@@ -1611,10 +1632,11 @@ class SpaceBox(QWidget):
 		c.blockSignals(True)
 		c.clear()
 		c.addItem("NO COLOUR", None)
+		c.addItem("COLOUR · ALL LEVERS", ALL)
 		for t in self.listed():
 			c.addItem("COLOUR · " + self.names.get(t, t).upper(), t)
 		self.item_colors(c)
-		c.setCurrentIndex(max(0, c.findData(self.view.color_tid)) if self.view.color_tid in self.view.tids else 0)
+		c.setCurrentIndex(max(0, c.findData(self.view.color_tid)) if self.view.color_tid in self.view.tids or self.view.color_tid == ALL else 0)
 		self.tint(c, self.view.colors.get(self.view.color_tid) if self.view.color_tid in self.view.tids else None)
 		c.blockSignals(False)
 
