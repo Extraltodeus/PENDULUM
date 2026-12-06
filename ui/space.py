@@ -77,7 +77,7 @@ ALL_DARK = 0.45
 COLOR_PCT = 90
 COLOR_DIM = 0.45
 COLOR_BIG = 0.5
-REGION_ALPHA = 120
+REGION_ALPHA = 215
 TIP_LINES = "LINES: the reply's tokens joined in the order they were written\noff: the tokens as points only (still clickable)"
 
 
