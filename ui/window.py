@@ -137,6 +137,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
 		self.ui = _load_ui()
 		self.prefs = {**PREF_DEFAULTS, **(self.ui.get("prefs") or {})}
+		if "scope_style" not in (self.ui.get("prefs") or {}) and self.ui.get("scope"):
+			self.prefs.update(SC.legacy(self.ui.get("scope")))
 		if "sync_strip" not in (self.ui.get("prefs") or {}):
 			self.prefs["sync_strip"] = self.prefs.get("sync_place") == "levers"
 		if "auto_measure" not in (self.ui.get("prefs") or {}):
@@ -452,7 +454,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.space_panel.body.addWidget(self.space)
 		self.scope_panel = Panel("LEVER SCOPE")
 		self.scope = SC.ScopeView()
-		self.scope.load_state(self.ui.get("scope"))
+		self.scope.load_state(SC.opts_from(self.prefs))
 		self.scope.changed.connect(self.keep_scope)
 		self.scope_panel.body.addWidget(self.scope)
 		self.windows_panel = Panel("WINDOWS")
@@ -722,8 +724,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.worker.light("space_model", lambda s: s.space_model(), "embedding space: where the model sits")
 
 	def keep_scope(self):
-		self.ui["scope"] = self.scope.state()
-		self.save_ui()
+		self.prefs.update(SC.prefs_from(self.scope.state()))
+		self.save_sync_prefs()
 
 	def feed_scope(self):
 		if not self.snap.get("loaded"):
@@ -1113,6 +1115,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.sync_view.set_fps(*fps)
 		self.sync_band.set_fps(*fps)
 		self.scope.set_fps(*fps)
+		if SC.opts_from(self.prefs) != self.scope.state():
+			self.scope.load_state(SC.opts_from(self.prefs))
 
 	def save_sync_prefs(self):
 		self.ui["prefs"] = dict(self.prefs)

@@ -4,14 +4,38 @@ import time
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QMenu, QToolTip, QWidget
+from PySide6.QtWidgets import QMenu, QWidget
 
 from ui import eva, theme
 from ui.sync import polyline
 
 STYLES = (("bands", "BANDS"), ("tube", "TUBES"), ("round", "ROUND TUBES"))
-DEFAULTS = {"style": "bands", "push": True, "sign": True, "glow": True, "colors": "eva", "width": 90}
-WIDTHS = (60, 75, 90, 110, 130, 160, 200, 250)
+DEFAULTS = {"style": "bands", "push": True, "sign": True, "glow": True, "theme": False, "size": 100}
+SIZES = (50, 75, 100, 125, 150, 200, 250)
+BASE_COL = 90
+
+
+def opts_from(prefs):
+	return {k: prefs.get("scope_" + k, v) for k, v in DEFAULTS.items()}
+
+
+def prefs_from(opts):
+	return {"scope_" + k: v for k, v in opts.items()}
+
+
+def legacy(st):
+	st = st if isinstance(st, dict) else {}
+	out = {}
+	if "style" in st:
+		out["style"] = st["style"]
+	for k in ("push", "sign", "glow"):
+		if k in st:
+			out[k] = bool(st[k])
+	if "colors" in st:
+		out["theme"] = st["colors"] == "theme"
+	if st.get("width"):
+		out["size"] = int(round(int(st["width"]) / BASE_COL * 100))
+	return prefs_from(out)
 LANE = 16
 MAX_COL = 24
 RULER = 30
@@ -41,20 +65,17 @@ def plan(L, applied, push_by, names, base, cur, ref):
 		return [], False
 	active = sorted((t for t, v in applied.items() if abs(v) > 1e-6), key=lambda t: -float(spread(push_by.get(t), L).sum()))
 	cols = []
-	if active:
-		cd, rd = deltas(cur), deltas(ref)
-		for t in active:
-			pu = spread(push_by.get(t), L)
-			if t in cd and t in rd and len(cd[t]) == L and len(rd[t]) == L:
-				cols.append({"id": t, "kind": "profile", "effect": cd[t] - rd[t], "push": pu})
-			else:
-				cols.append({"id": t, "kind": "push", "effect": pu * (1.0 if applied[t] >= 0 else -1.0), "push": pu})
-	else:
-		bd = deltas(base)
-		value = {t["id"]: abs(float(t.get("value", 0.0))) for t in (base or {}).get("traits") or []}
-		for t in sorted(bd, key=lambda t: -value.get(t, 0.0)):
-			if len(bd[t]) == L:
-				cols.append({"id": t, "kind": "model", "effect": bd[t], "push": None})
+	cd, rd, bd = deltas(cur), deltas(ref), deltas(base)
+	for t in active:
+		pu = spread(push_by.get(t), L)
+		if t in cd and t in rd and len(cd[t]) == L and len(rd[t]) == L:
+			cols.append({"id": t, "kind": "profile", "effect": cd[t] - rd[t], "push": pu, "auto": False})
+		else:
+			cols.append({"id": t, "kind": "push", "effect": pu * (1.0 if applied[t] >= 0 else -1.0), "push": pu, "auto": False})
+	value = {t["id"]: abs(float(t.get("value", 0.0))) for t in (base or {}).get("traits") or []}
+	for t in sorted(bd, key=lambda t: -value.get(t, 0.0)):
+		if t not in active and len(bd[t]) == L:
+			cols.append({"id": t, "kind": "model", "effect": bd[t], "push": None, "auto": True})
 	for kind in KINDS:
 		got = [np.abs(c["effect"]) for c in cols if c["kind"] == kind]
 		top = max([float(g.max()) for g in got] or [0.0])
@@ -98,7 +119,7 @@ class ScopeView(QWidget):
 		self.opts = {k: type(v)(st[k]) if st.get(k) is not None else v for k, v in DEFAULTS.items()}
 		if self.opts["style"] not in dict(STYLES):
 			self.opts["style"] = DEFAULTS["style"]
-		self.opts["width"] = max(WIDTHS[0], min(WIDTHS[-1], int(self.opts["width"])))
+		self.opts["size"] = max(SIZES[0], min(SIZES[-1], int(self.opts["size"])))
 		self.bg_key = None
 		self.update()
 
@@ -133,7 +154,7 @@ class ScopeView(QWidget):
 		self.wake()
 
 	def room(self):
-		return max(1, min(MAX_COL, int((self.width() - RULER - 8) // self.opts["width"])))
+		return max(1, min(MAX_COL, int((self.width() - RULER - 8) // (BASE_COL * self.opts["size"] / 100))))
 
 	def columns(self):
 		return self.cols[:self.room()]
@@ -184,12 +205,13 @@ class ScopeView(QWidget):
 		self.bg_key = None
 
 	def colors(self):
-		if self.opts["colors"] == "theme":
+		if self.opts["theme"]:
 			return {"trace": theme.COOL, "band": theme.ACCENT, "label": theme.ACCENT2}
 		return {"trace": theme.PHOSPHOR, "band": theme.ALARM, "label": theme.AMBER}
 
 	def geometry_(self, n):
-		return float(self.opts["width"]), TOP + 6, self.height() - FOOT - 6
+		n = max(1, min(n, self.room()))
+		return (self.width() - RULER - 8) / n, TOP + 6, self.height() - FOOT - 6
 
 	def tube_rect(self, k, cw, y0, y1):
 		x0 = RULER + 4 + k * cw
@@ -225,14 +247,14 @@ class ScopeView(QWidget):
 
 	def background(self, cols):
 		w, h, dpr = self.width(), self.height(), self.devicePixelRatioF()
-		key = (w, h, dpr, theme.ACCENT, theme.COOL, theme.BG, theme.nerv(), tuple(sorted(self.opts.items())), self.auto, self.L, tuple((c["id"], c["name"], None if c["push"] is None else tuple(np.round(c["push"], 2))) for c in cols))
+		key = (w, h, dpr, theme.ACCENT, theme.COOL, theme.BG, theme.nerv(), tuple(sorted(self.opts.items())), self.L, tuple((c["id"], c["name"], c["auto"], None if c["push"] is None else tuple(np.round(c["push"], 2))) for c in cols))
 		if key == self.bg_key and self.bg is not None:
 			return self.bg
 		self.bg_key = key
-		self.bg = eva.bake(("scope",) + key, w, h, dpr, lambda p: self.draw_back(p, cols, self.auto))
+		self.bg = eva.bake(("scope",) + key, w, h, dpr, lambda p: self.draw_back(p, cols))
 		return self.bg
 
-	def draw_back(self, p, ids, auto):
+	def draw_back(self, p, ids):
 		c = self.colors()
 		w, h = self.width(), self.height()
 		p.fillRect(QRectF(0, 0, w, h), QColor(theme.BG))
@@ -269,8 +291,8 @@ class ScopeView(QWidget):
 				p.setPen(QPen(band, 1))
 				p.setBrush(Qt.BrushStyle.NoBrush)
 				p.drawPath(self.shape(r.adjusted(0.5, 0.5, -0.5, -0.5)))
-			name = col["name"] + ("  · AUTO" if auto else "")
-			lab.setAlpha(150 if auto else 255)
+			name = col["name"] + ("  · AUTO" if col["auto"] else "")
+			lab.setAlpha(150 if col["auto"] else 255)
 			p.save()
 			p.translate(self.lane_x(k, cw, y0, y1), y0)
 			p.rotate(90)
@@ -371,7 +393,7 @@ class ScopeView(QWidget):
 			p.setPen(QColor(theme.PLUS if v >= 0 else theme.MINUS))
 			p.drawText(QPointF(RULER + 6 + k * cw, self.height() - 6), f"{v:+.2f}")
 		p.setPen(lab)
-		p.drawText(QPointF(RULER, 13), eva.elide(fn, f"LAYER {int(round(hl))}" + ("   · NO ACTIVE LEVER: TRAITS FURTHEST FROM NEUTRAL" if self.auto else ""), max(0, self.width() - RULER - 4)))
+		p.drawText(QPointF(RULER, 13), eva.elide(fn, f"LAYER {int(round(hl))}" + ("   · NO ACTIVE LEVER: TRAITS FURTHEST FROM NEUTRAL" if self.auto else "   · AUTO = TRAITS FURTHEST FROM NEUTRAL" if any(c["auto"] for c in cols) else ""), max(0, self.width() - RULER - 4)))
 
 	def at_pos(self, pos):
 		cols = self.columns()
@@ -385,23 +407,11 @@ class ScopeView(QWidget):
 		return (cols[k] if 0 <= k < len(cols) else None), l
 
 	def mouseMoveEvent(self, e):
-		hit = self.at_pos(e.position())
-		self.hover = hit
-		if hit and hit[0]:
-			col, l = hit
-			v = float(col["effect"][l])
-			lines = [col["name"] + (" · no active lever, this trait is among those furthest from neutral" if self.auto else ""), f"layer {l} · effect {v:+.2f} (1 = the strongest shown)", KINDS[col["kind"]]]
-			if col["raw_push"] is not None:
-				lines.append(f"push at this layer {float(col['raw_push'][l]):.3f}")
-			lines.append("agitation = strength of the effect, drift = its sign · nothing is read while a reply is written · right-click: options")
-			QToolTip.showText(e.globalPosition().toPoint(), "\n".join(lines), self)
-		else:
-			QToolTip.hideText()
+		self.hover = self.at_pos(e.position())
 		self.update()
 
 	def leaveEvent(self, e):
 		self.hover = None
-		QToolTip.hideText()
 		self.update()
 
 	def contextMenuEvent(self, e):
@@ -417,16 +427,16 @@ class ScopeView(QWidget):
 			a = QAction(label, menu, checkable=True, checked=bool(self.opts[key]))
 			a.triggered.connect(lambda on, k=key: self.set_opt(k, bool(on)))
 			menu.addAction(a)
-		a = QAction("COLOURS FROM THE THEME", menu, checkable=True, checked=self.opts["colors"] == "theme")
-		a.triggered.connect(lambda on: self.set_opt("colors", "theme" if on else "eva"))
+		a = QAction("COLOURS FROM THE THEME", menu, checkable=True, checked=bool(self.opts["theme"]))
+		a.triggered.connect(lambda on: self.set_opt("theme", bool(on)))
 		menu.addAction(a)
-		sub = menu.addMenu("COLUMN WIDTH")
+		sub = menu.addMenu("COLUMN SIZE")
 		g2 = QActionGroup(sub)
-		for n in WIDTHS:
-			a = QAction(f"{n} PX", sub, checkable=True, checked=self.opts["width"] == n)
-			a.triggered.connect(lambda _c=False, n=n: self.set_opt("width", n))
+		for n in SIZES:
+			a = QAction(f"{n} %", sub, checkable=True, checked=self.opts["size"] == n)
+			a.triggered.connect(lambda _c=False, n=n: self.set_opt("size", n))
 			g2.addAction(a)
 			sub.addAction(a)
-		sub.setToolTipsVisible(True)
-		sub.setToolTip("the panel shows as many levers as columns of this width fit in it")
+		menu.addSeparator()
+		menu.addAction("the same settings are in ⚙ SETTINGS → STYLE · SYNC DISPLAY").setEnabled(False)
 		menu.exec(e.globalPos())
