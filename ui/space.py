@@ -35,6 +35,7 @@ HUD_SEG = 34
 HUD_SAT = 1.3
 SPIN = 0.035
 MARKS = ("neutral", "model", "now")
+MEMO_MAX = 4000
 EASE = 6.0
 LIN_RATE = 0.85
 CAM_RATE = 1.2
@@ -151,6 +152,8 @@ class SpaceView(QWidget):
 		self.t_last = time.perf_counter()
 		self.frame_ms = FRAME_MS
 		self.cam = None
+		self.painting = False
+		self.memo_geo, self.memo_box = None, {}
 		self.cloud_img = None
 		self.back_img = None
 		self.back_key = None
@@ -480,25 +483,33 @@ class SpaceView(QWidget):
 		return next((k for k, r in self.chips.items() if r.contains(pos)), None)
 
 	def draw_chips(self, p):
+		key = (self.rotate, self.track, self.chip_hover, self.width(), self.room().bottom(), p.font().key(), theme.ACCENT, theme.ACCENT2, theme.LINE2, theme.PANEL2, theme.MUTED)
+		c = getattr(self, "chip_cache", None)
+		if c is None or c[0] != key:
+			c = self.chip_cache = (key, self.chip_plan(p))
+		self.chips = {k: QRectF(r) for k, r, _pen, _brush, _tc, _text in c[1]}
+		for _k, r, pen, brush, tc, text in c[1]:
+			p.setPen(pen)
+			p.setBrush(brush)
+			p.drawRect(r)
+			p.setBrush(Qt.BrushStyle.NoBrush)
+			p.setPen(tc)
+			p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+
+	def chip_plan(self, p):
 		fm = p.fontMetrics()
 		items = [("help", "?"), ("reset", "⌖ RESET"), ("rotate", "⟳ ROTATE" if self.rotate else "❚❚ ROTATE"), ("center", "◎ CENTER"), ("track", "◉ TRACK" if self.track else "○ TRACK")]
 		x = self.width() - 8.0
 		y = self.room().bottom() - 26.0
-		self.chips = {}
+		out = []
 		for key, text in items:
 			w = fm.horizontalAdvance(text) + 16
 			x -= w
-			r = QRectF(x, y, w, 20)
-			self.chips[key] = r
 			hot = key == self.chip_hover
 			on = (key == "rotate" and self.rotate) or (key == "track" and self.track)
-			p.setPen(QPen(theme.qc(theme.ACCENT if hot else (theme.ACCENT2 if on else theme.LINE2), 220 if hot else 160), 1))
-			p.setBrush(theme.qc(theme.PANEL2, 200))
-			p.drawRect(r)
-			p.setBrush(Qt.BrushStyle.NoBrush)
-			p.setPen(theme.qc(theme.ACCENT2 if hot or on else theme.MUTED))
-			p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+			out.append((key, QRectF(x, y, w, 20), QPen(theme.qc(theme.ACCENT if hot else (theme.ACCENT2 if on else theme.LINE2), 220 if hot else 160), 1), theme.qc(theme.PANEL2, 200), theme.qc(theme.ACCENT2 if hot or on else theme.MUTED), text))
 			x -= 6
+		return out
 
 	def draw_hud(self, p):
 		self.hud_segs, self.hud_rect = [], QRectF()
@@ -508,14 +519,25 @@ class SpaceView(QWidget):
 			return
 		if n < 3 or len(self.blend) < 3:
 			return
-		fm = p.fontMetrics()
-		seg = max(8.0, min(HUD_SEG, min(self.width() * 0.55, 380.0) / n))
-		k = int(math.floor(self.u)) % n
 		if self.hud_auto:
 			src = "REPLY" if time.perf_counter() - self.reply_t < 2.0 else "NOW" if "now" in self.marks else "MODEL" if "model" in self.marks else "ACTIVE LEVERS"
 			tag = f"AUTO · {src}"
 		else:
 			tag = self.hud_tag
+		marks = tuple((k, tuple(self.marks[k]["v"])) for k in ("model", "now") if self.marks.get(k))
+		key = (tag, tuple(self.seq), self.u, tuple(self.blend), tuple(self.tids), tuple(self.names.items()), tuple((t, c.name()) for t, c in self.colors.items()), marks, self.M.shape, self.M.tobytes(), self.width(), p.font().key(), theme.MUTED, theme.ACCENT, theme.TEXT, theme.LINE2, theme.PANEL)
+		c = getattr(self, "hud_cache", None)
+		if c is None or c[0] != key:
+			c = self.hud_cache = (key, *self.hud_plan(p, tag))
+		_key, run, segs, rect, geo = c
+		self.hud_segs, self.hud_rect, self.hud_geo = list(segs), QRectF(rect), geo
+		run(p)
+
+	def hud_plan(self, p, tag):
+		n = len(self.seq)
+		fm = p.fontMetrics()
+		seg = max(8.0, min(HUD_SEG, min(self.width() * 0.55, 380.0) / n))
+		k = int(math.floor(self.u)) % n
 		head = f"LEVERS {k + 1}–{(k + 2) % n + 1} OF {n}" + (f" · {tag}" if tag else "")
 		lines = [(head, QColor(theme.MUTED))]
 		for a in range(3):
@@ -526,34 +548,46 @@ class SpaceView(QWidget):
 				c = np.asarray(m["v"], dtype=np.float32) @ self.M
 				lines.append((f"{key.upper():<6} " + "  ".join(f"{'XYZ'[a]} {c[a]:+.2f}" for a in range(3)), QColor(theme.ACCENT if key == "now" else theme.TEXT)))
 		x0, y0 = 8.0, 8.0
-		self.hud_geo = (x0, seg, n)
+		geo = (x0, seg, n)
 		w = max(n * seg, max(fm.horizontalAdvance(s) for s, _c in lines)) + 12
 		h = 14 + 10 + 13 * len(lines) + 4
-		self.hud_rect = QRectF(x0 - 4, y0 - 4, w, h)
-		p.setPen(QPen(theme.qc(theme.LINE2, 160), 1))
-		p.setBrush(theme.qc(theme.PANEL, 190))
-		p.drawRect(self.hud_rect)
-		p.setBrush(Qt.BrushStyle.NoBrush)
-		p.setPen(lines[0][1])
-		p.drawText(QPointF(x0, y0 + 9), lines[0][0])
+		rect = QRectF(x0 - 4, y0 - 4, w, h)
+		box_pen, box_brush = QPen(theme.qc(theme.LINE2, 160), 1), theme.qc(theme.PANEL, 190)
+		head_at = QPointF(x0, y0 + 9)
 		ys = y0 + 14
+		fills, segs = [], []
 		for i, j in enumerate(self.seq):
 			r = QRectF(x0 + i * seg, ys, seg - 2, 7)
 			inside = (i - self.u) % n < 3 or (i + 1 - self.u) % n < 1
 			col = vivid(QColor(self.colors.get(self.tids[j], QColor(theme.MUTED))))
 			col.setAlpha(230 if inside else 70)
-			p.fillRect(r, col)
-			self.hud_segs.append((r.adjusted(0, -3, 0, 3), i))
-		p.setPen(QPen(theme.qc(theme.ACCENT), 1.2))
+			fills.append((r, col))
+			segs.append((r.adjusted(0, -3, 0, 3), i))
+		frame_pen = QPen(theme.qc(theme.ACCENT), 1.2)
 		start = self.u * seg
-		for a, b in ((start, min(start + 3 * seg, n * seg)), (0.0, max(0.0, start + 3 * seg - n * seg))):
-			if b - a > 0.5:
-				p.drawRect(QRectF(x0 + a - 1, ys - 2, b - a, 11))
+		frames = [QRectF(x0 + a - 1, ys - 2, b - a, 11) for a, b in ((start, min(start + 3 * seg, n * seg)), (0.0, max(0.0, start + 3 * seg - n * seg))) if b - a > 0.5]
+		texts = []
 		y = ys + 10 + 12
 		for s, c in lines[1:]:
-			p.setPen(c)
-			p.drawText(QPointF(x0, y), s)
+			texts.append((c, QPointF(x0, y), s))
 			y += 13
+
+		def run(q):
+			q.setPen(box_pen)
+			q.setBrush(box_brush)
+			q.drawRect(rect)
+			q.setBrush(Qt.BrushStyle.NoBrush)
+			q.setPen(lines[0][1])
+			q.drawText(head_at, lines[0][0])
+			for r, col in fills:
+				q.fillRect(r, col)
+			q.setPen(frame_pen)
+			for r in frames:
+				q.drawRect(r)
+			for c, at, s in texts:
+				q.setPen(c)
+				q.drawText(at, s)
+		return run, segs, rect, geo
 
 	def draw_map_hud(self, p):
 		fm = p.fontMetrics()
@@ -652,13 +686,32 @@ class SpaceView(QWidget):
 		d = np.linalg.norm((w - wo) / self.view_scale(), axis=1) if len(self.scale) == w.shape[1] else np.linalg.norm(w - wo, axis=1)
 		return d, layers
 
+	def geo_key(self):
+		r = self.room()
+		return (self.az, self.el, self.zoom, tuple(self.pan), self.lift, self.M.shape, self.M.tobytes(), r.width(), r.height())
+
+	def memo(self, key, fn):
+		if not self.painting:
+			return fn()
+		box = self.memo_box
+		if key not in box:
+			if len(box) > MEMO_MAX:
+				box.clear()
+			box[key] = fn()
+		return box[key]
+
 	def paintEvent(self, e):
 		self.cam = None
+		geo = self.geo_key()
+		if getattr(self, "memo_geo", None) != geo:
+			self.memo_geo, self.memo_box = geo, {}
 		self.cam = self.camera()
+		self.painting = True
 		try:
 			self.paint(e)
 		finally:
 			self.cam = None
+			self.painting = False
 
 	def paint(self, _e):
 		p = QPainter(self)
@@ -735,6 +788,13 @@ class SpaceView(QWidget):
 
 	def drop(self, p, v, color):
 		a, b = self.project(np.array([v, [v[0], FLOOR, v[2]]], dtype=np.float32))
+		self.drop_at(p, a, b, color)
+
+	def drop_full(self, p, v, color):
+		a, b = self.memo(("drop", tuple(v)), lambda: self.project(np.array([w := self.to3([v])[0], [w[0], FLOOR, w[2]]], dtype=np.float32)))
+		self.drop_at(p, a, b, color)
+
+	def drop_at(self, p, a, b, color):
 		p.setPen(QPen(color, 1.0, Qt.PenStyle.DotLine))
 		seg(p, a, b)
 		p.drawEllipse(QPointF(b[0], b[1]), 2.5, 1.2)
@@ -1005,18 +1065,29 @@ class SpaceView(QWidget):
 		p.setBrush(Qt.BrushStyle.NoBrush)
 		if k is not None and k < len(q):
 			pts = self.trail_pts()[0]
-			self.drop(p, self.to3([pts[k]])[0], theme.qc(theme.CYAN, 160))
+			self.drop_full(p, pts[k], theme.qc(theme.CYAN, 160))
 			p.setPen(QPen(theme.qc(theme.CYAN), 1.4))
 			p.drawEllipse(QPointF(float(q[k, 0]), float(q[k, 1])), 6, 6)
 			p.drawText(QPointF(float(q[k, 0]) + 8, float(q[k, 1]) + 12), shown(self.trail[k]["str"]))
 
+	def path_pens(self, color, width, n):
+		box = self.__dict__.setdefault("pen_box", {})
+		key = (QColor(color).rgba(), width, n)
+		if key not in box:
+			pens = []
+			for k in range(1, n):
+				c = QColor(color)
+				c.setAlpha(int(60 + 195 * k / max(1, n - 1)))
+				pens.append(QPen(c, width))
+			box[key] = pens
+		return box[key]
+
 	def draw_path(self, p, V, layers, color, width, marks):
-		q = self.project(self.to3(V))
+		A = np.asarray(V, dtype=np.float32)
+		q = self.memo(("path", A.shape, A.tobytes()), lambda: self.project(self.to3(V)))
 		n = len(q)
-		for k in range(1, n):
-			c = QColor(color)
-			c.setAlpha(int(60 + 195 * k / max(1, n - 1)))
-			p.setPen(QPen(c, width))
+		for k, pen in enumerate(self.path_pens(color, width, n), 1):
+			p.setPen(pen)
 			seg(p, q[k - 1], q[k])
 		if not n:
 			return q
@@ -1069,7 +1140,8 @@ class SpaceView(QWidget):
 		keys = [k for k in MARKS + ("reply",) if k in self.marks]
 		if not keys or not self.can_draw():
 			return {}
-		q = self.project(self.to3([self.marks[k]["v"] for k in keys]))
+		vs = [self.marks[k]["v"] for k in keys]
+		q = self.memo(("marks", tuple(keys), tuple(tuple(v) for v in vs)), lambda: self.project(self.to3(vs)))
 		return dict(zip(keys, q))
 
 	def draw_marks(self, p):
@@ -1085,7 +1157,7 @@ class SpaceView(QWidget):
 			if z <= NEAR:
 				continue
 			color, r = look[k]
-			self.drop(p, self.to3([self.marks[k]["v"]])[0], theme.qc(color, 120))
+			self.drop_full(p, self.marks[k]["v"], theme.qc(color, 120))
 			p.setPen(QPen(theme.qc(color), 1.8))
 			p.setBrush(theme.qc(theme.PANEL, 200))
 			p.drawRect(QRectF(x - r, y - r, 2 * r, 2 * r))
