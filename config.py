@@ -2,6 +2,7 @@ import contextlib
 import json
 import os
 import shutil
+import sys
 import threading
 import time
 
@@ -12,6 +13,7 @@ DATA_ENV = os.environ.get("PENDULUM_DATA_DIR") or ""
 CARRY_FILES = ("settings.json", "ui.json", "goals.json", "custom_traits.json", "trait_overrides.json")
 CARRY_DIRS = ("layouts",)
 WRITE_LOCK = threading.RLock()
+GIL_SWITCH = 0.0005
 
 
 def swap(tmp, path, tries=40):
@@ -278,6 +280,7 @@ def change_settings(values, known=None):
 
 
 def setup_env():
+	sys.setswitchinterval(GIL_SWITCH)
 	os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 	os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 	os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
