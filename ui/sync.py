@@ -12,6 +12,27 @@ from ui import eva, theme
 
 WAVES = ("#e8202e", "#3c8cff", "#d050ff")
 INK = "#ece8e0"
+
+
+def wave_gap(a, b):
+	qa, qb = QColor(a), QColor(b)
+	rgb = math.sqrt(((qa.redF() - qb.redF()) ** 2 + (qa.greenF() - qb.greenF()) ** 2 + (qa.blueF() - qb.blueF()) ** 2) / 3)
+	ha, hb = qa.hsvHueF(), qb.hsvHueF()
+	hue = min(abs(ha - hb), 1.0 - abs(ha - hb)) * 2 * min(qa.hsvSaturationF(), qb.hsvSaturationF()) if ha >= 0 and hb >= 0 else 0.0
+	return max(rgb, hue)
+
+
+def theme_waves():
+	pool = [theme.COOL, theme.PLUS, theme.MINUS, theme.ACCENT2, theme.COOL2, theme.PHOSPHOR, theme.CYAN, theme.AMBER, theme.ALARM]
+	picked = [theme.ACCENT]
+	for _ in range(2):
+		first = next((c for c in pool if c not in picked and min(wave_gap(c, q) for q in picked) >= 0.3), None)
+		picked.append(first or max((c for c in pool if c not in picked), key=lambda c: min(wave_gap(c, q) for q in picked)))
+	return tuple(picked)
+
+
+def theme_ramp():
+	return (theme.COOL, theme.COOL2, theme.ACCENT, theme.ACCENT2)
 RAMP = ("#9a4cff", "#2f7dff", "#2fe36b", "#ffe03a")
 GREEN = "#2bd35d"
 ORANGE = "#ff5524"
@@ -739,7 +760,7 @@ class GraphScene:
 		p.setRenderHint(AA)
 		p.setCompositionMode(PLUS)
 		for b in range(3):
-			c = ramp(1 - abs(a.value[b]))
+			c = ramp(1 - abs(a.value[b]), view.stops)
 			p.setClipRect(QRectF(pan[b][0] - self.gap / 2, self.py0 - 2, pan[b][1] + self.gap, self.py1 - self.py0 + 4))
 			for s, alpha in enumerate(self.alphas):
 				p.setPen(cpen(col(c, int(alpha / (1.0 + 0.9 * f)))))
@@ -786,6 +807,7 @@ class SyncView(QWidget):
 		self.scenes = {"sine": SineScene(), "graph": GraphScene()}
 		self.mode = mode if mode in self.scenes else "sine"
 		self.waves = WAVES
+		self.stops = RAMP
 		self.accent = None
 		self.label = ""
 		self.names = None
@@ -831,8 +853,9 @@ class SyncView(QWidget):
 		self.mode = mode
 		self.update()
 
-	def set_accent(self, color=None, waves=None):
+	def set_accent(self, color=None, waves=None, stops=None):
 		self.accent = hexa(color) if color else None
+		self.stops = tuple(stops) if stops else RAMP
 		waves = tuple(hexa(c) for c in waves or ())
 		if len(waves) == 3 and all(waves):
 			self.waves = waves
@@ -1001,6 +1024,10 @@ class Port:
 	@property
 	def waves(self):
 		return self.band.waves
+
+	@property
+	def stops(self):
+		return self.band.stops
 
 	@property
 	def names(self):
