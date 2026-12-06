@@ -948,29 +948,63 @@ class SpaceView(QWidget):
 		p.setBrush(Qt.BrushStyle.NoBrush)
 		p.drawText(QPointF(b[0] + 6, b[1] + 12), "LEVERS")
 
+	def trail_pts(self):
+		tr = self.trail
+		c = getattr(self, "trail_cache", None)
+		if c is None or c["src"] is not tr or c["n"] > len(tr):
+			c = self.trail_cache = {"src": tr, "n": 0, "pts": [], "arr": None, "rows": 0}
+		if c["n"] < len(tr):
+			c["pts"].extend(t["tok"] for t in tr[c["n"]:] if t.get("tok") is not None)
+			c["n"] = len(tr)
+		pts = c["pts"]
+		if not pts:
+			return pts, None
+		if c["arr"] is None or c["rows"] != len(pts):
+			try:
+				new = np.asarray(pts[c["rows"]:], dtype=np.float32)
+				arr = new if c["arr"] is None else np.concatenate([c["arr"], new])
+			except ValueError:
+				arr = None
+			c["arr"], c["rows"] = arr, len(pts) if arr is not None else 0
+		return pts, c["arr"]
+
 	def trail_q(self):
-		pts = [t["tok"] for t in self.trail if t.get("tok") is not None]
+		pts, arr = self.trail_pts()
 		if not pts:
 			return None
-		return self.project(self.to3(pts))
+		return self.project(self.to3(arr if arr is not None else pts))
+
+	def trail_shapes(self, q):
+		front = q[:, 2] > NEAR
+		c = getattr(self, "shape_cache", None)
+		m = len(c["q"]) if c is not None else 0
+		if c is None or m > len(q) or not np.array_equal(q[:m], c["q"]):
+			c = self.shape_cache = {"q": q[:0], "lines": [], "dots": []}
+			m = 0
+		if m == len(q):
+			return c["lines"], c["dots"]
+		xy = q[:, :2].tolist()
+		c["dots"].extend(QPointF(xy[k][0], xy[k][1]) for k in range(m, len(q)) if front[k])
+		c["lines"].extend(QLineF(xy[k][0], xy[k][1], xy[k + 1][0], xy[k + 1][1]) for k in range(max(0, m - 1), len(q) - 1) if front[k] and front[k + 1])
+		c["q"] = q.copy()
+		return c["lines"], c["dots"]
 
 	def draw_trail(self, p):
 		q = self.trail_q()
 		if q is None:
 			return
-		front = q[:, 2] > NEAR
+		lines, dots = self.trail_shapes(q)
 		if self.lines_on:
 			p.setPen(QPen(over(theme.qc(theme.CYAN), theme.qc(theme.PANEL), 120 / 255), 1.0))
-			both = front[1:] & front[:-1]
-			p.drawLines([QLineF(float(q[k, 0]), float(q[k, 1]), float(q[k + 1, 0]), float(q[k + 1, 1])) for k in np.nonzero(both)[0]])
+			p.drawLines(lines)
 		pen = QPen(theme.qc(theme.CYAN, 200), 4.4)
 		pen.setCapStyle(Qt.PenCapStyle.RoundCap)
 		p.setPen(pen)
-		p.drawPoints(QPolygonF([QPointF(float(x), float(y)) for x, y, _z in q[front]]))
+		p.drawPoints(QPolygonF(dots))
 		k = self.sel_index()
 		p.setBrush(Qt.BrushStyle.NoBrush)
 		if k is not None and k < len(q):
-			pts = [t["tok"] for t in self.trail if t.get("tok") is not None]
+			pts = self.trail_pts()[0]
 			self.drop(p, self.to3([pts[k]])[0], theme.qc(theme.CYAN, 160))
 			p.setPen(QPen(theme.qc(theme.CYAN), 1.4))
 			p.drawEllipse(QPointF(float(q[k, 0]), float(q[k, 1])), 6, 6)
@@ -1303,8 +1337,7 @@ class SpaceView(QWidget):
 			return h["v"]
 		k = self.hit_trail(pos)
 		if k is not None:
-			pts = [t["tok"] for t in self.trail if t.get("tok") is not None]
-			return np.asarray(pts[k], dtype=np.float32)
+			return np.asarray(self.trail_pts()[0][k], dtype=np.float32)
 		i = self.hit_cloud(pos)
 		if i is not None:
 			return self.S[i]
@@ -1620,7 +1653,31 @@ class SpaceBox(QWidget):
 		self.map_ui()
 
 	def tint(self, c, col):
-		c.setStyleSheet(f"QComboBox {{ color: {col.name()}; }}" if col else "")
+		css = f"QComboBox {{ color: {col.name()}; }}" if col else ""
+		held = getattr(self, "held", None)
+		if held is not None:
+			held["css"][c] = css
+			return
+		if c.styleSheet() != css:
+			c.setStyleSheet(css)
+
+	def pick(self, c, i):
+		held = getattr(self, "held", None)
+		if held is not None:
+			held["idx"][c] = i
+			return
+		c.setCurrentIndex(i)
+
+	def flush(self, held):
+		self.held = None
+		for c, i in held["idx"].items():
+			if c.currentIndex() != i:
+				c.blockSignals(True)
+				c.setCurrentIndex(i)
+				c.blockSignals(False)
+		for c, css in held["css"].items():
+			if c.styleSheet() != css:
+				c.setStyleSheet(css)
 
 	def item_colors(self, c):
 		for i in range(c.count()):
@@ -1630,13 +1687,16 @@ class SpaceBox(QWidget):
 	def fill_color(self):
 		c = self.c_color
 		c.blockSignals(True)
-		c.clear()
-		c.addItem("NO COLOUR", None)
-		c.addItem("COLOUR · ALL LEVERS", ALL)
-		for t in self.listed():
-			c.addItem("COLOUR · " + self.names.get(t, t).upper(), t)
-		self.item_colors(c)
-		c.setCurrentIndex(max(0, c.findData(self.view.color_tid)) if self.view.color_tid in self.view.tids or self.view.color_tid == ALL else 0)
+		items = self.combo_items()
+		if items != getattr(self, "color_key", None) or c.count() != len(items) + 1:
+			self.color_key = items
+			c.clear()
+			c.addItem("NO COLOUR", None)
+			c.addItem("COLOUR · ALL LEVERS", ALL)
+			for t in self.listed():
+				c.addItem("COLOUR · " + self.names.get(t, t).upper(), t)
+			self.item_colors(c)
+		self.pick(c, max(0, c.findData(self.view.color_tid)) if self.view.color_tid in self.view.tids or self.view.color_tid == ALL else 0)
 		self.tint(c, self.view.colors.get(self.view.color_tid) if self.view.color_tid in self.view.tids else None)
 		c.blockSignals(False)
 
@@ -1661,10 +1721,12 @@ class SpaceBox(QWidget):
 		tip = "\nMAP is on: the word map has no lever axes (off to use them)" if live else ""
 		self.slide.setToolTip(TIP_SLIDE + tip)
 		self.b_auto.setToolTip(TIP_AUTO + tip)
-		self.b_auto.setStyleSheet(f"QPushButton {{ color: {theme.DIM}; border: 1px dashed {theme.LINE}; background: transparent; }}" if live else "")
+		css = f"QPushButton {{ color: {theme.DIM}; border: 1px dashed {theme.LINE}; background: transparent; }}" if live else ""
+		if self.b_auto.styleSheet() != css:
+			self.b_auto.setStyleSheet(css)
 		if live:
 			for c in self.combos:
-				c.setStyleSheet("")
+				self.tint(c, None)
 
 	def add_near(self, d):
 		self.view.add_points(d)
@@ -1705,16 +1767,32 @@ class SpaceBox(QWidget):
 		self.lever_order = [t for t in order or [] if t]
 		self.fill_combos()
 
+	def combo_items(self):
+		return tuple((self.names.get(t, t).upper(), t, self.view.colors[t].name() if self.view.colors.get(t) else None) for t in self.listed()) + (theme.TEXT,)
+
 	def fill_combos(self):
+		held = self.held = {"css": {}, "idx": {}}
+		try:
+			self.fill_combos_now()
+		finally:
+			self.flush(held)
+
+	def fill_combos_now(self):
 		axes = self.default_axes()
+		items = self.combo_items()
+		same = items == getattr(self, "combo_key", None)
+		self.combo_key = items
 		for k, c in enumerate(self.combos):
 			c.blockSignals(True)
-			c.clear()
-			for t in self.listed():
-				c.addItem(self.names.get(t, t).upper(), t)
-			self.item_colors(c)
+			if not same or c.count() != len(items) - 1:
+				c.clear()
+				for t in self.listed():
+					c.addItem(self.names.get(t, t).upper(), t)
+				self.item_colors(c)
+			elif c.count():
+				self.pick(c, 0)
 			if k < len(axes):
-				c.setCurrentIndex(max(0, c.findData(axes[k])))
+				self.pick(c, max(0, c.findData(axes[k])))
 				self.tint(c, self.view.colors.get(axes[k]))
 			c.blockSignals(False)
 		self.view.set_axes(axes, self.order or self.listed(), getattr(self, "u0", self.view.u))
@@ -1741,7 +1819,7 @@ class SpaceBox(QWidget):
 			if a < len(self.view.blend):
 				j0, j1, f = self.view.blend[a]
 				c.blockSignals(True)
-				c.setCurrentIndex(max(0, c.findData(self.view.tids[j0 if f < 0.5 else j1])))
+				self.pick(c, max(0, c.findData(self.view.tids[j0 if f < 0.5 else j1])))
 				self.tint(c, self.view.axis_color(a))
 				c.blockSignals(False)
 				c.setToolTip(f"{'XYZ'[a]} axis: {self.view.axis_name(a)}")
