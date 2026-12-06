@@ -42,7 +42,7 @@ from ui.presets import PresetsDialog
 from ui.sfx import SFX
 from ui.todo import TodoPanel
 from ui.trace import TraceDialog
-from ui.sync import WAVES, SyncBand, SyncGroup, SyncView, theme_ramp, theme_waves
+from ui.sync import SyncBand, SyncGroup, SyncView
 from ui.iris import IrisView, demo_state
 from ui.wizard import Wizard
 from ui.widgets import PREF_DEFAULTS, kind_label, menu_title, Breath, ChatPanel, FlowLayout, ConceptList, ExportDialog, HeaderBar, LensHeat, LensPicker, LeverTable, LogView, ModeSwitch, Panel, SettingsDialog, TrainDialog, TraitDialog, WorkspaceChart, button, set_tooltip_delay, tab_focus, toggle
@@ -1104,9 +1104,11 @@ class MainWindow(Frameless, QMainWindow):
 		self.sync_view.setVisible(bool(self.prefs.get("sync_strip")))
 		self.sync_view.setFixedHeight(max(26, int(self.prefs.get("strip_height", 96))))
 		self.sync_band.set_options(self.prefs.get("sync_warn", True), self.prefs.get("scanlines", True), self.prefs.get("sync_ready", True))
-		waves, stops = (theme_waves(), theme_ramp()) if self.prefs.get("sync_theme") else (WAVES, None)
-		self.sync_view.set_accent(None, waves, stops)
-		self.sync_band.set_accent(None, waves, stops)
+		on = {k: bool(self.prefs.get("sync_theme_" + k, self.prefs.get("sync_theme", False))) for k in ("info", "sine", "graph")}
+		self.sync_parts["info"].set_theme(waves=on["info"])
+		self.sync_parts["sine"].set_theme(waves=on["sine"])
+		self.sync_parts["graph"].set_theme(waves=on["graph"], graph=on["graph"])
+		self.sync_view.set_theme(waves=on["sine"], graph=on["graph"])
 		fps = (min(30, int(self.prefs.get("fps_busy", 30))), min(10, int(self.prefs.get("fps_idle", 60))))
 		self.sync_view.set_fps(*fps)
 		self.sync_band.set_fps(*fps)

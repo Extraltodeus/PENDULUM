@@ -10,9 +10,10 @@ from ui import eva, theme
 from ui.sync import polyline
 
 STYLES = (("bands", "BANDS"), ("tube", "TUBES"), ("round", "ROUND TUBES"))
-DEFAULTS = {"style": "bands", "push": True, "sign": True, "glow": True, "colors": "eva", "count": 0}
-MIN_COL = 62
-MAX_COL = 12
+DEFAULTS = {"style": "bands", "push": True, "sign": True, "glow": True, "colors": "eva", "width": 90}
+WIDTHS = (60, 75, 90, 110, 130, 160, 200, 250)
+LANE = 16
+MAX_COL = 24
 RULER = 30
 TOP = 22
 FOOT = 26
@@ -97,7 +98,7 @@ class ScopeView(QWidget):
 		self.opts = {k: type(v)(st[k]) if st.get(k) is not None else v for k, v in DEFAULTS.items()}
 		if self.opts["style"] not in dict(STYLES):
 			self.opts["style"] = DEFAULTS["style"]
-		self.opts["count"] = max(0, min(MAX_COL, int(self.opts["count"])))
+		self.opts["width"] = max(WIDTHS[0], min(WIDTHS[-1], int(self.opts["width"])))
 		self.bg_key = None
 		self.update()
 
@@ -132,8 +133,7 @@ class ScopeView(QWidget):
 		self.wake()
 
 	def room(self):
-		n = max(1, int((self.width() - RULER - 6) // MIN_COL))
-		return min(n, self.opts["count"]) if self.opts["count"] else min(n, MAX_COL)
+		return max(1, min(MAX_COL, int((self.width() - RULER - 8) // self.opts["width"])))
 
 	def columns(self):
 		return self.cols[:self.room()]
@@ -189,22 +189,27 @@ class ScopeView(QWidget):
 		return {"trace": theme.PHOSPHOR, "band": theme.ALARM, "label": theme.AMBER}
 
 	def geometry_(self, n):
-		w, h = self.width(), self.height()
-		cw = (w - RULER - 6) / max(1, n)
-		y0, y1 = TOP + 6, h - FOOT - 6
-		return cw, y0, y1
+		return float(self.opts["width"]), TOP + 6, self.height() - FOOT - 6
 
 	def tube_rect(self, k, cw, y0, y1):
-		x0 = RULER + k * cw
+		x0 = RULER + 4 + k * cw
 		if self.opts["style"] == "bands":
-			return QRectF(x0 + cw * 0.60, y0 - 6, cw * 0.18, y1 - y0 + 12)
-		return QRectF(x0 + cw * 0.06, y0 - 6, cw * 0.58, y1 - y0 + 12)
+			bw = max(8.0, cw * 0.2)
+			return QRectF(x0 + cw - 4 - bw, y0 - 6, bw, y1 - y0 + 12)
+		left = x0 + LANE + 3
+		return QRectF(left, y0 - 6, x0 + cw - 6 - left, y1 - y0 + 12)
 
-	def trace_box(self, k, cw):
-		x0 = RULER + k * cw
+	def lane_x(self, k, cw, y0, y1):
 		if self.opts["style"] == "bands":
-			return x0 + cw * 0.30, cw * 0.24
-		return x0 + cw * 0.35, cw * 0.58 * 0.42
+			return self.tube_rect(k, cw, y0, y1).left() - LANE - 1
+		return RULER + 4 + k * cw + 1
+
+	def trace_box(self, k, cw, y0=0.0, y1=1.0):
+		r = self.tube_rect(k, cw, y0, y1)
+		if self.opts["style"] == "bands":
+			left, right = RULER + 4 + k * cw + 2, self.lane_x(k, cw, y0, y1) - 3
+			return (left + right) / 2, max(4.0, (right - left) / 2 * 0.95)
+		return r.center().x(), r.width() / 2 * 0.85
 
 	def shape(self, r):
 		path = QPainterPath()
@@ -255,7 +260,7 @@ class ScopeView(QWidget):
 				p.fillRect(r, grad)
 			if self.opts["style"] != "bands":
 				p.fillRect(QRectF(r.left() + r.width() * 0.12, r.top(), r.width() * 0.09, r.height()), QColor(255, 255, 255, 12))
-				cx, _amp = self.trace_box(k, cw)
+				cx, _amp = self.trace_box(k, cw, y0, y1)
 				p.setPen(QPen(QColor(255, 255, 255, 22), 1))
 				p.drawLine(QPointF(cx, r.top()), QPointF(cx, r.bottom()))
 			p.restore()
@@ -267,7 +272,7 @@ class ScopeView(QWidget):
 			name = col["name"] + ("  · AUTO" if auto else "")
 			lab.setAlpha(150 if auto else 255)
 			p.save()
-			p.translate(r.right() + 6, y0)
+			p.translate(self.lane_x(k, cw, y0, y1), y0)
 			p.rotate(90)
 			p.setFont(fl)
 			p.setPen(lab)
@@ -277,7 +282,7 @@ class ScopeView(QWidget):
 			lab.setAlpha(255)
 			p.setFont(fn)
 			p.setPen(lab)
-			p.drawText(QPointF(r.right() + 4, y1 + 12), f"-{k + 1:02d}")
+			p.drawText(QPointF(self.lane_x(k, cw, y0, y1) - 2, y1 + 12), f"-{k + 1:02d}")
 		p.setPen(QPen(lab, 1))
 		p.drawLine(QPointF(RULER - 4, y0), QPointF(RULER - 4, y1))
 		big = 10 if self.L > 20 else 5
@@ -330,7 +335,7 @@ class ScopeView(QWidget):
 			calm = 0.11 * np.sin(u * 7.0 + t * 0.9 + k)
 			jit = m * (0.32 * np.sin(ph * 1.9) + 0.17 * np.sin(ph * 4.7 + 1.3) + 0.12 * np.sin(ph * 9.1 + t * 7.0))
 			drift = 0.30 * np.clip(ev, -1.0, 1.0) if self.opts["sign"] else 0.0
-			cx, amp = self.trace_box(k, cw)
+			cx, amp = self.trace_box(k, cw, y0, y1)
 			q, buf = self.poly(S)
 			buf[:, 0] = cx + amp * (calm + jit + drift)
 			buf[:, 1] = ys
@@ -356,15 +361,15 @@ class ScopeView(QWidget):
 		p.drawLine(QPointF(RULER, y), QPointF(self.width(), y))
 		p.setFont(fn)
 		for k, tid in enumerate(ids):
-			r = self.tube_rect(k, cw, y0, y1)
+			lx = self.lane_x(k, cw, y0, y1)
 			tag = f"{k + 1:02d}"
 			ty = y + 3 if y + 22 < y1 else y - 17
-			p.fillRect(QRectF(r.right() + 2, ty, p.fontMetrics().horizontalAdvance(tag) + 4, 14), QColor(theme.BG))
+			p.fillRect(QRectF(lx, ty, p.fontMetrics().horizontalAdvance(tag) + 3, 14), QColor(theme.BG))
 			p.setPen(lab)
-			p.drawText(QPointF(r.right() + 4, ty + 11), tag)
+			p.drawText(QPointF(lx + 1, ty + 11), tag)
 			v = mean[k]
 			p.setPen(QColor(theme.PLUS if v >= 0 else theme.MINUS))
-			p.drawText(QPointF(RULER + k * cw + 4, self.height() - 6), f"{v:+.2f}")
+			p.drawText(QPointF(RULER + 6 + k * cw, self.height() - 6), f"{v:+.2f}")
 		p.setPen(lab)
 		p.drawText(QPointF(RULER, 13), eva.elide(fn, f"LAYER {int(round(hl))}" + ("   · NO ACTIVE LEVER: TRAITS FURTHEST FROM NEUTRAL" if self.auto else ""), max(0, self.width() - RULER - 4)))
 
@@ -373,7 +378,7 @@ class ScopeView(QWidget):
 		if not cols or self.L < 2:
 			return None
 		cw, y0, y1 = self.geometry_(len(cols))
-		k = int((pos.x() - RULER) // cw)
+		k = int((pos.x() - RULER - 4) // cw)
 		l = int(round((pos.y() - y0) / max(1.0, y1 - y0) * (self.L - 1)))
 		if not 0 <= l < self.L:
 			return None
@@ -415,11 +420,13 @@ class ScopeView(QWidget):
 		a = QAction("COLOURS FROM THE THEME", menu, checkable=True, checked=self.opts["colors"] == "theme")
 		a.triggered.connect(lambda on: self.set_opt("colors", "theme" if on else "eva"))
 		menu.addAction(a)
-		sub = menu.addMenu("TRACES")
+		sub = menu.addMenu("COLUMN WIDTH")
 		g2 = QActionGroup(sub)
-		for n in range(0, 9):
-			a = QAction("AS MANY AS FIT" if n == 0 else str(n), sub, checkable=True, checked=self.opts["count"] == n)
-			a.triggered.connect(lambda _c=False, n=n: self.set_opt("count", n))
+		for n in WIDTHS:
+			a = QAction(f"{n} PX", sub, checkable=True, checked=self.opts["width"] == n)
+			a.triggered.connect(lambda _c=False, n=n: self.set_opt("width", n))
 			g2.addAction(a)
 			sub.addAction(a)
+		sub.setToolTipsVisible(True)
+		sub.setToolTip("the panel shows as many levers as columns of this width fit in it")
 		menu.exec(e.globalPos())

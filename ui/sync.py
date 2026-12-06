@@ -33,6 +33,10 @@ def theme_waves():
 
 def theme_ramp():
 	return (theme.COOL, theme.COOL2, theme.ACCENT, theme.ACCENT2)
+
+
+def theme_signs():
+	return (theme.PLUS, theme.MINUS)
 RAMP = ("#9a4cff", "#2f7dff", "#2fe36b", "#ffe03a")
 GREEN = "#2bd35d"
 ORANGE = "#ff5524"
@@ -565,10 +569,11 @@ class GraphScene:
 
 	def prepare(self, view):
 		w, h, dpr = view.width(), view.height(), view.devicePixelRatioF()
-		key = (w, h, dpr, view.accent, view.names, view.waves)
+		key = (w, h, dpr, view.accent, view.names, view.waves, view.grid_cols)
 		if key == self.key:
 			return
 		self.key = key
+		self.signs = view.grid_cols
 		self.layout(w, h, dpr, view.accent or INK)
 		self.bg = self.background(view.names, view.waves)
 		self.grid = self.panel_grid()
@@ -637,7 +642,7 @@ class GraphScene:
 			if v == 0:
 				continue
 			y = round(self.y_of(v)) + 0.5
-			p.setPen(cpen(col(GREEN if v > 0 else ORANGE, 165 if v % 50 == 0 else 105)))
+			p.setPen(cpen(col(self.signs[0] if v > 0 else self.signs[1], 165 if v % 50 == 0 else 105)))
 			p.drawLine(QPointF(0, y), QPointF(64, y))
 		p.end()
 		return img
@@ -808,6 +813,8 @@ class SyncView(QWidget):
 		self.mode = mode if mode in self.scenes else "sine"
 		self.waves = WAVES
 		self.stops = RAMP
+		self.grid_cols = (GREEN, ORANGE)
+		self.trend = None
 		self.accent = None
 		self.label = ""
 		self.names = None
@@ -853,9 +860,16 @@ class SyncView(QWidget):
 		self.mode = mode
 		self.update()
 
-	def set_accent(self, color=None, waves=None, stops=None):
+	def set_theme(self, waves=False, graph=False):
+		self.waves = theme_waves() if waves else WAVES
+		self.stops = theme_ramp() if graph else RAMP
+		self.grid_cols = theme_signs() if graph else (GREEN, ORANGE)
+		self.trend = theme_signs() if waves else None
+		self._tip()
+		self.update()
+
+	def set_accent(self, color=None, waves=None):
 		self.accent = hexa(color) if color else None
-		self.stops = tuple(stops) if stops else RAMP
 		waves = tuple(hexa(c) for c in waves or ())
 		if len(waves) == 3 and all(waves):
 			self.waves = waves
@@ -1028,6 +1042,10 @@ class Port:
 	@property
 	def stops(self):
 		return self.band.stops
+
+	@property
+	def grid_cols(self):
+		return self.band.grid_cols
 
 	@property
 	def names(self):
@@ -1345,11 +1363,12 @@ class SyncBand(SyncView):
 		s = clamp(g["lcd_h"] * 0.16, 3, 7)
 		tx = x0 + g["pad"] + s
 		p.setPen(Qt.PenStyle.NoPen)
+		up, down = self.trend or (theme.PHOSPHOR, theme.ALARM)
 		if a.running and a.trend > 0:
-			p.setBrush(col(theme.PHOSPHOR))
+			p.setBrush(col(up))
 			p.drawPolygon(QPolygonF([QPointF(tx - s, cy + s * 0.6), QPointF(tx + s, cy + s * 0.6), QPointF(tx, cy - s)]))
 		elif a.running and a.trend < 0:
-			p.setBrush(col(theme.ALARM))
+			p.setBrush(col(down))
 			p.drawPolygon(QPolygonF([QPointF(tx - s, cy - s * 0.6), QPointF(tx + s, cy - s * 0.6), QPointF(tx, cy + s)]))
 		else:
 			p.setBrush(col(theme.MUTED))
