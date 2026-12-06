@@ -27,6 +27,7 @@ from ui.lensgrid import LensGridBox
 from ui.card import CardBox
 from ui.errors import Catcher, ErrorDialog
 from ui.tokens import TokenBox
+from ui import scope as SC
 from ui.space import SpaceBox
 from ui.windows import WindowsBox
 from ui.shutdown import DELAYS, Shutdown
@@ -449,6 +450,11 @@ class MainWindow(Frameless, QMainWindow):
 		self.space.changed.connect(self.keep_space)
 		self.space.map_wanted.connect(self.ask_space_map)
 		self.space_panel.body.addWidget(self.space)
+		self.scope_panel = Panel("LEVER SCOPE")
+		self.scope = SC.ScopeView()
+		self.scope.load_state(self.ui.get("scope"))
+		self.scope.changed.connect(self.keep_scope)
+		self.scope_panel.body.addWidget(self.scope)
 		self.windows_panel = Panel("WINDOWS")
 		self.windows_box = WindowsBox()
 		self.windows_box.shown.connect(lambda k, on: self.dock.show_window(k) if on else self.dock.hide_window(k))
@@ -603,6 +609,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels.append({"key": "status", "label": "STATUS", "panel": self.status_panel, "row": "top", "stretch": 1, "minw": 220, "menu": "", "hidden": True})
 		panels.append({"key": "card", "label": "IRIS CARD", "panel": self.card_panel, "row": "top", "stretch": 1, "minw": 130, "menu": "", "hidden": True})
 		panels.append({"key": "space", "label": "EMBEDDING SPACE", "panel": self.space_panel, "row": "top", "stretch": 1, "minw": 260, "menu": "", "hidden": True})
+		panels.append({"key": "scope", "label": "LEVER SCOPE", "panel": self.scope_panel, "row": "top", "stretch": 1, "minw": 160, "menu": "", "hidden": True})
 		panels.append({"key": "windows", "label": "WINDOWS", "panel": self.windows_panel, "row": "bottom", "stretch": 1, "minw": 200, "menu": "", "main_only": True})
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
@@ -713,6 +720,22 @@ class MainWindow(Frameless, QMainWindow):
 			self.space_key = key
 			self.worker.light("space_cloud", lambda s, n=int(self.prefs.get("space_points", 2400)), k=int(self.prefs.get("space_regions", 16)): s.space_cloud(n, k), "embedding space")
 		self.worker.light("space_model", lambda s: s.space_model(), "embedding space: where the model sits")
+
+	def keep_scope(self):
+		self.ui["scope"] = self.scope.state()
+		self.save_ui()
+
+	def feed_scope(self):
+		if not self.snap.get("loaded"):
+			self.scope.set_data([], False, 0)
+			return
+		L = int((self.snap.get("info") or {}).get("n_layer") or 0)
+		names = {r["id"]: r["name"] for r in self.lever_rows(everything=True)}
+		base = self.summaries.get("baseline")
+		cur = self.summaries.get("current") if any(self.applied.values()) else None
+		ref = self.summaries.get("baseline_quick") if self.summaries.get("baseline_quick") and ((cur and cur.get("quick")) or self.lever_mode == "target") else base
+		cols, auto = SC.plan(L, self.applied, self.ws_push_by, names, base, cur, ref)
+		self.scope.set_data(cols, auto, L)
 
 	def keep_space(self):
 		self.ui["space"] = self.space.state()
@@ -1084,6 +1107,7 @@ class MainWindow(Frameless, QMainWindow):
 		fps = (min(30, int(self.prefs.get("fps_busy", 30))), min(10, int(self.prefs.get("fps_idle", 60))))
 		self.sync_view.set_fps(*fps)
 		self.sync_band.set_fps(*fps)
+		self.scope.set_fps(*fps)
 
 	def save_sync_prefs(self):
 		self.ui["prefs"] = dict(self.prefs)
@@ -3162,6 +3186,7 @@ class MainWindow(Frameless, QMainWindow):
 		if "push" in p or "layer_off" in p:
 			self.ws_push_by = dict(p.get("push_by") or {})
 			self.ws_chart.set_push(p.get("push"))
+			self.feed_scope()
 			self.refocus()
 		if p.get("lever_layout"):
 			self.layout_saved = LO.clean(p["lever_layout"])
@@ -3193,6 +3218,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.judge_state = p.get("judge") or self.judge_state
 
 	def refresh_iris(self):
+		self.feed_scope()
 		self.grid.set_ref(self.ref_odds if self.snap.get("loaded") else None)
 		self.grid.set_band(self.snap.get("band") if self.snap.get("loaded") else None)
 		self.sync_grid_model()
@@ -3789,6 +3815,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.heat.clear()
 			self.grid.clear()
 			self.tokens.live_start()
+			self.scope.set_busy(True)
 			if not p.get("retry") and p.get("text") is not None:
 				self.chat.add_user(p["text"])
 			self.chat.start_assistant(any(self.applied.values()), self.chat_config(p.get("config")), bool(p.get("retry")))
@@ -3816,10 +3843,12 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		if kind == "chat_done" and p.get("failed"):
 			self.tokens.live_done()
+			self.scope.set_busy(False)
 			self.chat.drop_failed()
 			return
 		if kind == "chat_done":
 			self.tokens.live_done()
+			self.scope.set_busy(False)
 			self.chat.end_assistant(p.get("stats"))
 			SFX.play("eot")
 			if self.history_dlg is not None and self.history_dlg.isVisible():
