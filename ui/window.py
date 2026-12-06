@@ -65,9 +65,9 @@ UNDO_MAX = 60
 PROFILE_TIP = "measure the personality\nwith levers set: a quick measure of the steered model (6 prompts, informative: a chat sent meanwhile goes first)\nwithout levers: the full baseline profile\nShift+click: the full profile of the steered model · right-click: every choice"
 SKIP_JUDGE = ("levers", "judge", "exempt", "apply_settings", "active", "mix", "layers", "layout")
 STAGE_OF = {"build": "LEVERS", "mix": "LEVERS", "layers": "LEVERS", "layout": "LEVERS", "levers_as_set": "LEVERS", "align": "LEVERS", "load": "MODEL", "unload": "MODEL", "map": "WORKSPACE", "profile": "PROFILE", "measure": "PROFILE", "read_scale": "PROFILE", "levers": "LEVERS", "calibrate": "LEVERS", "add_trait": "LEVERS", "chat": "DIALOGUE", "goal_check": "PROFILE", "goal_align": "LEVERS", "goal_optimize": "LEVERS", "goal_reuse": "LEVERS", "goal_save": "LEVERS", "goal_delete": "LEVERS", "recalibrate": "LEVERS", "trait_edit": "LEVERS", "load_options": "MODEL", "exempt": "LEVERS", "goal_as_lever": "LEVERS", "active": "LEVERS", "judge": "LEVERS"}
-JOB_LABELS = {"build": "build the new lever", "mix": "change how the levers are mixed", "layers": "choose the layers the levers act on", "layout": "change where and how the levers act", "levers_as_set": "apply the levers as set (judgement skipped)", "judge": "judge the changed levers", "rebuild": "rebuild the lever list", "drop": "drop an outdated goal lever", "apply_settings": "apply the new settings to the levers", "load": "load a model", "unload": "unload the model", "catalog": "scan models and lenses", "catalog_refresh": "scan the model folders again", "plan": "plan the VRAM placement", "map": "re-map the workspace band", "profile": "full personality profile", "measure": "measure the steered model (quick profile)", "read_scale": "measure the reading scale of new levers (READ + WRITE)", "levers": "apply the lever settings", "calibrate": "calibrate levers", "recalibrate": "recalibrate levers", "add_trait": "build a new lever", "trait_edit": "save a lever", "load_options": "save the load options", "system": "set the system prompt", "chat": "reply in the dialogue", "export": "export", "goal_optimize": "TRAIN a goal", "goal_check": "check a goal", "goal_align": "align on a goal", "goal_reuse": "reuse a training on a goal", "goal_save": "save a goal", "goal_delete": "delete a goal", "prefs": "save a setting", "settings": "apply the settings", "reset_chat": "clear the dialogue", "image_words": "read images for lever words", "rewind_chat": "take back the last message", "chat_pick": "use the reply shown in the dialogue", "align": "align the levers on the targets", "preset_save": "save a preset", "preset_load": "load a preset", "exempt": "change a guard exemption", "goal_as_lever": "make a lever from a goal", "active": "set the active levers", "shot": "screenshot"}
+JOB_LABELS = {"space_map": "draw the word map of the embedding space", "build": "build the new lever","mix": "change how the levers are mixed", "layers": "choose the layers the levers act on", "layout": "change where and how the levers act", "levers_as_set": "apply the levers as set (judgement skipped)", "judge": "judge the changed levers", "rebuild": "rebuild the lever list", "drop": "drop an outdated goal lever", "apply_settings": "apply the new settings to the levers", "load": "load a model", "unload": "unload the model", "catalog": "scan models and lenses", "catalog_refresh": "scan the model folders again", "plan": "plan the VRAM placement", "map": "re-map the workspace band", "profile": "full personality profile", "measure": "measure the steered model (quick profile)", "read_scale": "measure the reading scale of new levers (READ + WRITE)", "levers": "apply the lever settings", "calibrate": "calibrate levers", "recalibrate": "recalibrate levers", "add_trait": "build a new lever", "trait_edit": "save a lever", "load_options": "save the load options", "system": "set the system prompt", "chat": "reply in the dialogue", "export": "export", "goal_optimize": "TRAIN a goal", "goal_check": "check a goal", "goal_align": "align on a goal", "goal_reuse": "reuse a training on a goal", "goal_save": "save a goal", "goal_delete": "delete a goal", "prefs": "save a setting", "settings": "apply the settings", "reset_chat": "clear the dialogue", "image_words": "read images for lever words", "rewind_chat": "take back the last message", "chat_pick": "use the reply shown in the dialogue", "align": "align the levers on the targets", "preset_save": "save a preset", "preset_load": "load a preset", "exempt": "change a guard exemption", "goal_as_lever": "make a lever from a goal", "active": "set the active levers", "shot": "screenshot"}
 READY_AFTER = {"build": "LEVER READY", "mix": "LEVERS MIXED", "layers": "LEVERS APPLIED", "layout": "LEVERS PLACED", "levers_as_set": "LEVERS APPLIED", "judge": "LEVERS JUDGED", "align": "TARGETS ALIGNED", "load": "MODEL LOADED", "levers": "LEVERS APPLIED", "calibrate": "LEVERS CALIBRATED", "recalibrate": "LEVERS CALIBRATED", "exempt": "LEVERS APPLIED", "profile": "PROFILE MEASURED", "map": "WORKSPACE MAPPED", "settings": "SETTINGS APPLIED", "add_trait": "NEW LEVER BUILT", "trait_edit": "LEVERS UPDATED", "goal_align": "GOAL ALIGNED", "goal_optimize": "GOAL TRAINED", "goal_reuse": "GOAL REUSED", "active": "ACTIVE LEVERS SET", "apply_settings": "LEVERS APPLIED"}
-TITLES = {"build": "BUILDING THE LEVER", "mix": "MIXING THE LEVERS", "layers": "CUTTING LAYERS", "layout": "PLACING THE LEVERS", "levers_as_set": "APPLYING LEVERS AS SET", "judge": "JUDGING THE LEVERS", "guard": "CHECKING COHERENCE", "rebuild": "REBUILDING THE LEVER LIST", "drop": "DROPPING A GOAL LEVER", "apply_settings": "APPLYING THE SETTINGS", "load": "LOADING", "convert": "CONVERTING TO GGUF", "lens download": "DOWNLOADING THE LENS", "workspace": "MAPPING THE WORKSPACE", "profile": "PROFILING THE PERSONALITY", "map": "MAPPING THE WORKSPACE", "measure": "MEASURING THE STEERED MODEL", "read_scale": "SCALING THE READING", "levers": "APPLYING LEVERS", "calibrate": "CALIBRATING LEVERS", "add_trait": "BUILDING THE NEW LEVER", "chat": "GENERATING", "plan": "PLANNING", "catalog": "SCANNING MODELS AND LENSES", "catalog_refresh": "SCANNING THE MODEL FOLDERS", "export": "EXPORTING", "unload": "UNLOADING", "reset_chat": "CLEARING THE DIALOGUE", "image_words": "READING THE IMAGES", "rewind_chat": "TAKING BACK THE LAST MESSAGE", "chat_pick": "KEEPING THE REPLY SHOWN", "align": "ALIGNING ON THE TARGETS", "preset_save": "SAVING THE PRESET", "preset_load": "LOADING THE PRESET", "system": "SETTING THE SYSTEM PROMPT", "fit": "TRAINING A LENS", "goal_check": "CHECKING THE GOAL", "goal_align": "ALIGNING ON THE GOAL", "goal_optimize": "TRAINING THE GOAL LEVER", "goal_reuse": "MEASURING THE REUSED LEVER", "goal_save": "SAVING THE GOAL", "goal_delete": "DELETING THE GOAL", "recalibrate": "RECALIBRATING LEVERS", "trait_edit": "EDITING LEVERS", "prefs": "SAVING SETTINGS", "settings": "APPLYING THE SETTINGS", "load_options": "SAVING LOAD OPTIONS", "exempt": "APPLYING LEVERS", "goal_as_lever": "MAKING A LEVER FROM THE GOAL", "active": "SETTING THE ACTIVE LEVERS"}
+TITLES = {"space_map": "DRAWING THE WORD MAP", "build": "BUILDING THE LEVER","mix": "MIXING THE LEVERS", "layers": "CUTTING LAYERS", "layout": "PLACING THE LEVERS", "levers_as_set": "APPLYING LEVERS AS SET", "judge": "JUDGING THE LEVERS", "guard": "CHECKING COHERENCE", "rebuild": "REBUILDING THE LEVER LIST", "drop": "DROPPING A GOAL LEVER", "apply_settings": "APPLYING THE SETTINGS", "load": "LOADING", "convert": "CONVERTING TO GGUF", "lens download": "DOWNLOADING THE LENS", "workspace": "MAPPING THE WORKSPACE", "profile": "PROFILING THE PERSONALITY", "map": "MAPPING THE WORKSPACE", "measure": "MEASURING THE STEERED MODEL", "read_scale": "SCALING THE READING", "levers": "APPLYING LEVERS", "calibrate": "CALIBRATING LEVERS", "add_trait": "BUILDING THE NEW LEVER", "chat": "GENERATING", "plan": "PLANNING", "catalog": "SCANNING MODELS AND LENSES", "catalog_refresh": "SCANNING THE MODEL FOLDERS", "export": "EXPORTING", "unload": "UNLOADING", "reset_chat": "CLEARING THE DIALOGUE", "image_words": "READING THE IMAGES", "rewind_chat": "TAKING BACK THE LAST MESSAGE", "chat_pick": "KEEPING THE REPLY SHOWN", "align": "ALIGNING ON THE TARGETS", "preset_save": "SAVING THE PRESET", "preset_load": "LOADING THE PRESET", "system": "SETTING THE SYSTEM PROMPT", "fit": "TRAINING A LENS", "goal_check": "CHECKING THE GOAL", "goal_align": "ALIGNING ON THE GOAL", "goal_optimize": "TRAINING THE GOAL LEVER", "goal_reuse": "MEASURING THE REUSED LEVER", "goal_save": "SAVING THE GOAL", "goal_delete": "DELETING THE GOAL", "recalibrate": "RECALIBRATING LEVERS", "trait_edit": "EDITING LEVERS", "prefs": "SAVING SETTINGS", "settings": "APPLYING THE SETTINGS", "load_options": "SAVING LOAD OPTIONS", "exempt": "APPLYING LEVERS", "goal_as_lever": "MAKING A LEVER FROM THE GOAL", "active": "SETTING THE ACTIVE LEVERS"}
 
 
 def dark_title(hwnd):
@@ -447,6 +447,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.space.compare_wanted.connect(self.ask_space_compare)
 		self.space.near_wanted.connect(lambda v, sc: self.snap.get("loaded") and self.worker.light("space_near", lambda s, v=list(v), sc=list(sc): s.space_near(v, sc), "embedding space: close words"))
 		self.space.changed.connect(self.keep_space)
+		self.space.map_wanted.connect(self.ask_space_map)
 		self.space_panel.body.addWidget(self.space)
 		self.windows_panel = Panel("WINDOWS")
 		self.windows_box = WindowsBox()
@@ -716,6 +717,14 @@ class MainWindow(Frameless, QMainWindow):
 	def keep_space(self):
 		self.ui["space"] = self.space.state()
 		self.save_ui()
+
+	def ask_space_map(self):
+		if not self.snap.get("loaded"):
+			self.space.map_failed("no model loaded")
+			return
+		if self.worker.has("space_map"):
+			return
+		self.submit("space_map", lambda s: s.space_map())
 
 	def ask_space_compare(self, k, tids):
 		if not self.snap.get("loaded"):
@@ -3562,6 +3571,8 @@ class MainWindow(Frameless, QMainWindow):
 			self.sync_pending()
 		if kind == "done" and p.get("stopped") and p.get("name") == "space_compare":
 			self.space.set_compare(None, "could not read it again: stopped")
+		if kind == "done" and p.get("stopped") and p.get("name") == "space_map":
+			self.space.map_failed("stopped")
 		if kind == "done" and p.get("stopped") and p.get("id") in self.superseded:
 			self.superseded.discard(p.get("id"))
 			self.log.add(f"replaced by a newer change: {JOB_LABELS.get(p.get('name'), p.get('name'))} (what it had half done is dropped)")
@@ -3618,10 +3629,15 @@ class MainWindow(Frameless, QMainWindow):
 				self.lever_table.update()
 			elif name == "space_compare":
 				self.space.set_compare(res if isinstance(res, dict) else None)
+			elif name == "space_map":
+				self.space_key = None
+				self.want_space()
 			return
 		if kind == "error":
 			if p.get("name") == "space_compare":
 				self.space.set_compare(None, f"could not read it again: {p.get('text', '')}")
+			if p.get("name") == "space_map":
+				self.space.map_failed(p.get("text", ""))
 			if p.get("name") == "load":
 				self.carry, self.previewed = None, []
 			self.log.add(f"{p.get('name') or ''}: {p['text']}", "error", trace=p.get("trace") or "")

@@ -3722,6 +3722,15 @@ class Session:
 	def space_compare(self, reply, i):
 		return SP.compare(self, reply, int(i))
 
+	def space_map(self, stop=None):
+		if self.readout is None or getattr(self.readout, "W", None) is None:
+			raise RuntimeError("no model loaded: the word map is drawn from the model's output words")
+		t = time.time()
+		self.log("EMBEDDING SPACE: drawing the word map (UMAP of the model's output words, once per model)…")
+		res = SP.build_map(self, stop or self.stop_event, lambda f, text: self.emit("progress", {"task": "space_map", "value": f, "text": f"word map · {text}"}))
+		self.log(f"EMBEDDING SPACE: word map ready, {res['n']} words on {res['device']} ({time.time() - t:.1f} s), kept for this model", "ok")
+		return res
+
 	def chat(self, text, stop=None, live=True, retry=False, pick=None):
 		if not retry and self.history and self.history[-1]["role"] == "user":
 			self.history.pop()
