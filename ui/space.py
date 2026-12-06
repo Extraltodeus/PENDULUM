@@ -39,6 +39,7 @@ LIN_RATE = 0.85
 CAM_RATE = 1.2
 REPLY_EMA = 0.15
 FOLLOW_EVERY = 4
+MAP_REPLY = "where the reply being written stands: on the word of the last token read"
 MARK_TIPS = {"reply": "where the reply being written stands (running mean of its tokens)", "neutral": "neutral text", "model": "the model alone, on its profile", "now": "the model with your levers, on the last measure"}
 EXTRA_MAX = 2400
 TRAIL_MAX = 800
@@ -66,7 +67,7 @@ TIP_AUTO = "AUTO: the levers that tell the most come first, the axes follow them
 TIP_SLIDE = "slide each axis on to the next lever: the cloud moves from one view of the levers to the next\nwheel over it to move it (it lights up), elsewhere the wheel zooms the view\nAUTO: from the most telling levers to the least"
 PLAY_MS = 40
 PLAY_STEP = 0.01
-TIP_MAP = "MAP: every word of the model placed by what it is close to (UMAP of the model's output words)\nclose points = words the model treats alike, far apart = unrelated\nthe layer path, the reply and the markers stand on the word that weighs most among their top words\ndrawn once per model (a few seconds on the GPU, under a minute on the CPU), then kept\noff: back to the lever axes, as you left them"
+TIP_MAP = "MAP: every word of the model placed by what it is close to (UMAP of the model's output words)\nclose points = words the model treats alike, far apart = unrelated\na layer of the path and a marker stand on one of their top words: the one closest to the others, weighted by their odds\nREPLY stands on the word of the last token read\ndrawn once per model (a few seconds on the GPU; a rougher map in 2 to 3 min on the CPU when the GPU is full, redrawn on the GPU at the next MAP when it has room), then kept\noff: back to the lever axes, as you left them"
 MAP_HIDE = 1e9
 TIP_LINES = "LINES: the reply's tokens joined in the order they were written\noff: the tokens as points only (still clickable)"
 
@@ -97,6 +98,7 @@ class SpaceView(QWidget):
 		self.S = np.zeros((0, 0), dtype=np.float32)
 		self.scale = np.ones(0, dtype=np.float32)
 		self.gdim = 0
+		self.map_full = True
 		self.map_on = False
 		self.axes = []
 		self.seq = []
@@ -169,6 +171,7 @@ class SpaceView(QWidget):
 		if gdim != self.gdim:
 			self.trail, self.sel, self.compare, self.marks, self.focus_full = [], None, None, {}, None
 		self.gdim = gdim
+		self.map_full = d.get("map_full", True) is not False
 		self.ids = list(d.get("ids") or [])
 		self.strs = list(d.get("str") or [])
 		self.edge = np.asarray(d.get("edge") or [], dtype=bool)
@@ -237,6 +240,8 @@ class SpaceView(QWidget):
 			self.M_goal = None
 			self.update()
 			return
+		if old.shape == self.M.shape and np.array_equal(old, self.M):
+			self.M = old
 		self.keep_focus()
 		if self.smooth and self.isVisible() and old.shape == self.M.shape and np.abs(old - self.M).max() > 1e-6:
 			self.M_goal, self.M = self.M, old
@@ -993,7 +998,7 @@ class SpaceView(QWidget):
 
 	def mousePressEvent(self, e):
 		b = e.button()
-		if b == Qt.MouseButton.LeftButton and self.hud_rect.contains(e.position()) and len(self.seq) > 3:
+		if b == Qt.MouseButton.LeftButton and self.hud_rect.contains(e.position()) and len(self.seq) > 3 and not self.map_live():
 			self.hud_drag = True
 			self.press = None
 			i = self.hud_at(e.position())
@@ -1195,7 +1200,7 @@ class SpaceView(QWidget):
 			return (pos.x(), pos.y(), f"{self.names.get(t, t)} · {i + 1} of {len(self.seq)} in the slider order · click: go there")
 		m = self.hit_mark(pos)
 		if m:
-			return (pos.x(), pos.y(), f"{m.upper()} · {MARK_TIPS[m]} · " + " · ".join(shown(w) for w in self.marks[m].get("top") or []))
+			return (pos.x(), pos.y(), f"{m.upper()} · {MAP_REPLY if m == "reply" and self.map_live() else MARK_TIPS[m]} · " + " · ".join(shown(w) for w in self.marks[m].get("top") or []))
 		h = self.hit_path(pos)
 		if h is not None:
 			return (pos.x(), pos.y(), f"L{h['layer']}{h['tag']} · " + (" · ".join(shown(w) for w in h["words"]) or "words not read") + ("  (click: follow the first)" if h["ids"] else ""))
@@ -1416,6 +1421,8 @@ class SpaceBox(QWidget):
 			if getattr(self, "note_text", "").startswith("MAP:"):
 				self.note_text = ""
 				self.update_buttons()
+			if self.view.map_live() and not self.view.map_full:
+				self.set_note("MAP: rough word map (drawn on the CPU while the GPU was full): MAP off and on again redraws it on the GPU when it has room")
 		elif d and self.view.map_on and not self.map_building and self.view.tids:
 			self.view.set_map(False)
 			self.b_map.setChecked(False)
@@ -1429,6 +1436,10 @@ class SpaceBox(QWidget):
 		if on and not self.view.gdim and self.cloud:
 			self.map_building = True
 			self.set_note("MAP: drawing the word map of this model (once, then kept)…")
+			self.map_wanted.emit()
+		elif on and self.view.gdim and not self.view.map_full and not self.map_building:
+			self.map_building = True
+			self.set_note("MAP: rough word map (drawn on the CPU while the GPU was full): trying to redraw it on the GPU…")
 			self.map_wanted.emit()
 		elif not on and self.map_building:
 			self.set_note("MAP: the word map is still drawn in the background, it is kept for this model")
@@ -1674,6 +1685,8 @@ class SpaceBox(QWidget):
 			return
 		last = np.asarray(path[-1], dtype=np.float32)
 		self.reply = last if getattr(self, "reply", None) is None else self.reply * (1 - REPLY_EMA) + last * REPLY_EMA
+		L = len(self.view.tids)
+		self.reply[L:] = last[L:]
 		self.view.marks["reply"] = {"v": self.reply.tolist(), "top": (sp.get("top") or {}).get("str", [[]])[-1] if sp.get("top") else []}
 		self.view.reply_t = time.perf_counter()
 		if not self.auto or i % FOLLOW_EVERY:

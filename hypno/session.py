@@ -28,6 +28,7 @@ from hypno import presets as PS
 from hypno.export import write_lora
 from hypno.layerset import layer_text
 from hypno import space as SP
+from hypno import wordmap as WM
 from hypno.livelens import K as LENS_K, LiveLens
 from lens.lens import Lens, build_index, resolve_path
 from lens.fit import slug
@@ -3728,7 +3729,12 @@ class Session:
 		t = time.time()
 		self.log("EMBEDDING SPACE: drawing the word map (UMAP of the model's output words, once per model)…")
 		res = SP.build_map(self, stop or self.stop_event, lambda f, text: self.emit("progress", {"task": "space_map", "value": f, "text": f"word map · {text}"}))
-		self.log(f"EMBEDDING SPACE: word map ready, {res['n']} words on {res['device']} ({time.time() - t:.1f} s), kept for this model", "ok")
+		if res.get("kept"):
+			self.log("EMBEDDING SPACE: the GPU is still too full to redraw the rough word map, the one drawn on the CPU is kept (MAP again once the GPU has room)", "warn")
+		elif res.get("full"):
+			self.log(f"EMBEDDING SPACE: word map ready, all {res['n']} words laid out on {res['device']} ({time.time() - t:.1f} s), kept for this model", "ok")
+		else:
+			self.log(f"EMBEDDING SPACE: rough word map ready on the CPU ({time.time() - t:.1f} s, the GPU had no room): {WM.LAND_CPU} words laid out, the others placed next to their closest ones; MAP again redraws it on the GPU when it has room", "warn")
 		return res
 
 	def chat(self, text, stop=None, live=True, retry=False, pick=None):

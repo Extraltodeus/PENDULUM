@@ -6,7 +6,7 @@ import torch
 
 import config
 
-VERSION = 1
+VERSION = 2
 NAME = "wordmap.npz"
 LAND_GPU = 400000
 LAND_CPU = 40000
@@ -16,7 +16,8 @@ EPOCHS = 300
 NEG = 5
 A, B = 1.577, 0.8951
 CLIP = 4.0
-CHUNK = 2048
+CHUNKS = (2048, 1024, 512, 256)
+CPU_CHUNK = 2048
 SEED = 7
 ROOM = 1.6
 PCA_N = 20000
@@ -38,14 +39,14 @@ def load(folder, n_vocab):
 		with np.load(p) as z:
 			if int(z["ver"]) != VERSION or int(z["n"]) != n_vocab:
 				return None
-			return z["g"].astype(np.float32)
+			return z["g"].astype(np.float32), bool(z["full"])
 	except (OSError, ValueError, KeyError):
 		return None
 
 
-def save(folder, g):
+def save(folder, g, full):
 	with config.writing(file(folder), "wb") as f:
-		np.savez(f, g=g, ver=np.int64(VERSION), n=np.int64(len(g)))
+		np.savez(f, g=g, ver=np.int64(VERSION), n=np.int64(len(g)), full=np.bool_(full))
 
 
 def check(stop):
@@ -53,30 +54,38 @@ def check(stop):
 		raise Stopped("stopped")
 
 
-def device_for(W, n):
-	dev = W.device
-	if dev.type != "cuda":
-		return dev, min(n, LAND_CPU)
-	n_land = min(n, LAND_GPU)
-	need = n_land * W.shape[1] * 2 + CHUNK * n_land * 6 + n_land * (K * 40 + 64)
-	free, _total = torch.cuda.mem_get_info(dev)
-	return (dev, n_land) if free > need * ROOM else (torch.device("cpu"), min(n, LAND_CPU))
+def gpu_plan(W, n):
+	if W.device.type != "cuda":
+		return None
+	free, _total = torch.cuda.mem_get_info(W.device)
+	for chunk in CHUNKS:
+		need = n * W.shape[1] * 2 + chunk * n * 6 + n * (K * 40 + 64) + chunk * W.shape[1] * 8
+		if free > need * ROOM:
+			return chunk
+	return None
 
 
-def unit_rows(W, ids, dev):
+def plan(W, n):
+	chunk = gpu_plan(W, min(n, LAND_GPU))
+	if chunk:
+		return W.device, min(n, LAND_GPU), chunk
+	return torch.device("cpu"), min(n, LAND_CPU), CPU_CHUNK
+
+
+def unit_rows(W, ids, dev, chunk):
 	out = torch.empty(len(ids), W.shape[1], dtype=torch.float16 if dev.type == "cuda" else torch.float32, device=dev)
-	for a in range(0, len(ids), CHUNK):
-		r = W[ids[a:a + CHUNK].to(W.device)].to(dev, torch.float32)
+	for a in range(0, len(ids), chunk):
+		r = W[ids[a:a + chunk].to(W.device)].to(dev, torch.float32)
 		out[a:a + len(r)] = (r / r.norm(dim=1, keepdim=True).clamp_min(1e-8)).to(out.dtype)
 	return out
 
 
-def knn(Q, X, k, same, stop=None, tick=None):
+def knn(Q, X, k, same, chunk, stop=None, tick=None):
 	n = len(Q)
 	d = torch.empty(n, k, device=Q.device)
 	j = torch.empty(n, k, dtype=torch.long, device=Q.device)
-	for a in range(0, n, CHUNK):
-		s = (Q[a:a + CHUNK] @ X.T).float()
+	for a in range(0, n, chunk):
+		s = (Q[a:a + chunk] @ X.T).float()
 		if same:
 			r = torch.arange(len(s), device=Q.device)
 			s[r, r + a] = -2.0
@@ -121,12 +130,12 @@ def graph(j, w):
 	return u // n, u % n, P
 
 
-def init(X):
+def init(X, chunk):
 	S = X[torch.randperm(len(X), generator=torch.Generator().manual_seed(SEED))[:PCA_N].to(X.device)].float()
 	mean = S.mean(0, keepdim=True)
 	_U, _S, V = torch.pca_lowrank(S - mean, q=3, center=False, niter=4)
 	V = V[:, :3]
-	Y = torch.cat([X[a:a + CHUNK].float() @ V for a in range(0, len(X), CHUNK)]) - mean @ V
+	Y = torch.cat([X[a:a + chunk].float() @ V for a in range(0, len(X), chunk)]) - mean @ V
 	return Y * (10.0 / Y.abs().max().clamp_min(1e-6))
 
 
@@ -159,11 +168,11 @@ def layout(Y, i, j, w, stop=None, tick=None):
 	return Y
 
 
-def place(W, rest, X, Y, dev, stop=None, tick=None):
+def place(W, rest, X, Y, dev, chunk, stop=None, tick=None):
 	out = torch.empty(len(rest), 3, device=dev)
-	for a in range(0, len(rest), CHUNK):
-		Q = unit_rows(W, rest[a:a + CHUNK], dev)
-		d, j = knn(Q, X, PLACE_K, False)
+	for a in range(0, len(rest), chunk):
+		Q = unit_rows(W, rest[a:a + chunk], dev, chunk)
+		d, j = knn(Q, X, PLACE_K, False, chunk)
 		w = member(d)
 		w = w / w.sum(1, keepdim=True)
 		out[a:a + len(Q)] = (w[..., None] * Y[j]).sum(1)
@@ -179,23 +188,26 @@ def build(W, pool, stop=None, progress=None):
 	pool = torch.as_tensor(pool, dtype=torch.long).cpu()
 	if len(pool) < K + 2:
 		raise RuntimeError("too few readable words to draw a map")
-	dev, n_land = device_for(W, len(pool))
+	dev, n_land, chunk = plan(W, len(pool))
 	order = torch.randperm(len(pool), generator=torch.Generator().manual_seed(SEED))
-	land, rest = pool[order[:n_land]].sort().values, pool[order[n_land:]].sort().values
+	land = pool[order[:n_land]].sort().values
+	inside = torch.zeros(W.shape[0], dtype=torch.bool)
+	inside[land] = True
+	rest = torch.nonzero(~inside).flatten()
 	say(0.0, "reading the words")
-	X = unit_rows(W, land, dev)
+	X = unit_rows(W, land, dev, chunk)
 	say(0.04, "nearest words")
-	d, j = knn(X, X, K, True, stop, lambda f: say(0.04 + 0.16 * f, "nearest words"))
+	d, j = knn(X, X, K, True, chunk, stop, lambda f: say(0.04 + 0.16 * f, "nearest words"))
 	i, j, w = graph(j, member(d))
 	say(0.2, "laying out the map")
-	Y = layout(init(X), i, j, w, stop, lambda f: say(0.2 + 0.55 * f, "laying out the map"))
+	Y = layout(init(X, chunk), i, j, w, stop, lambda f: say(0.2 + 0.55 * f, "laying out the map"))
 	say(0.75, "placing the other words")
-	Z = place(W, rest, X, Y, dev, stop, lambda f: say(0.75 + 0.25 * f, "placing the other words")) if len(rest) else Y[:0]
-	allY = torch.cat([Y, Z]).cpu()
-	ids = torch.cat([land, rest])
-	allY -= allY.median(0).values
-	allY /= torch.quantile(allY.norm(dim=1), 0.99).clamp_min(1e-6)
-	g = np.full((W.shape[0], 3), np.nan, dtype=np.float32)
-	g[ids.numpy()] = allY.numpy()
+	Z = place(W, rest, X, Y, dev, chunk, stop, lambda f: say(0.75 + 0.25 * f, "placing the other words")) if len(rest) else Y[:0]
+	g = torch.empty(W.shape[0], 3)
+	g[land] = Y.cpu()
+	g[rest] = Z.cpu()
+	P = g[pool]
+	g -= P.median(0).values
+	g /= torch.quantile((g[pool]).norm(dim=1), 0.99).clamp_min(1e-6)
 	say(1.0, "done")
-	return g, str(dev)
+	return g.numpy().astype(np.float32), n_land == len(pool), str(dev)
