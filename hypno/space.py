@@ -10,6 +10,7 @@ TOP_N = 3
 NEAR_N = 300
 SEED = 7
 MAP_D = 3
+RIM = 0.35
 REGIONS = 16
 REGION_FIT = 30000
 REGION_STEPS = 30
@@ -32,6 +33,8 @@ class Axes:
 			G = torch.zeros(self.At.shape[0], MAP_D, dtype=torch.float32)
 			n = min(len(g), self.At.shape[0])
 			G[:n] = torch.as_tensor(np.nan_to_num(g[:n]))
+			r = G.norm(dim=1, keepdim=True)
+			G = torch.where(r > 1.0, G / r.clamp_min(1e-6) * (1.0 + RIM * torch.tanh((r - 1.0) / RIM)), G)
 			self.G = G.to(self.At.device)
 		self.aug = torch.cat([self.At, shown(self.G)], 1) if self.G is not None else self.At
 		self.true = torch.cat([self.At, self.G], 1) if self.G is not None else self.At

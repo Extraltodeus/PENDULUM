@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QPus
 from ui import eva, evahud, theme
 from ui.iris import BUTTONS, CLICKS, NAMES
 from ui.tokens import lever_color
-from ui.widgets import guard_wheel, toggle
+from ui.widgets import toggle
 
 LABELS = 40
 LABEL_TRY = 300
@@ -71,7 +71,10 @@ PLAY_STEP = 0.01
 TIP_MAP = "MAP: every word of the model placed by what it is close to (UMAP of the model's output words)\nclose points = words the model treats alike, far apart = unrelated\na layer of the path and a marker stand on one of their top words: the one closest to the others, weighted by their odds\nREPLY stands on the word of the last token read\ndrawn once per model (a few seconds on the GPU; a rougher map in 2 to 3 min on the CPU when the GPU is full, redrawn on the GPU at the next MAP when it has room), then kept\noff: back to the lever axes, as you left them"
 MAP_HIDE = 1e9
 TIP_COLOR = "COLOUR: the words tinted by one lever, its + side in the + colour, its − side in the − colour, the stronger the brighter\nits poles are drawn bold on the map (as the poles of the levers you use)\nNO COLOUR: plain grey words"
-COLOR_GAMMA = 0.6
+COLOR_GAMMA = 0.5
+COLOR_PCT = 90
+COLOR_DIM = 0.45
+COLOR_BIG = 0.5
 REGION_ALPHA = 120
 TIP_LINES = "LINES: the reply's tokens joined in the order they were written\noff: the tokens as points only (still clickable)"
 
@@ -812,17 +815,24 @@ class SpaceView(QWidget):
 		order = seen[np.argsort(-q[seen, 2])]
 		z = q[order, 2]
 		lo, hi = float(z.min()), float(z.max())
-		a = (200 - 150 * (z - lo) / max(hi - lo, 1e-6)).astype(np.uint32)
-		r, g, b = self.point_rgb(order)
+		a = 200 - 150 * (z - lo) / max(hi - lo, 1e-6)
+		r, g, b, w = self.point_rgb(order)
+		if w is not None:
+			a = np.maximum(a * (COLOR_DIM + (1 - COLOR_DIM) * np.minimum(1.0, w / COLOR_BIG)), 255 * w)
+		a = np.clip(a, 0, 255).astype(np.uint32)
 		val = (a << 24) | ((a * r // 255) << 16) | ((a * g // 255) << 8) | (a * b // 255)
-		size = max(1, int(round(2 * dpr)))
-		xs = np.round(q[order, 0] * dpr - size / 2).astype(np.int64)
-		ys = np.round(q[order, 1] * dpr - size / 2).astype(np.int64)
-		ok = (xs >= 0) & (ys >= 0) & (xs <= W - size) & (ys <= H - size)
-		xs, ys, val = xs[ok], ys[ok], val[ok]
-		for dy in range(size):
-			for dx in range(size):
-				arr[ys + dy, xs + dx] = val
+		base = max(1, int(round(2 * dpr)))
+		big = np.zeros(len(order), dtype=bool) if w is None else w >= COLOR_BIG
+		for sel, size in ((~big, base), (big, base + max(1, int(round(dpr))))):
+			if not sel.any():
+				continue
+			xs = np.round(q[order[sel], 0] * dpr - size / 2).astype(np.int64)
+			ys = np.round(q[order[sel], 1] * dpr - size / 2).astype(np.int64)
+			ok = (xs >= 0) & (ys >= 0) & (xs <= W - size) & (ys <= H - size)
+			xs, ys, v = xs[ok], ys[ok], val[sel][ok]
+			for dy in range(size):
+				for dx in range(size):
+					arr[ys + dy, xs + dx] = v
 		p.drawImage(QPointF(0, 0), img)
 
 	def point_rgb(self, order):
@@ -830,14 +840,17 @@ class SpaceView(QWidget):
 		base = np.array([c.red(), c.green(), c.blue()], dtype=np.float32)
 		t = self.color_tid
 		if not (self.map_live() and t in self.tids):
-			return tuple(np.full(len(order), int(x), dtype=np.uint32) for x in base)
+			return tuple(np.full(len(order), int(x), dtype=np.uint32) for x in base) + (None,)
 		j = self.tids.index(t)
-		x = np.clip(self.S[order, j] / max(float(self.scale[j]), 1e-6), -1.0, 1.0)
-		w = (np.abs(x) ** COLOR_GAMMA)[:, None]
-		pc, mc = QColor(theme.PLUS), QColor(theme.MINUS)
+		key = (self.cloud_ver, len(self.S), j)
+		if getattr(self, "color_ref", (None, 0))[0] != key:
+			self.color_ref = (key, max(float(np.percentile(np.abs(self.S[:, j]), COLOR_PCT)), 1e-6))
+		x = np.clip(self.S[order, j] / self.color_ref[1], -1.0, 1.0)
+		w = np.abs(x) ** COLOR_GAMMA
+		pc, mc = vivid(QColor(theme.PLUS)), vivid(QColor(theme.MINUS))
 		tip = np.where(x[:, None] >= 0, np.array([pc.red(), pc.green(), pc.blue()], dtype=np.float32), np.array([mc.red(), mc.green(), mc.blue()], dtype=np.float32))
-		rgb = (base * (1 - w) + tip * w).clip(0, 255).astype(np.uint32)
-		return rgb[:, 0], rgb[:, 1], rgb[:, 2]
+		rgb = (base * (1 - w[:, None]) + tip * w[:, None]).clip(0, 255).astype(np.uint32)
+		return rgb[:, 0], rgb[:, 1], rgb[:, 2], w
 
 	def map_vecs(self, gs):
 		V = np.zeros((len(gs), self.dim()), dtype=np.float32)
@@ -868,7 +881,7 @@ class SpaceView(QWidget):
 				continue
 			name = self.names.get(t, t).upper()
 			for (x, y, _z), sign, words in ((b, "+", self.poles[t].get("pw") or []), (a, "−", self.poles[t].get("mw") or [])):
-				label = f"{sign}{name}" + (f"  {' · '.join(words[:2])}" if words else "")
+				label = (f"+{name}" + (f"  {' · '.join(words[:2])}" if words else "")) if sign == "+" else (f"−  {' · '.join(words[:2])}" if words else "−")
 				w = fm.horizontalAdvance(label)
 				lx = max(2.0, min(x + 6, self.width() - w - 2))
 				p.setPen(col)
@@ -1203,6 +1216,13 @@ class SpaceView(QWidget):
 		if b != Qt.MouseButton.LeftButton:
 			return
 		if press[2] == 2:
+			k = self.strip_layer(pos)
+			if k is not None:
+				w, _wo, _layers = self.sel_paths()
+				if w is not None and k < len(w) and len(w[k]) == self.dim():
+					self.focus(self.to3([w[k]])[0], w[k])
+					self.near_wanted.emit([float(x) for x in w[k]], [float(x) for x in self.view_scale()])
+				return
 			v = self.full_at(pos)
 			if v is not None:
 				self.focus(self.to3([v])[0], v)
@@ -1416,7 +1436,7 @@ class SpaceBox(QWidget):
 		bar.setSpacing(6)
 		self.combos = []
 		for k, tag in enumerate("XYZ"):
-			c = guard_wheel(QComboBox())
+			c = QComboBox()
 			c.setFont(theme.mono(8))
 			c.setMinimumWidth(70)
 			c.setToolTip(f"lever on the {tag} axis")
@@ -1424,7 +1444,7 @@ class SpaceBox(QWidget):
 			c.setMinimumWidth(40)
 			bar.addWidget(c, 1)
 			self.combos.append(c)
-		self.c_color = guard_wheel(QComboBox())
+		self.c_color = QComboBox()
 		self.c_color.setFont(theme.mono(8))
 		self.c_color.setToolTip(TIP_COLOR)
 		self.c_color.setVisible(False)
@@ -1578,6 +1598,14 @@ class SpaceBox(QWidget):
 		self.set_note(f"MAP: the word map could not be drawn ({why})" if why else "MAP: the word map could not be drawn")
 		self.map_ui()
 
+	def tint(self, c, col):
+		c.setStyleSheet(f"QComboBox {{ color: {col.name()}; }}" if col else "")
+
+	def item_colors(self, c):
+		for i in range(c.count()):
+			col = self.view.colors.get(c.itemData(i))
+			c.setItemData(i, vivid(QColor(col)) if col else QColor(theme.TEXT), Qt.ItemDataRole.ForegroundRole)
+
 	def fill_color(self):
 		c = self.c_color
 		c.blockSignals(True)
@@ -1585,15 +1613,14 @@ class SpaceBox(QWidget):
 		c.addItem("NO COLOUR", None)
 		for t in self.listed():
 			c.addItem("COLOUR · " + self.names.get(t, t).upper(), t)
+		self.item_colors(c)
 		c.setCurrentIndex(max(0, c.findData(self.view.color_tid)) if self.view.color_tid in self.view.tids else 0)
-		col = self.view.colors.get(self.view.color_tid) if self.view.color_tid in self.view.tids else None
-		c.setStyleSheet(f"color: {col.name()};" if col else "")
+		self.tint(c, self.view.colors.get(self.view.color_tid) if self.view.color_tid in self.view.tids else None)
 		c.blockSignals(False)
 
 	def on_color(self, _i):
 		self.view.color_tid = self.c_color.currentData()
-		col = self.view.colors.get(self.view.color_tid)
-		self.c_color.setStyleSheet(f"color: {col.name()};" if col else "")
+		self.tint(self.c_color, self.view.colors.get(self.view.color_tid))
 		self.view.update()
 		self.changed.emit()
 
@@ -1663,10 +1690,10 @@ class SpaceBox(QWidget):
 			c.clear()
 			for t in self.listed():
 				c.addItem(self.names.get(t, t).upper(), t)
+			self.item_colors(c)
 			if k < len(axes):
 				c.setCurrentIndex(max(0, c.findData(axes[k])))
-				col = self.view.colors.get(axes[k])
-				c.setStyleSheet(f"color: {col.name()};" if col else "")
+				self.tint(c, self.view.colors.get(axes[k]))
 			c.blockSignals(False)
 		self.view.set_axes(axes, self.order or self.listed(), getattr(self, "u0", self.view.u))
 		if len(self.view.seq) > 3:
@@ -1693,8 +1720,7 @@ class SpaceBox(QWidget):
 				j0, j1, f = self.view.blend[a]
 				c.blockSignals(True)
 				c.setCurrentIndex(max(0, c.findData(self.view.tids[j0 if f < 0.5 else j1])))
-				col = self.view.axis_color(a)
-				c.setStyleSheet(f"color: {col.name()};")
+				self.tint(c, self.view.axis_color(a))
 				c.blockSignals(False)
 				c.setToolTip(f"{'XYZ'[a]} axis: {self.view.axis_name(a)}")
 		if live:
