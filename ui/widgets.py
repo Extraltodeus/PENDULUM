@@ -2885,7 +2885,7 @@ class LensHeat(QWidget):
 		tv = fr["tv"][l][0]
 		inten = min(1.0, 0.18 + 2.2 * fr["p"][l][0])
 		k = abs(tv)
-		return theme.mix(theme.PANEL2, theme.PLUS if tv >= 0 else theme.MINUS, min(1.0, k * 3.0) * inten) if k > 0.05 else theme.mix(theme.PANEL2, theme.TEXT, 0.35 * inten)
+		return theme.mix(theme.PANEL2, theme.PLUS if tv >= 0 else theme.MINUS, min(1.0, k * 3.0) * inten) if k > 0.05 else theme.qc(theme.PANEL2)
 
 	def restyle(self):
 		frames = list(self.frames)

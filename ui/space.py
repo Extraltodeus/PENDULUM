@@ -20,6 +20,7 @@ HELP = "\n".join([
 	"",
 	"orbit / move      the mouse buttons of the iris (settings ⚙ → NAVIGATION)",
 	"wheel             zoom",
+	"left + right drag up / down: move the view up or down",
 	"double-click      center on a word, a reply token, a layer or a marker",
 	"◎ CENTER / C      back to the middle   ⌖ RESET / Home   tilt, zoom and position",
 	"⟳ ROTATE          slow turn, as the iris",
@@ -153,6 +154,7 @@ class SpaceView(QWidget):
 		self.menu_block = 0.0
 		self.drag = None
 		self.pan_drag = None
+		self.lift_drag = None
 		self.set_controls("left", "right", "middle click", "middle double-click")
 		self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 		self.hover = None
@@ -166,10 +168,11 @@ class SpaceView(QWidget):
 		self.labelled = []
 		self.names = dict(names or {})
 		self.colors = {t: lever_color(n) for n, t in enumerate(self.names)}
-		self.tids = list(d.get("tids") or [])
-		gdim = int(d.get("gdim") or 0) if self.tids else 0
-		if gdim != self.gdim:
+		tids = list(d.get("tids") or [])
+		gdim = int(d.get("gdim") or 0) if tids else 0
+		if gdim != self.gdim or tids != self.tids:
 			self.trail, self.sel, self.compare, self.marks, self.focus_full = [], None, None, {}, None
+		self.tids = tids
 		self.gdim = gdim
 		self.map_full = d.get("map_full", True) is not False
 		self.ids = list(d.get("ids") or [])
@@ -242,12 +245,12 @@ class SpaceView(QWidget):
 			return
 		if old.shape == self.M.shape and np.array_equal(old, self.M):
 			self.M = old
-		self.keep_focus()
 		if self.smooth and self.isVisible() and old.shape == self.M.shape and np.abs(old - self.M).max() > 1e-6:
 			self.M_goal, self.M = self.M, old
 			self.start_anim()
 		else:
 			self.M_goal = None
+		self.keep_focus()
 		self.follow_model()
 		self.update()
 
@@ -506,7 +509,7 @@ class SpaceView(QWidget):
 			lines.append(("XYZ"[a] + "  " + self.axis_name(a), vivid(self.axis_color(a))))
 		for key in ("model", "now"):
 			m = self.marks.get(key)
-			if m:
+			if m and len(m["v"]) == self.M.shape[0]:
 				c = np.asarray(m["v"], dtype=np.float32) @ self.M
 				lines.append((f"{key.upper():<6} " + "  ".join(f"{'XYZ'[a]} {c[a]:+.2f}" for a in range(3)), QColor(theme.ACCENT if key == "now" else theme.TEXT)))
 		x0, y0 = 8.0, 8.0
@@ -1011,6 +1014,15 @@ class SpaceView(QWidget):
 		if b == Qt.MouseButton.RightButton:
 			self.rdrag = [e.position(), False]
 			QApplication.instance().installEventFilter(self)
+		both = Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton
+		if (e.buttons() & both) == both:
+			self.drag = self.pan_drag = None
+			self.press = None
+			self.lift_drag = (e.position(), self.lift)
+			if self.rdrag is not None:
+				self.rdrag[1] = True
+			self.setCursor(Qt.CursorShape.SizeVerCursor)
+			return
 		self.press = (e.position(), b, 1)
 		if b == BUTTONS[self.orbit_name]:
 			self.drag = (e.position(), self.az, self.el)
@@ -1025,6 +1037,15 @@ class SpaceView(QWidget):
 			return
 		if self.rdrag is not None and not self.rdrag[1] and (pos - self.rdrag[0]).manhattanLength() > DRAG:
 			self.rdrag[1] = True
+		if self.lift_drag is not None:
+			start, lift = self.lift_drag
+			self.goal = None
+			self.focus_full = None
+			self.lift = max(FLOOR, min(-FLOOR, lift + (pos.y() - start.y()) * DIST * self.zoom * 0.0016))
+			self.focused = False
+			self.set_track(False)
+			self.update()
+			return
 		if self.pan_drag is not None:
 			self.goal = None
 			start, (px, pz) = self.pan_drag
@@ -1065,6 +1086,12 @@ class SpaceView(QWidget):
 				self.menu_block = time.perf_counter() + 0.5
 			self.rdrag = None
 			QTimer.singleShot(700, self.unfilter)
+		if self.lift_drag is not None:
+			if not (e.buttons() & (Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton)):
+				self.lift_drag = None
+				self.unsetCursor()
+			self.press = None
+			return
 		press = self.press
 		if self.pan_drag is not None and b == BUTTONS[self.pan_name]:
 			self.pan_drag = None
@@ -1684,7 +1711,8 @@ class SpaceBox(QWidget):
 		if not path or len(path[-1]) != self.view.dim():
 			return
 		last = np.asarray(path[-1], dtype=np.float32)
-		self.reply = last if getattr(self, "reply", None) is None else self.reply * (1 - REPLY_EMA) + last * REPLY_EMA
+		old = getattr(self, "reply", None)
+		self.reply = last if old is None or old.shape != last.shape else old * (1 - REPLY_EMA) + last * REPLY_EMA
 		L = len(self.view.tids)
 		self.reply[L:] = last[L:]
 		self.view.marks["reply"] = {"v": self.reply.tolist(), "top": (sp.get("top") or {}).get("str", [[]])[-1] if sp.get("top") else []}
