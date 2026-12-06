@@ -2,8 +2,6 @@ import numpy as np
 import torch
 
 from hypno import wordmap as WM
-from persona import levers as LV
-from persona import mix as MX
 
 CLOUD_N = 2400
 EDGE_N = 40
@@ -15,9 +13,7 @@ MAP_D = 3
 
 
 class Axes:
-	def __init__(self, s, tids, A, by, wm):
-		self.tids = list(tids)
-		self.by = dict(by)
+	def __init__(self, s, A, wm):
 		self.A = A
 		self.wm = wm
 		self.F = A.float()
@@ -39,77 +35,17 @@ class Axes:
 		return self.aug[torch.as_tensor(ids, device=self.aug.device)]
 
 	def tags(self):
-		return {"gdim": self.gdim, "map_full": self.full, "by": self.by}
-
-
-def row_norms(s, W):
-	c = getattr(s, "space_row_norms", None)
-	if c is None or c[0] is not W:
-		norms = torch.empty(W.shape[0], device=W.device, dtype=torch.float32)
-		for a in range(0, W.shape[0], 32768):
-			norms[a:a + 32768] = W[a:a + 32768].float().norm(dim=-1)
-		c = (W, norms.clamp_min(1e-8))
-		s.space_row_norms = c
-	return c[1]
-
-
-def lever_key(t, lv):
-	return (t, id(lv.get("dirs")), id(lv.get("norm")), tuple(lv.get("layers") or []), tuple(sorted((str(k), float(v)) for k, v in (lv.get("weights") or {}).items())))
-
-
-@torch.no_grad()
-def push_axis(ro, lv, norms):
-	u = None
-	for l, v in LV.unit_vectors(lv).items():
-		x = ro.transport(torch.as_tensor(np.asarray(v, dtype=np.float32), device=ro.device), int(l)).float()
-		u = x if u is None else u + x
-	if u is None:
-		return None
-	u = u * ro.gamma
-	n = float(u.norm())
-	if n < 1e-8:
-		return None
-	return (ro.W @ (u / n).to(ro.W.dtype)).float() / norms
-
-
-def lever_axes(s):
-	ro = getattr(s, "readout", None)
-	W = getattr(ro, "W", None)
-	if W is None:
-		return None
-	measured = list(s.scorer.ids) if s.scorer and s.axis_stack is not None else []
-	built = {t: lv for t, lv in (getattr(s, "levers", None) or {}).items() if isinstance(lv, dict) and lv.get("dirs") and lv.get("layers") and not MX.fixed(lv)}
-	order = [d["id"] for d in s.defs if d["id"] in built or d["id"] in measured]
-	key = (id(W), id(s.axis_stack), tuple(lever_key(t, built[t]) if t in built else (t,) for t in order))
-	c = getattr(s, "lever_axes_cache", None)
-	if c is not None and c[0] == key:
-		return c[1]
-	norms = row_norms(s, W)
-	rows, by = [], {}
-	for t in order:
-		a = push_axis(ro, built[t], norms) if t in built else None
-		if a is not None:
-			by[t] = "push"
-		elif t in measured:
-			a = s.axis_stack[measured.index(t)].float()
-			by[t] = "words"
-		else:
-			continue
-		rows.append(a)
-	res = ([t for t in order if t in by], torch.stack(rows).half() if rows else None, by)
-	s.lever_axes_cache = (key, res)
-	return res
+		return {"gdim": self.gdim, "map_full": self.full}
 
 
 def axes(s):
-	la = lever_axes(s)
-	if la is None or la[1] is None:
+	A = s.axis_stack
+	if A is None:
 		return None
-	tids, A, by = la
 	wm = word_map(s)
 	c = getattr(s, "space_axes", None)
 	if c is None or c.A is not A or c.wm is not wm:
-		c = Axes(s, tids, A, by, wm)
+		c = Axes(s, A, wm)
 		s.space_axes = c
 	return c
 
@@ -167,12 +103,12 @@ def tops(s, idx):
 
 def cloud(s, n=CLOUD_N):
 	c = axes(s)
-	if c is None or not c.tids:
+	if c is None or not s.scorer or not s.scorer.ids:
 		return {"tids": [], "ids": [], "str": [], "edge": [], "s": []}
 	A = c.F
 	pool = torch.nonzero(s.token_mask(A.device)).flatten()
 	if not len(pool):
-		return {"tids": list(c.tids), "ids": [], "str": [], "edge": [], "s": [], **c.tags()}
+		return {"tids": list(s.scorer.ids), "ids": [], "str": [], "edge": [], "s": [], **c.tags()}
 	sc = A[:, pool]
 	k = min(EDGE_N, len(pool))
 	edge = set()
@@ -183,7 +119,7 @@ def cloud(s, n=CLOUD_N):
 	fill = np.random.default_rng(SEED).choice(rest, size=min(len(rest), max(0, n - len(edge))), replace=False) if len(rest) else np.zeros(0, dtype=np.int64)
 	ids = sorted(edge | {int(i) for i in fill})
 	pts = c.rows(ids).cpu().numpy()
-	return {"tids": list(c.tids), "ids": ids, "str": [s.strings[i].strip() for i in ids], "edge": [i in edge for i in ids], "s": pts.round(5).tolist(), **c.tags()}
+	return {"tids": list(s.scorer.ids), "ids": ids, "str": [s.strings[i].strip() for i in ids], "edge": [i in edge for i in ids], "s": pts.round(5).tolist(), **c.tags()}
 
 
 def point(s, i, c=None):
@@ -208,7 +144,7 @@ def live(s, layers, tok):
 def compare(s, reply, i):
 	c = axes(s)
 	if c is None:
-		raise RuntimeError("no lever to draw yet: the embedding space has no axes")
+		raise RuntimeError("no measured lever: the embedding space has no axes")
 	if not s.history or s.history[-1]["role"] != "assistant":
 		raise RuntimeError("no finished reply to read again")
 	reply = [int(t) for t in reply]
@@ -243,7 +179,7 @@ def compare(s, reply, i):
 @torch.no_grad()
 def near(s, v, scale, n=NEAR_N):
 	c = axes(s)
-	if c is None or not c.tids:
+	if c is None or not s.scorer or not s.scorer.ids:
 		return None
 	T = c.true
 	v = torch.as_tensor(v, dtype=torch.float32, device=T.device)
@@ -256,13 +192,13 @@ def near(s, v, scale, n=NEAR_N):
 		sc = torch.cat([sc[:L], root(sc[L:])])
 	d = (((T - v) / sc) ** 2).sum(1).masked_fill(c.keep == 0, float("inf"))
 	ids = d.topk(min(n, int((c.keep > 0).sum())), largest=False).indices.tolist()
-	return {"tids": list(c.tids), "ids": ids, "str": [s.strings[i].strip() for i in ids], "edge": [False] * len(ids), "s": c.rows(ids).cpu().numpy().round(5).tolist(), **c.tags()}
+	return {"tids": list(s.scorer.ids), "ids": ids, "str": [s.strings[i].strip() for i in ids], "edge": [False] * len(ids), "s": c.rows(ids).cpu().numpy().round(5).tolist(), **c.tags()}
 
 
 @torch.no_grad()
 def model(s):
 	c = axes(s)
-	if c is None or not c.tids:
+	if c is None or not s.scorer or not s.scorer.ids:
 		return None
 	now, base = s.token_tags()
 	plain, steered = (base, now) if base else (now, None)
@@ -273,4 +209,4 @@ def model(s):
 		pos, idx = spots(c, p.float()[None])
 		return {"v": pos[0].cpu().numpy().round(5).tolist(), "top": tops(s, idx)["str"][0]}
 
-	return {"tids": list(c.tids), "model": where(s.pmeans.get(plain)) if plain else None, "now": where(s.pmeans.get(steered)) if steered else None, "neutral": where((s.reference or {}).get("pmean")), "tags": [plain, steered], **c.tags()}
+	return {"tids": list(s.scorer.ids), "model": where(s.pmeans.get(plain)) if plain else None, "now": where(s.pmeans.get(steered)) if steered else None, "neutral": where((s.reference or {}).get("pmean")), "tags": [plain, steered], **c.tags()}

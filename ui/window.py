@@ -708,7 +708,7 @@ class MainWindow(Frameless, QMainWindow):
 	def want_space(self):
 		if not self.snap.get("loaded") or not self.dock.is_shown("space"):
 			return
-		key = (self.model_path(), tuple(t["id"] for t in self.snap.get("traits") or []), tuple(sorted((t, tuple(lv.get("layers") or []), str(lv.get("layout")), str(lv.get("kind")), str(lv.get("gain"))) for t, lv in self.levers.items())))
+		key = (self.model_path(), tuple(t["id"] for t in self.snap.get("traits") or []))
 		if key != self.space_key:
 			self.space_key = key
 			self.worker.light("space_cloud", lambda s: s.space_cloud(), "embedding space")
@@ -3241,8 +3241,7 @@ class MainWindow(Frameless, QMainWindow):
 		}
 		self.iris.set_state(st)
 		self.tokens.set_levers({t["id"]: t["name"] for t in every}, [t["id"] for t in every if t["id"] not in self.inactive])
-		spaced = list(every) + list(self.snap.get("extra_levers") or [])
-		self.space.set_levers({t["id"]: t["name"] for t in spaced}, [t["id"] for t in spaced if t["id"] not in self.inactive], {t: self.applied.get(t, 0.0) * scale for t in self.applied}, [r["id"] for r in order_rows(spaced, self.ui.get("lever_order") or [])])
+		self.space.set_levers({t["id"]: t["name"] for t in every}, [t["id"] for t in every if t["id"] not in self.inactive], {t: self.applied.get(t, 0.0) * scale for t in self.applied}, [r["id"] for r in order_rows(list(every), self.ui.get("lever_order") or [])])
 		self.want_space()
 		self.tokens.set_band(st["band"])
 		self.tokens_moved()

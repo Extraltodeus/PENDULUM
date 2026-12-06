@@ -183,7 +183,7 @@ class SpaceView(QWidget):
 		if self.gdim and len(self.S):
 			self.scale[len(self.tids):] = self.scale[len(self.tids):].max()
 		self.base_n = len(self.ids)
-		self.empty = "" if len(self.S) else "load a model: its levers become the axes" if not d else "no lever to draw yet: a built lever becomes an axis (or one with words on both sides)" if not self.tids else "no readable word in the vocabulary"
+		self.empty = "" if len(self.S) else "load a model: its levers become the axes" if not d else "no measured lever: a lever needs words on both sides to be an axis" if not self.tids else "no readable word in the vocabulary"
 		if len(self.seq) != len(self.tids) or (self.seq and max(self.seq) >= len(self.tids)):
 			self.seq = list(range(len(self.tids)))
 		self.set_u(self.u)
@@ -1579,9 +1579,7 @@ class SpaceBox(QWidget):
 				col = self.view.axis_color(a)
 				c.setStyleSheet(f"color: {col.name()};")
 				c.blockSignals(False)
-				by = (self.cloud or {}).get("by") or {}
-				how = {"push": "\nread from where the lever pushes the model (its direction through the lens and the output words)", "words": "\nread from its words (the lever is not built yet)"}.get(by.get(self.view.tids[j0 if f < 0.5 else j1]), "")
-				c.setToolTip(f"{'XYZ'[a]} axis: {self.view.axis_name(a)}{how}")
+				c.setToolTip(f"{'XYZ'[a]} axis: {self.view.axis_name(a)}")
 		if live:
 			self.map_ui()
 
