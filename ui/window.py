@@ -1758,18 +1758,21 @@ class MainWindow(Frameless, QMainWindow):
 		return gpus
 
 	def plan_job(self, m, ctx, lens, gpus, st=None):
+		st = st if st is not None else config.load_settings()
 		opts = self.load_opts(m["path"], st)
-		key = (m["path"], ctx, (lens or {}).get("key"), tuple(int(g["free"] / 2**30) for g in gpus), json.dumps(opts, sort_keys=True))
+		mmproj = st.get("mmproj")
+		key = (m["path"], ctx, (lens or {}).get("key"), tuple(int(g["free"] / 2**30) for g in gpus), json.dumps(opts, sort_keys=True), json.dumps(mmproj, sort_keys=True), self.margin)
 		llama_dir, margin, loaded = self.llama_dir, self.margin, bool(self.snap.get("loaded"))
 
 		def job():
 			from engine.gpus import plan_load
+			from engine.mtmd import pick_mmproj, vision_bytes
 
 			lb = lens_vram(m, lens)
-			plan = plan_load(llama_dir, m["path"], gpus, ctx, m["n_layer"], lens_bytes=lb, base_margin_mib=margin, options=opts)
+			plan = plan_load(llama_dir, m["path"], gpus, ctx, m["n_layer"], lens_bytes=lb, base_margin_mib=margin, options=opts, vision_bytes=vision_bytes(pick_mmproj(m["path"], mmproj)))
 			if loaded:
 				plan.setdefault("notes", []).append("the current model is unloaded first")
-			return {"plan": plan, "lens_bytes": lb}
+			return {"plan": plan, "lens_bytes": lb, "loaded": loaded, "path": m["path"], "n_ctx": ctx}
 
 		return key, job
 
@@ -1967,14 +1970,26 @@ class MainWindow(Frameless, QMainWindow):
 			self.run_align(go=True, at=at)
 		self.log.add("lever settings carried over from the previous model: " + (", ".join(f"{self.lever_name(t)} {v:+.2f}" for t, v in sorted(carry["strengths"].items())[:6]) or "every lever at 0") + (f" · {len(self.targets)} target(s)" if self.targets else "") + (" · system prompt" if carry["system"] else ""), "ok")
 
+	def ready_plan(self, path, lens, n_ctx):
+		cur = self.drawer.current_model()
+		m = cur if cur and cur.get("path") == path else next((x for x in self.catalog if x.get("path") == path), None)
+		gpus = self.plan_gpus()
+		if self.snap.get("loaded") or not m or not m.get("n_layer") or m.get("convert") or not gpus or not self.llama_dir:
+			return None
+		key, _job = self.plan_job(m, n_ctx, lens, gpus)
+		res = self.planner.cache.get(key)
+		return copy.deepcopy(res) if res and res.get("plan") and not res.get("loaded") else None
+
 	def load_model(self, path, entry, n_ctx):
 		keep = self.drawer.keep.currentData()
 		lens = entry if entry else None
 		source = path.lower().endswith(".safetensors") or os.path.isdir(path)
 		size = next((m.get("size") or 0 for m in self.catalog if m.get("path") == path), 0) or (os.path.getsize(path) if os.path.isfile(path) else 0)
 
-		def job(s, p=path, e=lens, c=n_ctx):
-			s.load(p, e, c, on_progress=lambda v: s.emit("progress", {"task": "load", "value": v}), cancel=self.worker.cancel, keep=self.carry is None)
+		ready = self.ready_plan(path, lens, n_ctx)
+
+		def job(s, p=path, e=lens, c=n_ctx, r=ready):
+			s.load(p, e, c, on_progress=lambda v: s.emit("progress", {"task": "load", "value": v}), cancel=self.worker.cancel, keep=self.carry is None, ready=r)
 			s.ensure_band(self.worker.stop)
 			if "baseline" not in s.summaries:
 				s.profile("baseline", quick=False, stop=self.worker.stop)

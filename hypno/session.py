@@ -738,6 +738,22 @@ class Session:
 		plan = plan_load(self.engine.lib.dir, path, self.engine.lib.gpus(), n_ctx, s["n_layer"], lens_bytes=lb, base_margin_mib=int(self.settings.get("vram_reserve_mb", 900)), options=self.load_options(path), vision_bytes=vision_bytes(pick_mmproj(path, self.settings.get("mmproj"))))
 		return {"summary": s, "lens": entry, "plan": plan, "lens_bytes": lb}
 
+	def reuse_plan(self, path, n_ctx, lens_entry, ready):
+		if not ready:
+			return None
+		if ready.get("path") != path or int(ready.get("n_ctx") or 0) != int(n_ctx or self.settings.get("n_ctx", 8192)):
+			self.log("VRAM plan computed again: the one in the model drawer was for another model or context")
+			return None
+		self.ensure_engine()
+		s = gguf_summary(path, self.llama_dir())
+		entry = self.pick_lens(s, lens_entry)
+		if lens_vram(s, entry) != ready.get("lens_bytes"):
+			self.log("VRAM plan computed again: the lens is not the one the model drawer planned with")
+			return None
+		plan = dict(ready["plan"])
+		self.log("VRAM plan: the one already shown in the model drawer (same model, context, lens, options and free VRAM, no model loaded in between)")
+		return {"summary": s, "lens": entry, "plan": plan, "lens_bytes": ready["lens_bytes"]}
+
 	def load_options(self, path):
 		per = (self.settings.get("load_models") or {}).get(os.path.basename(path)) or {}
 		return {**(self.settings.get("load") or {}), **per}
@@ -814,7 +830,7 @@ class Session:
 		self.log(f"converted in {time.time() - t0:.0f} s → {os.path.basename(out)} ({os.path.getsize(out) / 2**30:.2f} GB)", "ok")
 		return out
 
-	def load(self, path, lens_entry="auto", n_ctx=None, on_progress=None, cancel=None, keep=True):
+	def load(self, path, lens_entry="auto", n_ctx=None, on_progress=None, cancel=None, keep=True, ready=None):
 		self.unload()
 		if not stconvert.is_source(path):
 			self.emit("state_preview", dict(self.peek_state(path), keep=keep))
@@ -822,7 +838,7 @@ class Session:
 			path = self.convert_source(path, cancel)
 		self.log(f"planning {os.path.basename(path)}")
 		self.emit("progress", {"task": "plan", "value": 0.0})
-		p = self.plan_for(path, n_ctx, lens_entry)
+		p = self.reuse_plan(path, n_ctx, lens_entry, ready) or self.plan_for(path, n_ctx, lens_entry)
 		plan, entry = p["plan"], p["lens"]
 		for note in plan.get("notes") or []:
 			self.log(note, "warn")
