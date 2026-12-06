@@ -708,10 +708,10 @@ class MainWindow(Frameless, QMainWindow):
 	def want_space(self):
 		if not self.snap.get("loaded") or not self.dock.is_shown("space"):
 			return
-		key = (self.model_path(), tuple(t["id"] for t in self.snap.get("traits") or []))
+		key = (self.model_path(), tuple(t["id"] for t in self.snap.get("traits") or []), int(self.prefs.get("space_points", 2400)), int(self.prefs.get("space_regions", 16)))
 		if key != self.space_key:
 			self.space_key = key
-			self.worker.light("space_cloud", lambda s: s.space_cloud(), "embedding space")
+			self.worker.light("space_cloud", lambda s, n=int(self.prefs.get("space_points", 2400)), k=int(self.prefs.get("space_regions", 16)): s.space_cloud(n, k), "embedding space")
 		self.worker.light("space_model", lambda s: s.space_model(), "embedding space: where the model sits")
 
 	def keep_space(self):
@@ -1074,6 +1074,8 @@ class MainWindow(Frameless, QMainWindow):
 		elif self.prefs.get("concept_count", 120) != getattr(self, "_concept_count", None):
 			self.refresh_iris()
 		self._concept_count = self.prefs.get("concept_count", 120)
+		if hasattr(self, "space_key"):
+			self.want_space()
 
 	def apply_sync_prefs(self):
 		self.sync_view.setVisible(bool(self.prefs.get("sync_strip")))

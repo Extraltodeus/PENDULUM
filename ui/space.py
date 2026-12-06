@@ -70,6 +70,9 @@ PLAY_MS = 40
 PLAY_STEP = 0.01
 TIP_MAP = "MAP: every word of the model placed by what it is close to (UMAP of the model's output words)\nclose points = words the model treats alike, far apart = unrelated\na layer of the path and a marker stand on one of their top words: the one closest to the others, weighted by their odds\nREPLY stands on the word of the last token read\ndrawn once per model (a few seconds on the GPU; a rougher map in 2 to 3 min on the CPU when the GPU is full, redrawn on the GPU at the next MAP when it has room), then kept\noff: back to the lever axes, as you left them"
 MAP_HIDE = 1e9
+TIP_COLOR = "COLOUR: the words tinted by one lever, its + side in the + colour, its − side in the − colour, the stronger the brighter\nits poles are drawn bold on the map (as the poles of the levers you use)\nNO COLOUR: plain grey words"
+COLOR_GAMMA = 0.6
+REGION_ALPHA = 120
 TIP_LINES = "LINES: the reply's tokens joined in the order they were written\noff: the tokens as points only (still clickable)"
 
 
@@ -100,6 +103,9 @@ class SpaceView(QWidget):
 		self.scale = np.ones(0, dtype=np.float32)
 		self.gdim = 0
 		self.map_full = True
+		self.regions = []
+		self.poles = {}
+		self.color_tid = None
 		self.map_on = False
 		self.axes = []
 		self.seq = []
@@ -175,6 +181,8 @@ class SpaceView(QWidget):
 		self.tids = tids
 		self.gdim = gdim
 		self.map_full = d.get("map_full", True) is not False
+		self.regions = list(d.get("regions") or [])
+		self.poles = dict(d.get("poles") or {})
 		self.ids = list(d.get("ids") or [])
 		self.strs = list(d.get("str") or [])
 		self.edge = np.asarray(d.get("edge") or [], dtype=bool)
@@ -670,7 +678,7 @@ class SpaceView(QWidget):
 		self.draw_strip(p)
 
 	def back_key_now(self):
-		return (self.az, self.el, self.zoom, tuple(self.pan), self.lift, self.map_live(), id(self.M),float(self.M.sum()) if self.M.size else 0.0, len(self.S), self.cloud_ver, self.width(), self.height(), self.room().height(), self.devicePixelRatioF(), self.focused, theme.MUTED, theme.TEXT, theme.LINE2, theme.HANDLE, tuple(self.names.items()), tuple(sorted((k, v.name()) for k, v in self.colors.items())))
+		return (self.az, self.el, self.zoom, tuple(self.pan), self.lift, self.map_live(), self.color_tid, len(self.regions), id(self.poles), tuple(sorted((k, round(float(v), 3)) for k, v in self.doses.items())), id(self.M), float(self.M.sum()) if self.M.size else 0.0, len(self.S), self.cloud_ver, self.width(), self.height(), self.room().height(), self.devicePixelRatioF(), self.focused, theme.MUTED, theme.TEXT, theme.LINE2, theme.HANDLE, tuple(self.names.items()), tuple(sorted((k, v.name()) for k, v in self.colors.items())))
 
 	def draw_back(self, p, fm):
 		key = self.back_key_now()
@@ -687,6 +695,10 @@ class SpaceView(QWidget):
 			q.setFont(p.font())
 			self.draw_floor(q)
 			self.draw_axes(q)
+			self.reserved = []
+			if self.map_live():
+				self.draw_poles(q)
+				self.draw_regions(q)
 			self.draw_cloud(q, fm)
 			q.end()
 			self.back_key = key
@@ -765,6 +777,8 @@ class SpaceView(QWidget):
 		shown_now = []
 		W, H = self.width(), self.height()
 		grid = np.zeros((H // CELL + 2, W // CELL + 2), dtype=bool)
+		for r in getattr(self, "reserved", []):
+			grid[max(0, int(r.top()) // CELL):max(0, int(r.bottom()) // CELL + 1), max(0, int(r.left()) // CELL):max(0, int(r.right()) // CELL + 1)] = True
 		n = 0
 		p.setPen(theme.qc(theme.TEXT, 150))
 		for i in cand:
@@ -799,8 +813,8 @@ class SpaceView(QWidget):
 		z = q[order, 2]
 		lo, hi = float(z.min()), float(z.max())
 		a = (200 - 150 * (z - lo) / max(hi - lo, 1e-6)).astype(np.uint32)
-		c = QColor(theme.MUTED)
-		val = (a << 24) | ((a * c.red() // 255) << 16) | ((a * c.green() // 255) << 8) | (a * c.blue() // 255)
+		r, g, b = self.point_rgb(order)
+		val = (a << 24) | ((a * r // 255) << 16) | ((a * g // 255) << 8) | (a * b // 255)
 		size = max(1, int(round(2 * dpr)))
 		xs = np.round(q[order, 0] * dpr - size / 2).astype(np.int64)
 		ys = np.round(q[order, 1] * dpr - size / 2).astype(np.int64)
@@ -810,6 +824,78 @@ class SpaceView(QWidget):
 			for dx in range(size):
 				arr[ys + dy, xs + dx] = val
 		p.drawImage(QPointF(0, 0), img)
+
+	def point_rgb(self, order):
+		c = QColor(theme.MUTED)
+		base = np.array([c.red(), c.green(), c.blue()], dtype=np.float32)
+		t = self.color_tid
+		if not (self.map_live() and t in self.tids):
+			return tuple(np.full(len(order), int(x), dtype=np.uint32) for x in base)
+		j = self.tids.index(t)
+		x = np.clip(self.S[order, j] / max(float(self.scale[j]), 1e-6), -1.0, 1.0)
+		w = (np.abs(x) ** COLOR_GAMMA)[:, None]
+		pc, mc = QColor(theme.PLUS), QColor(theme.MINUS)
+		tip = np.where(x[:, None] >= 0, np.array([pc.red(), pc.green(), pc.blue()], dtype=np.float32), np.array([mc.red(), mc.green(), mc.blue()], dtype=np.float32))
+		rgb = (base * (1 - w) + tip * w).clip(0, 255).astype(np.uint32)
+		return rgb[:, 0], rgb[:, 1], rgb[:, 2]
+
+	def map_vecs(self, gs):
+		V = np.zeros((len(gs), self.dim()), dtype=np.float32)
+		if len(gs):
+			V[:, len(self.tids):] = np.asarray(gs, dtype=np.float32)
+		return V
+
+	def draw_poles(self, p):
+		keys = [t for t in self.tids if t in self.poles]
+		if not keys:
+			return
+		ends = self.project(self.to3(self.map_vecs([self.poles[t][s] for t in keys for s in ("minus", "plus")])))
+		fm = p.fontMetrics()
+		for k, t in enumerate(keys):
+			a, b = ends[2 * k], ends[2 * k + 1]
+			if a[2] <= NEAR or b[2] <= NEAR:
+				continue
+			hot = abs(float(self.doses.get(t, 0.0))) > 1e-6 or t == self.color_tid
+			col = QColor(self.colors.get(t, QColor(theme.MUTED)))
+			col.setAlpha(230 if hot else 60)
+			p.setPen(QPen(col, 1.8 if hot else 0.8))
+			seg(p, a, b)
+			p.setBrush(col)
+			p.drawEllipse(QPointF(b[0], b[1]), 3.2 if hot else 2.0, 3.2 if hot else 2.0)
+			p.setBrush(Qt.BrushStyle.NoBrush)
+			p.drawEllipse(QPointF(a[0], a[1]), 3.0 if hot else 1.8, 3.0 if hot else 1.8)
+			if not hot:
+				continue
+			name = self.names.get(t, t).upper()
+			for (x, y, _z), sign, words in ((b, "+", self.poles[t].get("pw") or []), (a, "−", self.poles[t].get("mw") or [])):
+				label = f"{sign}{name}" + (f"  {' · '.join(words[:2])}" if words else "")
+				w = fm.horizontalAdvance(label)
+				lx = max(2.0, min(x + 6, self.width() - w - 2))
+				p.setPen(col)
+				p.drawText(QPointF(lx, y - 4), label)
+				self.reserved.append(QRectF(lx, y - 15, w, 13))
+
+	def draw_regions(self, p):
+		if not self.regions:
+			return
+		q = self.project(self.to3(self.map_vecs([r["g"] for r in self.regions])))
+		old = p.font()
+		f = theme.mono(9)
+		f.setBold(True)
+		p.setFont(f)
+		fm = p.fontMetrics()
+		p.setPen(theme.qc(theme.TEXT, REGION_ALPHA))
+		for (x, y, z), r in sorted(zip(q, self.regions), key=lambda e: -e[1].get("share", 0.0)):
+			if z <= NEAR:
+				continue
+			label = " · ".join(r["words"][:2]).upper()
+			w = fm.horizontalAdvance(label)
+			box = QRectF(x - w / 2, y - 12, w, 15)
+			if any(box.intersects(o) for o in self.reserved):
+				continue
+			p.drawText(QPointF(box.left(), y), label)
+			self.reserved.append(box)
+		p.setFont(old)
 
 	def draw_arrow(self, p):
 		if self.map_live():
@@ -1338,6 +1424,12 @@ class SpaceBox(QWidget):
 			c.setMinimumWidth(40)
 			bar.addWidget(c, 1)
 			self.combos.append(c)
+		self.c_color = guard_wheel(QComboBox())
+		self.c_color.setFont(theme.mono(8))
+		self.c_color.setToolTip(TIP_COLOR)
+		self.c_color.setVisible(False)
+		self.c_color.currentIndexChanged.connect(self.on_color)
+		bar.addWidget(self.c_color, 3)
 		self.b_auto = toggle("AUTO", TIP_AUTO, True)
 		self.b_auto.setFont(theme.mono(8))
 		self.b_auto.clicked.connect(self.set_auto)
@@ -1408,7 +1500,7 @@ class SpaceBox(QWidget):
 		self.view.update()
 
 	def state(self):
-		return {"axes": list(self.picked_axes), "order": list(self.order), "auto": self.auto, "u": round(self.view.u, 3), "path": self.view.path_on, "lines": self.view.lines_on, "track": self.view.track, "rotate": self.view.rotate, "play": self.play_wanted, "map": self.view.map_on}
+		return {"axes": list(self.picked_axes), "order": list(self.order), "auto": self.auto, "u": round(self.view.u, 3), "path": self.view.path_on, "lines": self.view.lines_on, "track": self.view.track, "rotate": self.view.rotate, "play": self.play_wanted, "map": self.view.map_on, "map_color": self.view.color_tid}
 
 	def load_state(self, d):
 		d = d if isinstance(d, dict) else {}
@@ -1427,6 +1519,7 @@ class SpaceBox(QWidget):
 		self.set_play(self.play_wanted, save=False)
 		self.view.set_rotate(bool(d.get("rotate", False)))
 		self.view.map_on = bool(d.get("map", False))
+		self.view.color_tid = d.get("map_color") or None
 		self.b_map.setChecked(self.view.map_on)
 		self.map_ui()
 
@@ -1485,8 +1578,32 @@ class SpaceBox(QWidget):
 		self.set_note(f"MAP: the word map could not be drawn ({why})" if why else "MAP: the word map could not be drawn")
 		self.map_ui()
 
+	def fill_color(self):
+		c = self.c_color
+		c.blockSignals(True)
+		c.clear()
+		c.addItem("NO COLOUR", None)
+		for t in self.listed():
+			c.addItem("COLOUR · " + self.names.get(t, t).upper(), t)
+		c.setCurrentIndex(max(0, c.findData(self.view.color_tid)) if self.view.color_tid in self.view.tids else 0)
+		col = self.view.colors.get(self.view.color_tid) if self.view.color_tid in self.view.tids else None
+		c.setStyleSheet(f"color: {col.name()};" if col else "")
+		c.blockSignals(False)
+
+	def on_color(self, _i):
+		self.view.color_tid = self.c_color.currentData()
+		col = self.view.colors.get(self.view.color_tid)
+		self.c_color.setStyleSheet(f"color: {col.name()};" if col else "")
+		self.view.update()
+		self.changed.emit()
+
 	def map_ui(self):
 		live = self.view.map_live()
+		for w in self.combos + [self.b_auto]:
+			w.setVisible(not live)
+		self.c_color.setVisible(live)
+		if live:
+			self.fill_color()
 		for w in self.combos + [self.b_auto]:
 			w.setEnabled(not live)
 		n = len(self.view.seq)

@@ -3711,8 +3711,8 @@ class Session:
 			toks = self.engine.chat_tokens(head + past)
 		return toks, len(past)
 
-	def space_cloud(self):
-		return SP.cloud(self)
+	def space_cloud(self, n=SP.CLOUD_N, regions=SP.REGIONS):
+		return SP.cloud(self, int(n), int(regions))
 
 	def space_model(self):
 		return SP.model(self)

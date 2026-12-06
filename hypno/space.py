@@ -10,6 +10,12 @@ TOP_N = 3
 NEAR_N = 300
 SEED = 7
 MAP_D = 3
+REGIONS = 16
+REGION_FIT = 30000
+REGION_STEPS = 30
+REGION_WORDS = 3
+POLE_N = 40
+POLE_WORDS = 3
 
 
 class Axes:
@@ -101,7 +107,80 @@ def tops(s, idx):
 	return {"ids": rows, "str": [[s.strings[i].strip() for i in r] for r in rows]}
 
 
-def cloud(s, n=CLOUD_N):
+def readable(s, i):
+	w = s.strings[i].strip()
+	return w if len(w) >= 3 and w[0].isalpha() else ""
+
+
+def pick_words(s, ids, n):
+	out, seen = [], set()
+	for i in ids:
+		w = readable(s, int(i))
+		if w and w.casefold() not in seen:
+			seen.add(w.casefold())
+			out.append(w)
+			if len(out) >= n:
+				break
+	return out
+
+
+@torch.no_grad()
+def regions(s, c, k):
+	if c.G is None or k <= 0:
+		return []
+	cached = getattr(c, "region_cache", None)
+	if cached is not None and cached[0] == k:
+		return cached[1]
+	pool = torch.nonzero(c.keep > 0).flatten().cpu()
+	X = c.G.cpu()[pool]
+	k = min(k, len(X))
+	if k <= 0:
+		return []
+	rng = np.random.default_rng(SEED)
+	fit = X[torch.as_tensor(rng.choice(len(X), min(len(X), REGION_FIT), replace=False))]
+	C = fit[torch.as_tensor(rng.choice(len(fit), k, replace=False))].clone()
+	for _ in range(REGION_STEPS):
+		a = torch.cdist(fit, C).argmin(1)
+		n = torch.zeros(k).index_add_(0, a, torch.ones(len(fit)))
+		S = torch.zeros(k, MAP_D).index_add_(0, a, fit)
+		C = torch.where(n[:, None] > 0, S / n.clamp_min(1)[:, None], C)
+	share = torch.bincount(torch.cdist(X, C).argmin(1), minlength=k).float() / len(X)
+	eng = getattr(s, "english", None)
+	ok = eng.cpu()[pool] if isinstance(eng, torch.Tensor) and len(eng) >= int(pool.max()) + 1 else torch.ones(len(pool), dtype=torch.bool)
+	out = []
+	for j in range(k):
+		d = (X - C[j]).norm(dim=1).masked_fill(~ok, float("inf"))
+		words = pick_words(s, pool[d.topk(min(60, len(d)), largest=False).indices].tolist(), REGION_WORDS)
+		if words:
+			out.append({"g": shown(C[j]).numpy().round(5).tolist(), "words": words, "share": round(float(share[j]), 4)})
+	c.region_cache = (k, out)
+	return out
+
+
+@torch.no_grad()
+def poles(s, c, tids):
+	if c.G is None:
+		return {}
+	cached = getattr(c, "pole_cache", None)
+	if cached is not None:
+		return cached
+	out = {}
+	off = c.keep == 0
+	for j, t in enumerate(tids):
+		row = c.F[j].masked_fill(off, float("nan"))
+		ends = {}
+		for side, vals in (("plus", row), ("minus", -row)):
+			idx = vals.nan_to_num(float("-inf")).topk(POLE_N).indices
+			g = c.G[idx]
+			mid = g[torch.cdist(g, g).sum(1).argmin()]
+			ends[side] = shown(mid).cpu().numpy().round(5).tolist()
+			ends[side[0] + "w"] = pick_words(s, idx.tolist(), POLE_WORDS)
+		out[t] = ends
+	c.pole_cache = out
+	return out
+
+
+def cloud(s, n=CLOUD_N, nreg=REGIONS):
 	c = axes(s)
 	if c is None or not s.scorer or not s.scorer.ids:
 		return {"tids": [], "ids": [], "str": [], "edge": [], "s": []}
@@ -119,7 +198,7 @@ def cloud(s, n=CLOUD_N):
 	fill = np.random.default_rng(SEED).choice(rest, size=min(len(rest), max(0, n - len(edge))), replace=False) if len(rest) else np.zeros(0, dtype=np.int64)
 	ids = sorted(edge | {int(i) for i in fill})
 	pts = c.rows(ids).cpu().numpy()
-	return {"tids": list(s.scorer.ids), "ids": ids, "str": [s.strings[i].strip() for i in ids], "edge": [i in edge for i in ids], "s": pts.round(5).tolist(), **c.tags()}
+	return {"tids": list(s.scorer.ids), "ids": ids, "str": [s.strings[i].strip() for i in ids], "edge": [i in edge for i in ids], "s": pts.round(5).tolist(), "regions": regions(s, c, int(nreg)), "poles": poles(s, c, list(s.scorer.ids)), **c.tags()}
 
 
 def point(s, i, c=None):
