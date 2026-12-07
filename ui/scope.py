@@ -4,9 +4,9 @@ import time
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtWidgets import QMenu, QToolTip, QWidget
 
-from ui import eva, theme
+from ui import eva, evahud, theme
 from ui.sync import polyline
 
 STYLES = (("bands", "BANDS"), ("tube", "TUBES"), ("round", "ROUND TUBES"))
@@ -42,6 +42,33 @@ RULER = 30
 TOP = 22
 FOOT = 26
 EASE = 3.0
+HELP = "\n".join([
+	"LEVER SCOPE",
+	"",
+	"What it shows: where, inside the model, each lever acts.",
+	"",
+	"column          one lever (a trait), its name written beside it",
+	"top → bottom    the model's layers, from the first (top) to the last",
+	"                (layer numbers on the ruler at the left)",
+	"wavy trace      calm = the lever changes little at that height",
+	"                shaking = the lever changes a lot there",
+	"                leaning right / left = toward its + / - pole",
+	"lit band        where the push is applied, brighter = pushed harder",
+	"",
+	"Where the numbers come from",
+	"measured        last profile with the levers on, minus without them",
+	"push only       not measured yet: only the push you apply is shown",
+	"AUTO            no lever on: the traits the model leans toward",
+	"                the most on its own (furthest from neutral)",
+	"",
+	"bright line     the layer where the levers act the most",
+	"                (follows the mouse when you hover a column)",
+	"-01 -02 …       column numbers, repeated on the bright line",
+	"bottom number   average effect of the column (+ or - pole)",
+	"",
+	"right-click     look: bands or tubes, push, drift, glow, colours,",
+	"                column size (also in settings ⚙ → STYLE)",
+])
 KINDS = {"profile": "measured: last profile with the levers minus the one without", "model": "the model on its own: baseline profile minus neutral text", "push": "not measured: the push applied at each layer"}
 
 
@@ -105,6 +132,8 @@ class ScopeView(QWidget):
 		self.busy = False
 		self.fps = (30, 8)
 		self.hover = None
+		self.help_hot = False
+		self.help_r = QRectF()
 		self.scan = None
 		self.bg = None
 		self.bg_key = None
@@ -328,6 +357,7 @@ class ScopeView(QWidget):
 		if not cols or self.L < 2:
 			p.fillRect(self.rect(), QColor(theme.BG))
 			eva.standby(p, QRectF(self.rect()), "NO MODEL" if self.L < 2 else "NO PROFILE YET", "LEVER SCOPE")
+			self.draw_help(p)
 			return
 		ids = [c["id"] for c in cols]
 		p.drawPixmap(0, 0, self.background(cols))
@@ -393,7 +423,44 @@ class ScopeView(QWidget):
 			p.setPen(QColor(theme.PLUS if v >= 0 else theme.MINUS))
 			p.drawText(QPointF(RULER + 6 + k * cw, self.height() - 6), f"{v:+.2f}")
 		p.setPen(lab)
-		p.drawText(QPointF(RULER, 13), eva.elide(fn, f"LAYER {int(round(hl))}" + ("   · NO ACTIVE LEVER: TRAITS FURTHEST FROM NEUTRAL" if self.auto else "   · AUTO = TRAITS FURTHEST FROM NEUTRAL" if any(c["auto"] for c in cols) else ""), max(0, self.width() - RULER - 4)))
+		p.drawText(QPointF(RULER, 13), eva.elide(fn, f"LAYER {int(round(hl))}" + ("   · NO ACTIVE LEVER: TRAITS FURTHEST FROM NEUTRAL" if self.auto else "   · AUTO = TRAITS FURTHEST FROM NEUTRAL" if any(c["auto"] for c in cols) else ""), max(0, self.help_rect().left() - RULER - 6)))
+		self.draw_help(p)
+
+	def help_rect(self):
+		return QRectF(self.width() - 26.0, 2.0, 22.0, 17.0)
+
+	def draw_help(self, p):
+		r = self.help_r = self.help_rect()
+		hot = self.help_hot
+		if eva.on():
+			evahud.draw_plate(p, r, theme.NEON if hot else theme.ACCENT, 255 if hot else 125, 1.0, theme.ACCENT if hot else "#000000", 70 if hot else 190, 3.0)
+			p.setFont(eva.font(12, 700))
+			p.setPen(eva.col("#ffffff" if hot else theme.MUTED))
+		else:
+			p.setPen(QPen(theme.qc(theme.ACCENT if hot else theme.LINE2, 220 if hot else 160), 1))
+			p.setBrush(theme.qc(theme.PANEL2, 200))
+			p.drawRect(r)
+			p.setBrush(Qt.BrushStyle.NoBrush)
+			p.setFont(theme.mono(7.5))
+			p.setPen(theme.qc(theme.ACCENT2 if hot else theme.MUTED))
+		p.drawText(r, Qt.AlignmentFlag.AlignCenter, "?")
+
+	def help_tip(self):
+		return evahud.help_html(HELP) if eva.on() else HELP
+
+	def show_help(self):
+		QToolTip.showText(self.mapToGlobal(self.help_r.topLeft().toPoint()), self.help_tip(), self, self.rect(), 30000)
+
+	def set_help_hot(self, on):
+		if on == self.help_hot:
+			return
+		self.help_hot = on
+		self.setToolTip(self.help_tip() if on else "")
+		if on:
+			self.setCursor(Qt.CursorShape.PointingHandCursor)
+		else:
+			self.unsetCursor()
+		self.update()
 
 	def at_pos(self, pos):
 		cols = self.columns()
@@ -407,10 +474,19 @@ class ScopeView(QWidget):
 		return (cols[k] if 0 <= k < len(cols) else None), l
 
 	def mouseMoveEvent(self, e):
-		self.hover = self.at_pos(e.position())
+		on = self.help_rect().contains(e.position())
+		self.set_help_hot(on)
+		self.hover = None if on else self.at_pos(e.position())
 		self.update()
 
+	def mousePressEvent(self, e):
+		if e.button() == Qt.MouseButton.LeftButton and self.help_rect().contains(e.position()):
+			self.show_help()
+			return
+		super().mousePressEvent(e)
+
 	def leaveEvent(self, e):
+		self.set_help_hot(False)
 		self.hover = None
 		self.update()
 
