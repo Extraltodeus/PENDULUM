@@ -2929,8 +2929,18 @@ class MainWindow(Frameless, QMainWindow):
 			return
 		QDesktopServices.openUrl(QUrl.fromLocalFile(config.EXPORTS_DIR))
 
+	def wake_goal(self, gid):
+		lid = GO.lever_id({"id": gid})
+		if lid in self.inactive:
+			self.set_active(sorted(self.inactive - {lid}))
+
+	def align_goal(self, v):
+		self.wake_goal(v["id"])
+		self.plan_add("goal_align", f"align on the goal {v.get('name') or v['id']}", lambda s, g=v["id"]: s.align_goal(g, self.worker.stop), {"goal": v["id"]})
+
 	def optimize_goal(self, v):
 		opts = dict(v.get("options") or {})
+		self.wake_goal(v["id"])
 		self.keep_setting("optimize", opts)
 		self.plan_add("goal_optimize", f"TRAIN the goal {v.get('name') or v['id']}", lambda s, g=v["id"], o=opts: s.optimize_goal(g, o, self.worker.stop), {"goal": v["id"], "carrier": opts.get("carrier") or "vector"}, units=max(0.1, int(opts.get("steps") or 100) / 100))
 
@@ -2947,6 +2957,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.goals_dlg.show_offers(res)
 
 	def reuse_goal(self, gid, name, offer):
+		self.wake_goal(gid)
 		self.plan_add("goal_reuse", f"reuse the training of {offer['model']} for the goal {name}", lambda s, g=gid, f=offer["folder"]: s.reuse_goal(g, f, self.worker.stop), {"goal": gid, "carrier": offer.get("carrier") or "vector"})
 
 	def save_goal(self, v):
@@ -3048,7 +3059,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.goals_dlg = GoalsDialog(self.goal_defs, self)
 			self.goals_dlg.saved.connect(self.save_goal)
 			self.goals_dlg.check.connect(lambda v: self.plan_add("goal_check", f"check the goal {v.get('name') or v['id']}", lambda s, g=v["id"]: s.check_goal(g, self.worker.stop), {"goal": v["id"]}))
-			self.goals_dlg.align.connect(lambda v: self.plan_add("goal_align", f"align on the goal {v.get('name') or v['id']}", lambda s, g=v["id"]: s.align_goal(g, self.worker.stop), {"goal": v["id"]}))
+			self.goals_dlg.align.connect(self.align_goal)
 			self.goals_dlg.optimize.connect(self.optimize_goal)
 			self.goals_dlg.reuse_wanted.connect(self.find_reuse)
 			self.goals_dlg.reuse.connect(self.reuse_goal)
