@@ -29,7 +29,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `gpus.py` | Multi-GPU load planner (`llama-fit-params`), VRAM reserves |
 | `ggufio.py` | GGUF parser on mmap, raw tensor access |
 | `dequant.py` | GPU dequantization, bit-exact vs gguf-py |
-| `torchload.py` | Trainable torch copy of a GGUF (bf16 or quantized), training VRAM plan |
+| `torchload.py` | Trainable torch copy of a GGUF (bf16 or quantized), training VRAM plan; `torch_arch`: an architecture name that extends a known one (qwen3vl → qwen3) is read as it, weights must fit exactly; `session.torch_ref` / `torch_agrees` then compare its predictions with llama.cpp before training |
 | `qlinear.py` | `QuantLinear` / `QuantEmbedding`: frozen weights kept quantized |
 | `stconvert.py` | Safetensors → GGUF conversion |
 | `deltarule.py` | Qwen3.5 linear attention in closed form (`solve_triangular` instead of transformers' loop), set by `speed_up` on every torch copy |

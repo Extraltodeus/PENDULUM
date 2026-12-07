@@ -83,6 +83,8 @@ AIM_SCAN = 5
 AIM_STEP = 3
 AIM_WIDTHS = (3, 5, 7, 9)
 MIX_DRIFT = 0.5
+TORCH_KL = 0.05
+TORCH_SAME = 0.9
 
 
 class Job:
@@ -3402,6 +3404,7 @@ class Session:
 		need = self.train_need(first, cfg, source)
 		if self.torch_net is not None and self.torch_net[0] == (path, need["mode"]):
 			return self.torch_net[1]
+		ref = self.torch_ref(path)
 		self.free_torch()
 		free = self.train_free()
 		plan = torchload.train_plan(need, free)
@@ -3437,8 +3440,46 @@ class Session:
 			count, saved, moved = (tuple(getattr(model, "quantized", ())) + (0, 0, 0))[:3]
 			self.log(f"{count} weight matrices kept quantized ({saved / 2**30:.1f} GB saved" + (f", {moved} of them reordered on the fly" if moved else "") + ")")
 		self.log(f"trainable copy ready ({time.time() - t:.0f} s)")
+		try:
+			self.torch_agrees(model, ref)
+		except Exception:
+			model = None
+			gc.collect()
+			torch.cuda.empty_cache()
+			self.unpark()
+			raise
 		self.torch_net = ((path, need["mode"]), model)
 		return model
+
+	def torch_ref(self, path):
+		arch = self.engine.gguf.arch
+		like = torchload.torch_arch(arch)
+		if like == arch:
+			return None
+		if not config.same_dir(path, self.info["path"]):
+			self.log(f"'{arch}' is read in torch as '{like}': the copy of another model cannot be compared with the loaded one, only the fit of its weights is checked", "warn")
+			return None
+		tokens = self.engine.text_tokens(LV.KL_TEXT)[:160]
+		self.engine.set_steering(None)
+		self.engine.reset()
+		rows = []
+		self.engine.decode(tokens, logits="all", on_logits=lambda i, lg: rows.append(lg.copy()) if i >= LV.SKIP else None)
+		self.engine.reset()
+		return {"arch": arch, "like": like, "tokens": tokens, "rows": np.stack(rows)}
+
+	@torch.no_grad()
+	def torch_agrees(self, model, ref):
+		if ref is None:
+			return
+		net = OPT.decoder(model)
+		dev = next(net.embed_tokens.parameters()).device
+		mine = OPT.logits(model, net(torch.tensor([ref["tokens"]], device=dev), use_cache=False).last_hidden_state[0, LV.SKIP:]).log_softmax(-1).cpu()
+		theirs = torch.log_softmax(torch.as_tensor(ref["rows"]).float(), dim=-1)
+		kl = float((theirs.exp() * (theirs - mine)).sum(-1).median())
+		same = float((theirs.argmax(-1) == mine.argmax(-1)).float().mean())
+		if kl > TORCH_KL or same < TORCH_SAME:
+			raise RuntimeError(f"'{ref['arch']}' GGUF files cannot be trained as '{ref['like']}': the torch copy does not predict like the loaded model (same next token {same:.0%} of the time, KL {kl:.3f}): use ALIGN")
+		self.log(f"'{ref['arch']}' is read in torch as '{ref['like']}': the copy predicts like the loaded model (same next token {same:.0%} of the time, KL {kl:.4f})", "ok")
 
 	def slower(self, plan, ideal):
 		return ideal is not None and (plan is None or ideal["cost"] < plan["cost"] * 0.98)

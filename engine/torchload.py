@@ -24,16 +24,25 @@ STEP = 0.054 / 2**30
 SLOWER = {(False, False): 1.0, (True, False): 1.78, (False, True): 2.44, (True, True): 4.07}
 PCIE = 12 * 2**30
 HEAD = 2**26
+NOT_MODELS = ("general", "tokenizer")
+LOAD_KEYS = ("missing_keys", "unexpected_keys", "mismatched_keys")
 
 
-def supported(arch):
+def torch_arch(arch):
 	if arch == "qwen35":
-		return True
+		return arch
 	try:
 		from transformers.integrations.ggml import GGUF_CONFIG_MAPPING
 	except Exception:
-		return False
-	return arch in GGUF_CONFIG_MAPPING
+		return ""
+	if arch in GGUF_CONFIG_MAPPING:
+		return arch
+	near = [k for k in GGUF_CONFIG_MAPPING if k not in NOT_MODELS and len(k) >= 4 and arch.startswith(k)]
+	return max(near, key=len) if near else ""
+
+
+def supported(arch):
+	return bool(torch_arch(arch))
 
 
 def _untile(t, dim, nk, nvk, hd):
@@ -501,11 +510,23 @@ def work_device():
 	return f"cuda:{max(range(torch.cuda.device_count()), key=lambda i: torch.cuda.mem_get_info(i)[0])}"
 
 
-def _reader_class(gguf):
+def _reader_class(gguf, swap=None):
 	class FastReader(gguf.GGUFReader):
 		def __init__(self, path, mode="r"):
 			self._head = np.fromfile(path, dtype=np.uint8, count=HEAD)
 			super().__init__(path, mode)
+			if swap:
+				self._rename(*swap)
+
+		def _rename(self, old, new):
+			fields = type(self.fields)()
+			for k, f in self.fields.items():
+				parts = list(f.parts)
+				if k == "general.architecture":
+					parts[f.data[0]] = np.frombuffer(new.encode("utf-8"), dtype=np.uint8)
+				k2 = new + k[len(old):] if k.startswith(old + ".") else k
+				fields[k2] = f._replace(name=k2, parts=parts)
+			self.fields = fields
 
 		def _get(self, offset, dtype, count=1, override_order=None):
 			count = int(count)
@@ -523,10 +544,10 @@ def _reader_class(gguf):
 
 
 @contextlib.contextmanager
-def fast_gguf(device, llama_dir=""):
+def fast_gguf(device, llama_dir="", swap=None):
 	gguf = gguf_module(llama_dir)
 	slow, reader, names = gguf.dequantize, gguf.GGUFReader, gguf.get_tensor_name_map
-	Fast = _reader_class(gguf)
+	Fast = _reader_class(gguf, swap)
 	readers = {}
 
 	def dequantize(data, qtype):
@@ -560,7 +581,11 @@ def load(path, max_memory=None, dtype=torch.bfloat16, llama_dir="", device=None,
 	device = device or work_device()
 	g = GGUFFile(path, llama_dir)
 	cfg = None
+	swap = None
 	try:
+		like = torch_arch(g.arch)
+		if like and like != g.arch:
+			swap = (g.arch, like)
 		if g.arch == "qwen35":
 			return _qwen35(g, max_memory, dtype, device, train)
 		if g.arch in CONFIGS:
@@ -571,8 +596,16 @@ def load(path, max_memory=None, dtype=torch.bfloat16, llama_dir="", device=None,
 	kw = {"dtype": dtype, "gguf_file": os.path.basename(path)}
 	if cfg is not None:
 		kw["config"] = cfg
-	with fast_gguf(device, llama_dir):
+	if swap:
+		kw["output_loading_info"] = True
+	with fast_gguf(device, llama_dir, swap):
 		model = transformers.AutoModelForCausalLM.from_pretrained(os.path.dirname(path), **kw)
+	if swap:
+		model, told = model
+		bad = [k for key in LOAD_KEYS for k in told.get(key) or []]
+		if bad:
+			raise RuntimeError(f"'{swap[0]}' GGUF files cannot be loaded in torch as '{swap[1]}': {len(bad)} weights do not fit, first {bad[0]}")
+		model.loaded_as = swap[1]
 	fix = FIXES.get(getattr(cfg, "model_type", "").replace("_text", ""))
 	if fix is not None or (train or {}).get("quant"):
 		g = GGUFFile(path, llama_dir)
