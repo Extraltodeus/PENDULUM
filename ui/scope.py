@@ -437,6 +437,4 @@ class ScopeView(QWidget):
 			a.triggered.connect(lambda _c=False, n=n: self.set_opt("size", n))
 			g2.addAction(a)
 			sub.addAction(a)
-		menu.addSeparator()
-		menu.addAction("the same settings are in ⚙ SETTINGS → STYLE · SYNC DISPLAY").setEnabled(False)
 		menu.exec(e.globalPos())
