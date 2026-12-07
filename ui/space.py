@@ -32,6 +32,9 @@ HELP = "\n".join([
 ])
 CHIP_TIPS = {"reset": "reset the view: tilt, zoom and position   (Home)", "center": "back to the middle, keeping zoom and tilt   (C)", "rotate": "start / stop the slow turn", "track": "center on the model and keep it in the middle: NOW once measured with your levers, else MODEL\nits close words are brought in when it starts\nfollows it when the slider or a new measure moves it\nmoving the view yourself, CENTER or RESET stop it"}
 HUD_SEG = 34
+SMALL_W = 700
+SMALL_H = 450
+CHIP_NAMES = {"help": "HELP", "reset": "RESET", "rotate": "ROTATE", "center": "CENTER", "track": "TRACK"}
 HUD_SAT = 1.3
 SPIN = 0.035
 MARKS = ("neutral", "model", "now")
@@ -499,16 +502,20 @@ class SpaceView(QWidget):
 	def chip_plan(self, p):
 		fm = p.fontMetrics()
 		items = [("help", "?"), ("reset", "⌖ RESET"), ("rotate", "⟳ ROTATE" if self.rotate else "❚❚ ROTATE"), ("center", "◎ CENTER"), ("track", "◉ TRACK" if self.track else "○ TRACK")]
-		x = self.width() - 8.0
-		y = self.room().bottom() - 26.0
+		small = self.small()
+		if small:
+			items = [(k, t.split(" ")[0]) for k, t in items]
+		ch, pad = (16.0, 10) if small else (20.0, 16)
+		x = self.width() - (5.0 if small else 8.0)
+		y = self.room().bottom() - ch - (4.0 if small else 6.0)
 		out = []
 		for key, text in items:
-			w = fm.horizontalAdvance(text) + 16
+			w = fm.horizontalAdvance(text) + pad
 			x -= w
 			hot = key == self.chip_hover
 			on = (key == "rotate" and self.rotate) or (key == "track" and self.track)
-			out.append((key, QRectF(x, y, w, 20), QPen(theme.qc(theme.ACCENT if hot else (theme.ACCENT2 if on else theme.LINE2), 220 if hot else 160), 1), theme.qc(theme.PANEL2, 200), theme.qc(theme.ACCENT2 if hot or on else theme.MUTED), text))
-			x -= 6
+			out.append((key, QRectF(x, y, w, ch), QPen(theme.qc(theme.ACCENT if hot else (theme.ACCENT2 if on else theme.LINE2), 220 if hot else 160), 1), theme.qc(theme.PANEL2, 200), theme.qc(theme.ACCENT2 if hot or on else theme.MUTED), text))
+			x -= 4 if small else 6
 		return out
 
 	def draw_hud(self, p):
@@ -536,9 +543,12 @@ class SpaceView(QWidget):
 	def hud_plan(self, p, tag):
 		n = len(self.seq)
 		fm = p.fontMetrics()
-		seg = max(8.0, min(HUD_SEG, min(self.width() * 0.55, 380.0) / n))
+		small = self.small()
+		lh = 10.0 if small else 13.0
+		bar = 5.0 if small else 7.0
+		seg = max(5.0 if small else 8.0, min(HUD_SEG * (0.5 if small else 1.0), min(self.width() * (0.28 if small else 0.55), 380.0) / n))
 		k = int(math.floor(self.u)) % n
-		head = f"LEVERS {k + 1}–{(k + 2) % n + 1} OF {n}" + (f" · {tag}" if tag else "")
+		head = (f"{k + 1}–{(k + 2) % n + 1}/{n}" if small else f"LEVERS {k + 1}–{(k + 2) % n + 1} OF {n}") + (f" · {tag}" if tag else "")
 		lines = [(head, QColor(theme.MUTED))]
 		for a in range(3):
 			lines.append(("XYZ"[a] + "  " + self.axis_name(a), vivid(self.axis_color(a))))
@@ -547,17 +557,17 @@ class SpaceView(QWidget):
 			if m and len(m["v"]) == self.M.shape[0]:
 				c = np.asarray(m["v"], dtype=np.float32) @ self.M
 				lines.append((f"{key.upper():<6} " + "  ".join(f"{'XYZ'[a]} {c[a]:+.2f}" for a in range(3)), QColor(theme.ACCENT if key == "now" else theme.TEXT)))
-		x0, y0 = 8.0, 8.0
+		x0, y0 = (5.0, 5.0) if small else (8.0, 8.0)
 		geo = (x0, seg, n)
-		w = max(n * seg, max(fm.horizontalAdvance(s) for s, _c in lines)) + 12
-		h = 14 + 10 + 13 * len(lines) + 4
-		rect = QRectF(x0 - 4, y0 - 4, w, h)
+		w = max(n * seg, max(fm.horizontalAdvance(s) for s, _c in lines)) + (8 if small else 12)
+		h = lh + 1 + bar + 3 + lh * (len(lines) - 1) + (3 if small else 4)
+		rect = QRectF(x0 - (3 if small else 4), y0 - (3 if small else 4), w, h)
 		box_pen, box_brush = QPen(theme.qc(theme.LINE2, 160), 1), theme.qc(theme.PANEL, 190)
-		head_at = QPointF(x0, y0 + 9)
-		ys = y0 + 14
+		head_at = QPointF(x0, y0 + lh - 4)
+		ys = y0 + lh + 1
 		fills, segs = [], []
 		for i, j in enumerate(self.seq):
-			r = QRectF(x0 + i * seg, ys, seg - 2, 7)
+			r = QRectF(x0 + i * seg, ys, seg - (1 if small else 2), bar)
 			inside = (i - self.u) % n < 3 or (i + 1 - self.u) % n < 1
 			col = vivid(QColor(self.colors.get(self.tids[j], QColor(theme.MUTED))))
 			col.setAlpha(230 if inside else 70)
@@ -565,12 +575,12 @@ class SpaceView(QWidget):
 			segs.append((r.adjusted(0, -3, 0, 3), i))
 		frame_pen = QPen(theme.qc(theme.ACCENT), 1.2)
 		start = self.u * seg
-		frames = [QRectF(x0 + a - 1, ys - 2, b - a, 11) for a, b in ((start, min(start + 3 * seg, n * seg)), (0.0, max(0.0, start + 3 * seg - n * seg))) if b - a > 0.5]
+		frames = [QRectF(x0 + a - 1, ys - 2, b - a, bar + 4) for a, b in ((start, min(start + 3 * seg, n * seg)), (0.0, max(0.0, start + 3 * seg - n * seg))) if b - a > 0.5]
 		texts = []
-		y = ys + 10 + 12
+		y = ys + bar + 3 + lh - 1
 		for s, c in lines[1:]:
 			texts.append((c, QPointF(x0, y), s))
-			y += 13
+			y += lh
 
 		def run(q):
 			q.setPen(box_pen)
@@ -596,18 +606,20 @@ class SpaceView(QWidget):
 			m = self.marks.get(key)
 			if m and m.get("top"):
 				lines.append((f"{key.upper():<6} " + " · ".join(shown(w) for w in m["top"]), QColor(theme.ACCENT if key == "now" else theme.TEXT)))
-		x0, y0 = 8.0, 8.0
-		w = max(fm.horizontalAdvance(s) for s, _c in lines) + 12
-		self.hud_rect = QRectF(x0 - 4, y0 - 4, w, 13 * len(lines) + 8)
+		small = self.small()
+		lh = 10.0 if small else 13.0
+		x0, y0 = (5.0, 5.0) if small else (8.0, 8.0)
+		w = max(fm.horizontalAdvance(s) for s, _c in lines) + (8 if small else 12)
+		self.hud_rect = QRectF(x0 - (3 if small else 4), y0 - (3 if small else 4), w, lh * len(lines) + (6 if small else 8))
 		p.setPen(QPen(theme.qc(theme.LINE2, 160), 1))
 		p.setBrush(theme.qc(theme.PANEL, 190))
 		p.drawRect(self.hud_rect)
 		p.setBrush(Qt.BrushStyle.NoBrush)
-		y = y0 + 9
+		y = y0 + lh - 4
 		for s, c in lines:
 			p.setPen(c)
 			p.drawText(QPointF(x0, y), s)
-			y += 13
+			y += lh
 
 	def hud_u(self, x):
 		x0, seg, n = self.hud_geo
@@ -650,6 +662,12 @@ class SpaceView(QWidget):
 		center = center if center in CLICKS else "none"
 		reset = reset if reset in CLICKS and reset != center else "none"
 		self.click_map = {CLICKS[n]: action for n, action in ((center, "center"), (reset, "reset")) if CLICKS.get(n)}
+
+	def small(self):
+		return self.width() < SMALL_W or self.room().height() < SMALL_H
+
+	def nav_font(self):
+		return theme.mono(6.5) if self.small() else theme.mono(7.5)
 
 	def room(self):
 		h = self.height() - (STRIP_H if self.strip() is not None else 0)
@@ -730,8 +748,10 @@ class SpaceView(QWidget):
 			self.draw_paths(p)
 		self.draw_marks(p)
 		self.draw_follow(p, fm)
+		p.setFont(self.nav_font())
 		self.draw_hud(p)
 		self.draw_chips(p)
+		p.setFont(theme.mono(7.5))
 		self.draw_hover(p, fm)
 		self.draw_strip(p)
 
@@ -1294,7 +1314,7 @@ class SpaceView(QWidget):
 		if chip != self.chip_hover:
 			self.chip_hover = chip
 			QToolTip.hideText()
-			self.setToolTip(self.help_tip() if chip == "help" else CHIP_TIPS.get(chip, ""))
+			self.setToolTip(self.help_tip() if chip == "help" else (CHIP_NAMES.get(chip, "") + ": " + CHIP_TIPS.get(chip, "") if chip and self.small() else CHIP_TIPS.get(chip, "")))
 			if chip:
 				self.setCursor(Qt.CursorShape.PointingHandCursor)
 			else:
