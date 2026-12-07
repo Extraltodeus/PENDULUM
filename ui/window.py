@@ -2529,7 +2529,7 @@ class MainWindow(Frameless, QMainWindow):
 		return it
 
 	def open_active(self):
-		dlg = ActiveLeversDialog(self.lever_rows(everything=True), self.inactive, self.strengths, self)
+		dlg = ActiveLeversDialog(self.lever_rows(everything=True, all_goals=True), self.inactive, self.strengths, self)
 		if not dlg.exec():
 			return
 		self.set_active(dlg.inactive())
@@ -3072,13 +3072,14 @@ class MainWindow(Frameless, QMainWindow):
 		if gid:
 			self.goals_dlg.show_goal(gid)
 
-	def lever_rows(self, everything=False):
+	def lever_rows(self, everything=False, all_goals=False):
 		keep = (lambda r: True) if everything else (lambda r: r["id"] not in self.inactive)
-		rows = [r for r in list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or []) if keep(r)]
-		have = {r["id"] for r in rows}
-		rows += [r for k, r in self.fresh.items() if k not in have and k in self.fresh_shown and keep(r)]
-		made = {r.get("from_goal") for r in rows if r.get("from_goal")}
-		goals = [g for g in self.snap.get("goals") or [] if keep(g) and (g.get("goal") not in made or g["id"] in self.levers or g["id"] in self.lever_table.planned)]
+		every = list(self.snap.get("traits") or []) + list(self.snap.get("extra_levers") or [])
+		have = {r["id"] for r in every}
+		every += [r for k, r in self.fresh.items() if k not in have and k in self.fresh_shown]
+		rows = [r for r in every if keep(r)]
+		made = {r.get("from_goal") for r in every if r.get("from_goal")}
+		goals = [g for g in self.snap.get("goals") or [] if keep(g) and (all_goals or g.get("goal") not in made or g["id"] in self.levers or g["id"] in self.lever_table.planned)]
 		plain = {r["name"].strip().lower() for r in rows}
 		twins = {g["name"].strip().lower() for g in goals} & plain
 		if twins:
