@@ -3078,7 +3078,7 @@ class MainWindow(Frameless, QMainWindow):
 		have = {r["id"] for r in every}
 		every += [r for k, r in self.fresh.items() if k not in have and k in self.fresh_shown]
 		rows = [r for r in every if keep(r)]
-		made = {r.get("from_goal") for r in every if r.get("from_goal")}
+		made = {r.get("from_goal") for r in rows if r.get("from_goal")}
 		goals = [g for g in self.snap.get("goals") or [] if keep(g) and (all_goals or g.get("goal") not in made or g["id"] in self.levers or g["id"] in self.lever_table.planned)]
 		plain = {r["name"].strip().lower() for r in rows}
 		twins = {g["name"].strip().lower() for g in goals} & plain
