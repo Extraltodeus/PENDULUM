@@ -3,6 +3,7 @@ import re
 import shlex
 import subprocess
 
+from engine import shards as SH
 from engine.llamadist import exe as exe_name
 
 MIB = 1024 * 1024
@@ -122,11 +123,14 @@ def fit(llama_dir, path, n_ctx, margins_mib, n_layer=0, extra=()):
 	return plan
 
 
-def plan_load(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes=0, base_margin_mib=BASE_MARGIN_MIB, options=None, vision_bytes=0):
+def plan_load(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes=0, base_margin_mib=BASE_MARGIN_MIB, options=None, vision_bytes=0, shards=()):
 	o = {**LOAD_DEFAULTS, **(options or {})}
-	plan = _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, load_args(options), vision_bytes, spread=not o["tensor_split"] and o["split_mode"] == "layer")
+	plan = _plan(llama_dir, path, gpus, n_ctx, n_layer, lens_bytes, base_margin_mib, load_args(options) + SH.args(shards), vision_bytes, spread=not o["tensor_split"] and o["split_mode"] == "layer")
 	for k in ("split_mode", "main_gpu", "flash_attn", "kv_type"):
 		plan[k] = o[k]
+	plan["shards"] = list(shards or [])
+	if plan["shards"]:
+		plan.setdefault("notes", []).append("extra files loaded with the model: " + SH.text(plan["shards"]))
 	if o["tensor_split"]:
 		plan["tensor_split"] = [float(x) for x in o["tensor_split"]]
 		plan.setdefault("notes", []).append("tensor split set by hand: " + "/".join(f"{x:g}" for x in plan["tensor_split"]))

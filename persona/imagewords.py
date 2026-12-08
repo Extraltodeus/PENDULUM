@@ -138,10 +138,11 @@ def extract_layers(band, n_layer):
 	return list(range(max(1, lo - 2), min(n_layer - 1, hi) + 1))
 
 
-def aggregate(caps, rows, layers):
+def aggregate(caps, rows, layers, fold=None):
 	out = {"sums": {}, "norms": {}, "n": len(rows)}
 	for l in layers:
 		h = caps[l][[r for r in rows if r < len(caps[l])]].astype(np.float64)
+		h = fold(h) if fold else h
 		out["sums"][l] = h.sum(0)
 		out["norms"][l] = float(np.linalg.norm(h, axis=1).sum())
 	return out
@@ -218,7 +219,7 @@ def extract(read, engine, plus, minus, band, stop=None, on_progress=None, weight
 			engine.set_capture(None)
 			engine.reset()
 		n = min(len(toks), int(round(sum(span) / max(1, len(span)))) or len(toks))
-		add(empty[0], aggregate(caps, list(range(max(0, len(toks) - n), len(toks))), layers))
+		add(empty[0], aggregate(caps, list(range(max(0, len(toks) - n), len(toks))), layers, engine.fold))
 	if on_progress:
 		on_progress(1.0)
 	n = max(1, counts["plus"] + counts["minus"])

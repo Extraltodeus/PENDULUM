@@ -590,6 +590,8 @@ def load(path, max_memory=None, dtype=torch.bfloat16, llama_dir="", device=None,
 			return _qwen35(g, max_memory, dtype, device, train)
 		if g.arch in CONFIGS:
 			cfg = CONFIGS[g.arch](g)
+		elif not like:
+			raise RuntimeError(f"'{g.arch}' models cannot be read in torch yet (llama.cpp runs them, transformers has no reader for their GGUF): TRAIN and lens training are not available for this model")
 	finally:
 		g.close()
 	import transformers

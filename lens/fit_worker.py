@@ -87,7 +87,9 @@ def load_own(path, device, dtype, llama_dir):
 	if model.cpu_layers:
 		raise RuntimeError(f"{model.cpu_layers} layers do not fit on the GPU: try a lighter precision or both GPUs")
 	vocab = Engine(llama_dir)
-	vocab.load_vocab(path)
+	from engine import shards as SH
+
+	vocab.load_vocab(path, SH.pick(path, config.load_settings().get("shards")))
 	return GGUFModel(model, vocab)
 
 

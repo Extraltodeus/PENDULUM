@@ -586,6 +586,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.lever_table.order_changed.connect(self.set_lever_order)
 		self.lever_table.exempt_requested.connect(lambda tid, on: self.plan_add("exempt", f"{'exempt' if on else 'guard again'} {self.lever_name(tid)}", lambda s, t=tid, o=on: s.set_exempt(t, o)))
 		self.drawer.base_requested.connect(self.ask_base)
+		self.drawer.shards_set.connect(lambda path, files: self.worker.light("catalog_refresh", lambda s, p=path, f=list(files): s.set_shards(p, f), f"extra files of {os.path.basename(path)}"))
 		self.drawer.vision_set.connect(lambda path, choice: self.worker.light("catalog_refresh", lambda s, p=path, c=choice: s.set_mmproj(p, c), f"vision of {os.path.basename(path)}"))
 		self.concepts.hovered.connect(self.iris.set_chover)
 		self.concepts.clicked.connect(lambda i: self.iris.pin_concept(-1 if self.iris.cpinned == i else i))
@@ -1761,15 +1762,17 @@ class MainWindow(Frameless, QMainWindow):
 		st = st if st is not None else config.load_settings()
 		opts = self.load_opts(m["path"], st)
 		mmproj = st.get("mmproj")
-		key = (m["path"], ctx, (lens or {}).get("key"), tuple(int(g["free"] / 2**30) for g in gpus), json.dumps(opts, sort_keys=True), json.dumps(mmproj, sort_keys=True), self.margin)
+		shards = st.get("shards")
+		key = (m["path"], json.dumps((shards or {}).get(m["path"])), ctx, (lens or {}).get("key"), tuple(int(g["free"] / 2**30) for g in gpus), json.dumps(opts, sort_keys=True), json.dumps(mmproj, sort_keys=True), self.margin)
 		llama_dir, margin, loaded = self.llama_dir, self.margin, bool(self.snap.get("loaded"))
 
 		def job():
 			from engine.gpus import plan_load
 			from engine.mtmd import pick_mmproj, vision_bytes
+			from engine.shards import pick as pick_shards
 
 			lb = lens_vram(m, lens)
-			plan = plan_load(llama_dir, m["path"], gpus, ctx, m["n_layer"], lens_bytes=lb, base_margin_mib=margin, options=opts, vision_bytes=vision_bytes(pick_mmproj(m["path"], mmproj)))
+			plan = plan_load(llama_dir, m["path"], gpus, ctx, m["n_layer"], lens_bytes=lb, base_margin_mib=margin, options=opts, vision_bytes=vision_bytes(pick_mmproj(m["path"], mmproj)), shards=pick_shards(m["path"], shards))
 			if loaded:
 				plan.setdefault("notes", []).append("the current model is unloaded first")
 			return {"plan": plan, "lens_bytes": lb, "loaded": loaded, "path": m["path"], "n_ctx": ctx}

@@ -183,6 +183,9 @@ def summary(path, llama_dir=""):
 			"quant": g.main_quant(),
 			"weights_bytes": g.tensor_bytes(),
 			"has_chat_template": bool(g.get("tokenizer.chat_template")),
+			"head": "norm" if g.has("output_norm.weight") else ("hc" if all(g.has(f"output_hc_{n}.weight") for n in ("norm", "down", "up")) else ""),
+			"split_no": int(g.get("split.no", 0) or 0),
+			"split_count": int(g.get("split.count", 0) or 0),
 		}
 	finally:
 		g.close()

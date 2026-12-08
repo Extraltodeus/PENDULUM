@@ -220,7 +220,7 @@ class Lib:
 		self.ggml_backend_load_all_from_path(self.dir.encode())
 		self.llama_backend_init()
 		self.model_params, self.context_params = self.pick_layout()
-		for name, sig in (("llama_model_load_from_file", (c_void_p, c_char_p, self.model_params)), ("llama_init_from_model", (c_void_p, c_void_p, self.context_params))):
+		for name, sig in (("llama_model_load_from_file", (c_void_p, c_char_p, self.model_params)), ("llama_model_load_from_splits", (c_void_p, ctypes.POINTER(c_char_p), c_size_t, self.model_params)), ("llama_init_from_model", (c_void_p, c_void_p, self.context_params))):
 			fn = self._lookup(name)
 			fn.restype = sig[0]
 			fn.argtypes = list(sig[1:])

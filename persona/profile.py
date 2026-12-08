@@ -47,7 +47,7 @@ class Accumulator:
 		for l, h in caps.items():
 			if h is None or not len(h) or l >= self.L:
 				continue
-			self.norm[l] += float(np.linalg.norm(h, axis=1).sum())
+			self.norm[l] += float(np.linalg.norm(self.readout.fold(h), axis=1).sum())
 			self.count[l] += len(h)
 			for s in range(0, len(h), CHUNK):
 				hc = torch.as_tensor(h[s:s + CHUNK], device=self.readout.device)

@@ -3986,6 +3986,7 @@ class ModelDrawer(QWidget):
 	options_changed = Signal(str, object, bool)
 	base_requested = Signal(object)
 	vision_set = Signal(str, str)
+	shards_set = Signal(str, object)
 	keep_changed = Signal(str)
 
 	def __init__(self, parent=None):
@@ -4096,7 +4097,7 @@ class ModelDrawer(QWidget):
 			it = QListWidgetItem()
 			it.setData(Qt.ItemDataRole.UserRole, m)
 			src = (f"{m['source']}\nconverted → {m['path']}" if m.get("source") else (f"{m['path']}\nsafetensors: converted to GGUF at the first LOAD" if m.get("convert") else m["path"])) + (f"\nconfig + tokenizer: {m['ref']}" if m.get("kind") == "file" and m.get("ref") else ("\nno base model known: right-click → BASE MODEL…" if m.get("kind") == "file" else ""))
-			it.setToolTip(f"{src}\n{m.get('arch')} · {int(m.get('n_layer') or 0) - int(m.get('n_nextn') or 0)} layers · d={m.get('n_embd')} · ctx {m.get('n_ctx_train')}\nlens: " + (f"{lens['label']} ({lens['source']})" if lens else "none found (logit lens)") + ("" if m.get("convert") else "\nvision: " + (os.path.basename(m["mmproj"]) + (" (chosen)" if m.get("mmproj_choice") else " (found next to it)") if m.get("mmproj") else ("off (right-click → AUTOMATIC to turn it back on)" if m.get("mmproj_choice") == "none" else "none (right-click → CHOOSE AN MMPROJ…)"))))
+			it.setToolTip(f"{src}\n{m.get('arch')} · {int(m.get('n_layer') or 0) - int(m.get('n_nextn') or 0)} layers · d={m.get('n_embd')} · ctx {m.get('n_ctx_train')}\nlens: " + (f"{lens['label']} ({lens['source']})" if lens else "none found (logit lens)") + ("" if m.get("convert") else "\nvision: " + (os.path.basename(m["mmproj"]) + (" (chosen)" if m.get("mmproj_choice") else " (found next to it)") if m.get("mmproj") else ("off (right-click → AUTOMATIC to turn it back on)" if m.get("mmproj_choice") == "none" else "none (right-click → CHOOSE AN MMPROJ…)"))) + shards_tip(m))
 			self.list.addItem(it)
 			if m["path"] == cur:
 				self.list.setCurrentItem(it)
@@ -4167,6 +4168,16 @@ class ModelDrawer(QWidget):
 				act.setCheckable(True)
 				act.setChecked(choice == key or (key == "pick" and choice not in ("", "none")))
 				act.setToolTip(tip)
+			menu.addSeparator()
+			menu_title(menu, "EXTRA FILES (--SHARD / --PLE)")
+			names = ", ".join(os.path.basename(p) for p in m.get("shards") or [])
+			picked = bool(m.get("shards_chosen"))
+			for key, text, tip in (("", "AUTOMATIC" + (f" · {names}" if names and not picked else (" · missing part not found" if m.get("shards_missing") and not picked else " · none needed" if not picked else "")), "a model in several files whose other files are not next to it: the missing part is looked for under the model's folder (two levels down), the largest file that fits is taken"), ("pick", "CHOOSE EXTRA FILES…" + (f" · {names}" if picked else ""), "pick the GGUF files to load with this model, wherever they are: a separate embedding table (n-gram, per-layer), or any other part of the model kept in its own file")):
+				act = menu.addAction(text)
+				act.setData(f"shards:{key}")
+				act.setCheckable(True)
+				act.setChecked(picked == (key == "pick"))
+				act.setToolTip(tip)
 		if m.get("source") and os.path.exists(m["source"]):
 			act = menu.addAction("OPEN THE SOURCE IN FILE EXPLORER")
 			act.setData("reveal_source")
@@ -4209,10 +4220,24 @@ class ModelDrawer(QWidget):
 			f, _f = QFileDialog.getOpenFileName(self, "Vision projector for " + os.path.basename(m.get("path", "")), os.path.dirname(m.get("path", "")), "mmproj (*.gguf)")
 			if f:
 				self.vision_set.emit(m.get("path", ""), os.path.normpath(f))
+		elif url == "shards:":
+			self.shards_set.emit(m.get("path", ""), [])
+		elif url == "shards:pick":
+			files, _f = QFileDialog.getOpenFileNames(self, "Extra files of " + os.path.basename(m.get("path", "")), os.path.dirname((m.get("shards") or [m.get("path", "")])[0]), "GGUF (*.gguf)")
+			if files:
+				self.shards_set.emit(m.get("path", ""), [os.path.normpath(f) for f in files])
 		elif url == "reveal_source":
 			reveal_path(m.get("source"))
 		elif url:
 			QDesktopServices.openUrl(QUrl(url))
+
+
+def shards_tip(m):
+	if m.get("shards"):
+		return "\nextra files: " + ", ".join(os.path.basename(p) for p in m["shards"]) + (" (chosen)" if m.get("shards_chosen") else " (found under its folder)")
+	if m.get("shards_missing"):
+		return "\nextra files: " + ", ".join(m["shards_missing"]) + " missing (right-click → CHOOSE EXTRA FILES…)"
+	return ""
 
 
 def _human(n):

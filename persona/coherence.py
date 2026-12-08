@@ -358,7 +358,7 @@ class Coherence:
 				self.engine.set_capture(None)
 			for l in layers:
 				if l in caps:
-					acc[l].append(np.asarray(caps[l][len(pt):], dtype=np.float32).mean(0))
+					acc[l].append(self.engine.fold(np.asarray(caps[l][len(pt):], dtype=np.float32)).mean(0))
 		return {l: np.mean(v, 0) for l, v in acc.items() if v}
 
 	def drift(self, texts, layers, n=None):

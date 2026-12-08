@@ -244,6 +244,7 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 		"name": name,
 		"created": datetime.now().isoformat(timespec="seconds"),
 		"model": info["path"],
+		"shards": list(info.get("shards") or []),
 		"model_name": info["name"],
 		"arch": info["arch"],
 		"lens": session.lens.name if session.lens else None,
@@ -288,20 +289,20 @@ def export(session, name, dose=1.0, kind="cvec", on_progress=None, style="comfyu
 	if split_loras:
 		flags.append('--lora-scaled "' + ",".join(f"{lo['gguf']}:1" for lo in split_loras) + '"')
 	notes = ([f"lever layout {LO.text(session.layout)}"] if not LO.is_default(session.layout) else []) + ([f"levers cut on {layer_text(session.layers_off())} (WORKSPACE): nothing written for these layers"] if session.layers_off() else []) + ([f"levers baked into the model (dose {dose:g})"] if baked else []) + ([f"levers converted to a LoRA (dose {dose:g} included, approximation: see pendulum.json)"] if lora or split_loras else []) + (["one file per lever: remove a file from the line below, or change its number, to drop or dose that lever alone"] if split else [])
-	launcher(out_dir, session.engine.lib.dir, model, flags, notes, info["n_ctx"])
+	launcher(out_dir, session.engine.lib.dir, model, flags, notes + ([f"this model needs its extra files ({', '.join(os.path.basename(p) for p in info['shards'])}): they are given with --shard below; LM Studio wants them renamed next to the model instead"] if info.get("shards") else []), info["n_ctx"], info.get("shards"))
 	lm = lmstudio(out_dir, (cvec if not baked else None) or [os.path.join(out_dir, c["file"]) for c in cvecs], adapters, lora or split_loras, dose)
 	text = lmstudio_file(out_dir, lm)
 	return {"dir": out_dir, "cvec": cvec, "manifest": manifest, "baked": model if baked else None, "adapters": adapters, "lora": lora, "split": manifest["split"], "lmstudio": lm, "lmstudio_text": text}
 
 
-def launcher(out_dir, llama_dir, model, flags, notes, n_ctx):
+def launcher(out_dir, llama_dir, model, flags, notes, n_ctx, shards=()):
 	server = os.path.join(llama_dir, exe("llama-server")) if llama_dir else exe("llama-server")
 	win = system() == "win"
 	rem = "rem " if win else "# "
 	lines = (["@echo off", 'cd /d "%~dp0"'] if win else ["#!/bin/sh", 'cd "$(dirname "$0")"']) + [rem + n for n in notes]
 	if flags:
 		lines.append(rem + "after each file, the number past the colon is its strength: edit it to make the levers weaker or stronger")
-	lines.append(f'"{server}" -m "{model}" ' + " ".join(flags + ["-ngl 999", f"-c {n_ctx}", "--port 8080"]))
+	lines.append(f'"{server}" -m "{model}" ' + " ".join([f'--shard "{p.replace(os.sep, "/")}"' for p in shards or []] + flags + ["-ngl 999", f"-c {n_ctx}", "--port 8080"]))
 	path = os.path.join(out_dir, launcher_name())
 	with open(path, "w", encoding="utf-8", newline="\r\n" if win else "\n") as f:
 		f.write("\n".join(lines) + "\n")

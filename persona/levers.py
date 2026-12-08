@@ -69,7 +69,7 @@ def extract(engine, trait, band, max_tokens=40, seed=11, stop=None, on_progress=
 				samples.setdefault(pole, []).append(r["text"][:220])
 			if r["steps"]:
 				for l in layers:
-					h = np.concatenate([s[l] for s in r["steps"] if l in s])
+					h = engine.fold(np.concatenate([s[l] for s in r["steps"] if l in s]))
 					sums[pole][l] += h.sum(0)
 					norms[l] += float(np.linalg.norm(h, axis=1).sum())
 				counts[pole] += len(r["steps"])

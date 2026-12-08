@@ -72,9 +72,10 @@ def analyze(engine, readout, corpus=CORPUS, max_tokens=200, on_progress=None, st
 			auto[li] += float((top1[1:] == top1[:-1]).sum())
 			perm = rng.permutation(top1)
 			auto_null[li] += float((perm[1:] == perm[:-1]).sum())
-			norms[li] += float(h.float().norm(dim=-1).sum())
+			flat = readout.fold(h.float())
+			norms[li] += float(flat.norm(dim=-1).sum())
 			pick = rng.choice(n, size=min(n, 48), replace=False)
-			samples[l].append(h[pick].float().cpu())
+			samples[l].append(flat[pick].cpu())
 		count += n
 		if on_progress:
 			on_progress((ti + 1) / len(corpus))

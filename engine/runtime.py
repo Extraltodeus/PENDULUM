@@ -52,6 +52,8 @@ KV_TYPES = {"f16": 1, "q8_0": 8, "q4_0": 2}
 LORA = "lora"
 FLASH_TYPES = {"auto": -1, "off": 0, "on": 1}
 
+RES_NODES = ("l_out", "l_last")
+
 
 class Engine:
 	def __init__(self, llama_dir, lib=None):
@@ -69,6 +71,10 @@ class Engine:
 		self._want = frozenset()
 		self._node = b"l_out-"
 		self._width = 0
+		self._sniff = None
+		self.res_node = "l_out"
+		self.res_width = 0
+		self.streams = 1
 		self._captured = {}
 		self._eval_cb = EVAL_CB(self._on_eval)
 		self._pieces = {}
@@ -135,7 +141,8 @@ class Engine:
 		pcb = PROGRESS_CB(progress)
 		self._keep.append(pcb)
 		mp.progress_callback = ctypes.cast(pcb, c_void_p)
-		model = self.lib.llama_model_load_from_file(os.path.abspath(path).encode("utf-8"), mp)
+		shards = [os.path.abspath(p) for p in plan.get("shards") or []]
+		model = self._open(path, mp, shards)
 		if not model:
 			gg.close()
 			self._keep = []
@@ -184,6 +191,7 @@ class Engine:
 		self.info = {
 			"path": path,
 			"file": os.path.basename(path),
+			"shards": shards,
 			"arch": gg.arch,
 			"name": gg.get("general.name", "") or os.path.basename(path),
 			"basename": gg.get("general.basename", "") or "",
@@ -198,24 +206,48 @@ class Engine:
 			"size": int(self.lib.llama_model_size(model)),
 			"n_params": int(self.lib.llama_model_n_params(model)),
 			"chat_template": not self.template.fallback,
-			"plan": {k: plan.get(k) for k in ("n_gpu_layers", "tensor_split", "lens_device", "spill", "cpu_bytes", "notes", "estimate", "split_mode", "main_gpu", "flash_attn", "kv_type")},
+			"plan": {k: plan.get(k) for k in ("n_gpu_layers", "tensor_split", "lens_device", "spill", "cpu_bytes", "notes", "estimate", "split_mode", "main_gpu", "flash_attn", "kv_type", "shards")},
 			"load_seconds": round(time.perf_counter() - started, 1),
 		}
 		self.n_past = 0
 		self.steering_layers = []
+		self.res_node, self.res_width = self._probe()
+		self.streams = max(1, self.res_width // self.n_embd)
+		self.info["streams"] = self.streams
 		return self.info
+
+	def _probe(self):
+		self._sniff = {}
+		try:
+			self.decode([max(0, int(self.lib.llama_vocab_bos(self.vocab)))], logits="none")
+		finally:
+			found, self._sniff = self._sniff, None
+			self.reset()
+		node = next((n for n in RES_NODES if n in found), RES_NODES[0])
+		return node, int(found.get(node) or self.n_embd)
+
+	def fold(self, a):
+		if self.streams == 1:
+			return a
+		return a.reshape(*a.shape[:-1], self.streams, a.shape[-1] // self.streams).mean(-2)
 
 	def _special_text(self, tid):
 		if tid is None or self.vocab is None:
 			return ""
 		return self.piece(int(tid), special=True)
 
-	def load_vocab(self, path):
+	def _open(self, path, mp, shards=()):
+		paths = [os.path.abspath(p).encode("utf-8") for p in (path, *shards)]
+		if len(paths) == 1:
+			return self.lib.llama_model_load_from_file(paths[0], mp)
+		return self.lib.llama_model_load_from_splits((ctypes.c_char_p * len(paths))(*paths), len(paths), mp)
+
+	def load_vocab(self, path, shards=()):
 		self.unload()
 		mp = self.lib.llama_model_default_params()
 		mp.vocab_only = True
 		mp.n_gpu_layers = 0
-		self.model = self.lib.llama_model_load_from_file(os.path.abspath(path).encode("utf-8"), mp)
+		self.model = self._open(path, mp, shards)
 		if not self.model:
 			raise RuntimeError(f"vocabulary not read: {self._last_error()}")
 		self.vocab = self.lib.llama_model_get_vocab(self.model)
@@ -312,10 +344,10 @@ class Engine:
 		self.lib.llama_memory_clear(self.lib.llama_get_memory(self.ctx), True)
 		self.n_past = 0
 
-	def set_capture(self, layers, node="l_out", width=None):
+	def set_capture(self, layers, node=None, width=None):
 		self._captured = {}
-		self._node = node.encode("ascii") + b"-"
-		self._width = int(width or 0)
+		self._node = (node or self.res_node).encode("ascii") + b"-"
+		self._width = int(width or (0 if node else self.res_width))
 		self._want = frozenset(int(l) for l in layers) if layers else frozenset()
 
 	def pop_capture(self):
@@ -325,6 +357,8 @@ class Engine:
 
 	def _on_eval(self, t, ask, _ud):
 		try:
+			if self._sniff is not None:
+				return self._on_sniff(t, ask)
 			if not self._want:
 				return not ask
 			name = self.lib.ggml_get_name(t)
@@ -340,6 +374,14 @@ class Engine:
 			return True
 		except Exception:
 			return not ask
+
+	def _on_sniff(self, t, ask):
+		name = (self.lib.ggml_get_name(t) or b"").split(b" ")[0]
+		if not name.endswith(b"-0") or name[:-2].decode("ascii", "replace") not in RES_NODES:
+			return not ask
+		if not ask:
+			self._sniff[name[:-2].decode("ascii")] = int(self.lib.ggml_nbytes(t)) // 4
+		return True
 
 	def decode(self, tokens, logits="last", on_logits=None):
 		b = self._batch

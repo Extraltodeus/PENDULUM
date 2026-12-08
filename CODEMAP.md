@@ -28,6 +28,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `runtime.py` | `Engine`: load, tokenize, generate, residual capture, control vectors, live LoRA |
 | `gpus.py` | Multi-GPU load planner (`llama-fit-params`), VRAM reserves |
 | `ggufio.py` | GGUF parser on mmap, raw tensor access |
+| `shards.py` | Extra GGUF files of a model (llama.cpp `--shard` / `--ple`): numbered files missing next to it (`missing`), automatic match under its folder by the split keys (`find`), choice per model (`pick`, `settings["shards"]`), plain refusal (`lacking`) |
 | `dequant.py` | GPU dequantization, bit-exact vs gguf-py |
 | `torchload.py` | Trainable torch copy of a GGUF (bf16 or quantized), training VRAM plan; `torch_arch`: an architecture name that extends a known one (qwen3vl → qwen3) is read as it, weights must fit exactly; `session.torch_ref` / `torch_agrees` then compare its predictions with llama.cpp before training |
 | `qlinear.py` | `QuantLinear` / `QuantEmbedding`: frozen weights kept quantized |
@@ -43,7 +44,7 @@ This file says where things live. It does not explain the logic: read the code f
 |---|---|
 | `lens.py` | Lens index (local, HF cache, Hub), download, `Lens`, logit-lens fallback |
 | `match.py` | Lens ↔ model matching by name and shape, model families (`family`: arch, layers without MTP, width) (pure Python) |
-| `readout.py` | `Readout`: W_U + final norm, J transport, per-layer logits, `selfcheck()` |
+| `readout.py` | `Readout`: W_U + output head (final norm, or hyper-connection mixer over several residual streams: `head_kind`, `normed`), J transport, per-layer logits, `selfcheck()` |
 | `vocab.py` | Word token masks, single-token variants |
 | `workspace.py` | Per-layer metrics, `detect_band()` |
 | `fit.py`, `fit_worker.py` | Lens training in a subprocess: transformers, or `torchload` + llama.cpp tokens (`own_loader`: Qwen3.5, or weights kept quantized) |
@@ -179,6 +180,8 @@ This file says where things live. It does not explain the logic: read the code f
 - **llama.cpp ABI**: a new field in `llama_model_params` / `llama_context_params` needs a new layout in `MODEL_LAYOUTS` / `CONTEXT_LAYOUTS`; every layout keeps a 128-byte tail so a larger struct returned by value cannot overflow.
 - **Export name**: the model tag is added when the export runs (`export(tag=True)`), not when the dialog closes.
 - **Steering**: everything goes through `Engine.set_steering(dict)`, LoRA included (`LORA` key).
+- **Extra files**: they travel in the plan (`plan["shards"]`, set by `plan_load`, also given to `llama-fit-params`), `Engine.load` reads them from there (`_open` → `llama_model_load_from_splits`), so a reload keeps them; `info["shards"]` feeds the export launcher. A GGUF whose `split.no` is not 0 is never listed as a model (`catalog.scan`). Vocabulary-only loads need them too (`load_vocab(shards=)`).
+- **Residual streams**: `Engine.load` finds the residual node and its width by decoding one token (`_probe`: `l_out`, else `l_last`; `res_node`, `res_width`, `streams`). Captures are always full width (`streams` × `n_embd`). Reading goes through `Readout.normed` (final norm, or the hyper-connection head `output_hc_*` when there are several streams; a plain `n_embd` vector is read as the same vector on every stream). Directions, norms and dot products use the stream mean (`Engine.fold` / `Readout.fold`): a control vector is added to every stream alike. Several streams = logit lens only (`Session.load`). A model with neither head is refused before loading (`summary["head"]`).
 - **llama-server**: `--control-vector-scaled FILE:STRENGTH` splits on `:`, so no absolute Windows path.
 - **Word directions**: J-lens word directions make the model name the word; levers use persona directions.
 - **Working folder**: read once at import of `config`; `ui.json` is not written in script mode.

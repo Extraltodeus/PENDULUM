@@ -38,7 +38,7 @@ class LiveLens:
 		finally:
 			eng.set_capture(None)
 			eng.reset()
-		self.neutral = np.stack([unit(caps[l][-TAIL:]).mean(0) for l in layers])
+		self.neutral = np.stack([unit(eng.fold(caps[l][-TAIL:])).mean(0) for l in layers])
 		return self.neutral
 
 	def prepare(self, layers):
@@ -80,6 +80,6 @@ class LiveLens:
 		en = self.english(ids.reshape(-1).tolist())
 		out = {"layers": list(layers), "ids": ids.tolist(), "s": [[s.strings[x] for x in row] for row in ids.tolist()], "p": tp.cpu().numpy().round(4).tolist(), "en": [en[r * k:(r + 1) * k] for r in range(len(layers))]}
 		if self.plan is not None:
-			proj = np.einsum("ald,ld->al", self.plan["dirs"], unit(hs)) - self.plan["ref"]
+			proj = np.einsum("ald,ld->al", self.plan["dirs"], unit(s.engine.fold(np.asarray(hs)))) - self.plan["ref"]
 			out["proj"] = {t: proj[a].round(4).tolist() for a, t in enumerate(self.plan["ids"])}
 		return out

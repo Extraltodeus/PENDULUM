@@ -45,7 +45,7 @@ def gguf_files(dirs):
 
 def _gguf(path, llama_dir, cache, kept):
 	st = os.stat(path)
-	key = f"v2|{path}|{st.st_size}|{int(st.st_mtime)}"
+	key = f"v4|{path}|{st.st_size}|{int(st.st_mtime)}"
 	entry = cache.get(key)
 	if entry is None:
 		try:
@@ -83,9 +83,11 @@ def scan(dirs, llama_dir="", refs=None):
 	out = []
 	for path in gguf_files(dirs):
 		try:
-			out.append(_gguf(path, llama_dir, cache, kept))
+			entry = _gguf(path, llama_dir, cache, kept)
 		except OSError:
 			continue
+		if not entry.get("split_no"):
+			out.append(entry)
 	for src in stconvert.sources(dirs):
 		try:
 			entry = _source(src, llama_dir, cache, kept, refs or {})

@@ -1,6 +1,20 @@
 import numpy as np
 import torch
 
+HC = ("output_hc_norm.weight", "output_hc_down.weight", "output_hc_up.weight")
+
+
+def head_kind(gguf):
+	if gguf.has("output_norm.weight"):
+		return "norm"
+	return "hc" if all(gguf.has(n) for n in HC) else ""
+
+
+def fold(a, streams):
+	if streams == 1:
+		return a
+	return a.reshape(*a.shape[:-1], streams, a.shape[-1] // streams).mean(-2)
+
 
 class Readout:
 	def __init__(self, gguf, lens, device, n_layer, vocab_mask=None):
@@ -14,8 +28,15 @@ class Readout:
 		self.W = gguf.dequant(gguf.unembed_name(), device=self.device, dtype=dtype)
 		if vocab_mask is not None and self.W.shape[0] > len(vocab_mask):
 			self.W = self.W[:len(vocab_mask)].contiguous()
-		self.gamma = gguf.dequant("output_norm.weight", device=self.device).flatten().float()
 		self.n_vocab, self.d = self.W.shape
+		kind = head_kind(gguf)
+		if not kind:
+			raise RuntimeError(f"{gguf.arch}: no final norm (output_norm.weight) and no hyper-connection head ({', '.join(HC)}): Pendulum does not know how this model turns its last layer into words")
+		self.gamma = gguf.dequant("output_norm.weight" if kind == "norm" else HC[0], device=self.device).flatten().float()
+		self.streams = self.gamma.numel() // self.d
+		self.gamma = self.gamma.reshape(self.streams, self.d) if self.streams > 1 else self.gamma
+		self.hc_down = gguf.dequant(HC[1], device=self.device).float() if kind == "hc" else None
+		self.hc_up = gguf.dequant(HC[2], device=self.device).float() if kind == "hc" else None
 		layers = [l for l in sorted(lens.jacobians) if l < n_layer]
 		self.Jstack = torch.stack([lens.jacobians[l].to(dtype) for l in layers]).to(self.device) if layers else None
 		self.J = {l: self.Jstack[i] for i, l in enumerate(layers)}
@@ -32,7 +53,7 @@ class Readout:
 	def park(self):
 		if self.device.type != "cuda" or getattr(self, "parked", None):
 			return 0
-		names = [n for n in ("W", "Jstack", "gamma", "mask", "negmask", "negmask16", "wnorm") if isinstance(getattr(self, n, None), torch.Tensor)]
+		names = [n for n in ("W", "Jstack", "gamma", "hc_down", "hc_up", "mask", "negmask", "negmask16", "wnorm") if isinstance(getattr(self, n, None), torch.Tensor)]
 		size = sum(getattr(self, n).numel() * getattr(self, n).element_size() for n in names)
 		for n in names:
 			setattr(self, n, getattr(self, n).cpu())
@@ -53,7 +74,7 @@ class Readout:
 		self._frame_plans = {}
 
 	def free(self):
-		self.W = self.J = self.Jstack = self.gamma = self.mask = None
+		self.W = self.J = self.Jstack = self.gamma = self.hc_down = self.hc_up = self.mask = None
 		if self.device.type == "cuda":
 			torch.cuda.empty_cache()
 
@@ -63,9 +84,22 @@ class Readout:
 			return h
 		return h @ J.T.to(h.dtype)
 
-	def final(self, x):
+	def fold(self, a):
+		return fold(a, self.streams)
+
+	def normed(self, x):
 		x = x.float()
-		y = x * torch.rsqrt((x * x).mean(-1, keepdim=True) + self.eps) * self.gamma
+		if self.hc_down is None:
+			return x * torch.rsqrt((x * x).mean(-1, keepdim=True) + self.eps) * self.gamma
+		n = self.streams
+		x = x.reshape(*x.shape[:-1], n, self.d) if x.shape[-1] != self.d else x.unsqueeze(-2).expand(*x.shape[:-1], n, self.d)
+		xn = x * torch.rsqrt((x * x).mean(-1, keepdim=True) + self.eps) * self.gamma
+		low = torch.nn.functional.silu(xn.reshape(*xn.shape[:-2], n * self.d) @ self.hc_down.T / n)
+		gate = torch.sigmoid(low @ self.hc_up.T).reshape(xn.shape)
+		return (xn * gate).mean(-2)
+
+	def final(self, x):
+		y = self.normed(x)
 		logits = (y.to(self.dtype) @ self.W.T).float()
 		if self.softcap:
 			logits = self.softcap * torch.tanh(logits / self.softcap)
@@ -101,8 +135,7 @@ class Readout:
 		if plan[0] is not None:
 			t = h.clone()
 			t[plan[0]] = torch.bmm(plan[1], h[plan[0]][:, :, None])[:, :, 0]
-		x = t.float()
-		y = (x * torch.rsqrt((x * x).mean(-1, keepdim=True) + self.eps) * self.gamma).to(self.dtype)
+		y = self.normed(t).to(self.dtype)
 		logits = y @ self.W.T
 		if self.softcap:
 			logits = (self.softcap * torch.tanh(logits.float() / self.softcap)).to(self.dtype)
@@ -180,7 +213,7 @@ def selfcheck(engine, readout, text="The quick brown fox jumps over the lazy dog
 	ours = readout.final(torch.as_tensor(h, device=readout.device)).cpu().numpy()[0]
 	cos = float(np.dot(ours, ref) / (np.linalg.norm(ours) * np.linalg.norm(ref) + 1e-12))
 	top_ok = int(np.argmax(ours)) == int(np.argmax(ref))
-	if cos < 0.99:
+	if cos < 0.99 and readout.hc_down is None:
 		readout.gamma = readout.gamma + 1.0
 		alt = readout.final(torch.as_tensor(h, device=readout.device)).cpu().numpy()[0]
 		cos_alt = float(np.dot(alt, ref) / (np.linalg.norm(alt) * np.linalg.norm(ref) + 1e-12))

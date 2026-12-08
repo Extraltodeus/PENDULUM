@@ -18,6 +18,7 @@ from engine.gpus import plan_load, reserve_mibs
 from engine.llama import find_llama_dir, same_dir
 from engine.llamadist import find_bin, lib_file
 from engine.runtime import LORA, Engine
+from engine import shards as SH
 from engine import stconvert, torchload
 from hypno import catalog
 from hypno import history as HI
@@ -237,6 +238,10 @@ class Session:
 			if m.get("path") and not m.get("convert"):
 				m["mmproj"] = pick_mmproj(m["path"], choices)
 				m["mmproj_choice"] = choices.get(m["path"], "")
+				split = int(m.get("split_count") or 0) > 1
+				m["shards_chosen"] = bool(SH.chosen(m["path"], self.settings.get("shards")))
+				m["shards"] = self.shards_for(m["path"]) if split or m["shards_chosen"] else []
+				m["shards_missing"] = [os.path.basename(p) for p in SH.missing(m["path"]).values()] if split else []
 		self.lens_index = self.index_lenses(online=not os.environ.get("HF_HUB_OFFLINE"), refresh=refresh_lenses)
 		return {"models": models, "lenses": self.lens_index, "llama_dir": self.engine.lib.dir, "margin": int(self.settings.get("vram_reserve_mb", 900))}
 
@@ -439,7 +444,7 @@ class Session:
 					self.engine.set_capture(None)
 				for l in layers:
 					if l in caps and len(caps[l]) > len(toks):
-						got[l].append(float(caps[l][len(toks):].astype(np.float64).mean(0) @ np.asarray(dirs[l], dtype=np.float64)))
+						got[l].append(float(self.engine.fold(caps[l][len(toks):]).astype(np.float64).mean(0) @ np.asarray(dirs[l], dtype=np.float64)))
 		finally:
 			self.resteer()
 		return {l: float(np.mean(v)) / max(float(sep[l]) * float(norm[l]), 1e-9) for l, v in got.items() if v}
@@ -737,7 +742,7 @@ class Session:
 		entry = self.pick_lens(s, lens_entry)
 		n_ctx = int(n_ctx or self.settings.get("n_ctx", 8192))
 		lb = lens_vram(s, entry)
-		plan = plan_load(self.engine.lib.dir, path, self.engine.lib.gpus(), n_ctx, s["n_layer"], lens_bytes=lb, base_margin_mib=int(self.settings.get("vram_reserve_mb", 900)), options=self.load_options(path), vision_bytes=vision_bytes(pick_mmproj(path, self.settings.get("mmproj"))))
+		plan = plan_load(self.engine.lib.dir, path, self.engine.lib.gpus(), n_ctx, s["n_layer"], lens_bytes=lb, base_margin_mib=int(self.settings.get("vram_reserve_mb", 900)), options=self.load_options(path), vision_bytes=vision_bytes(pick_mmproj(path, self.settings.get("mmproj"))), shards=self.shards_for(path))
 		return {"summary": s, "lens": entry, "plan": plan, "lens_bytes": lb}
 
 	def reuse_plan(self, path, n_ctx, lens_entry, ready):
@@ -752,9 +757,25 @@ class Session:
 		if lens_vram(s, entry) != ready.get("lens_bytes"):
 			self.log("VRAM plan computed again: the lens is not the one the model drawer planned with")
 			return None
+		if list(ready["plan"].get("shards") or []) != self.shards_for(path):
+			self.log("VRAM plan computed again: the extra files of the model are not the ones the model drawer planned with")
+			return None
 		plan = dict(ready["plan"])
 		self.log("VRAM plan: the one already shown in the model drawer (same model, context, lens, options and free VRAM, no model loaded in between)")
 		return {"summary": s, "lens": entry, "plan": plan, "lens_bytes": ready["lens_bytes"]}
+
+	def shards_for(self, path):
+		return SH.pick(path, self.settings.get("shards"))
+
+	def set_shards(self, path, files):
+		choices = dict(self.settings.get("shards") or {})
+		if files:
+			choices[path] = [f.replace("\\", "/") for f in files]
+		else:
+			choices.pop(path, None)
+		self.set_setting("shards", choices)
+		self.log(f"extra files of {os.path.basename(path)}: " + (SH.text(files) if files else "automatic (the missing part of a model in several files, found under its folder)"))
+		return self.catalog()
 
 	def load_options(self, path):
 		per = (self.settings.get("load_models") or {}).get(os.path.basename(path)) or {}
@@ -838,10 +859,18 @@ class Session:
 			self.emit("state_preview", dict(self.peek_state(path), keep=keep))
 		if stconvert.is_source(path):
 			path = self.convert_source(path, cancel)
+		shards = self.shards_for(path)
+		lack = SH.lacking(path, shards)
+		if lack:
+			raise RuntimeError(lack)
+		if shards:
+			self.log(f"extra files ({'chosen' if SH.chosen(path, self.settings.get('shards')) else 'found under its folder'}): {SH.text(shards)}")
 		self.log(f"planning {os.path.basename(path)}")
 		self.emit("progress", {"task": "plan", "value": 0.0})
 		p = self.reuse_plan(path, n_ctx, lens_entry, ready) or self.plan_for(path, n_ctx, lens_entry)
 		plan, entry = p["plan"], p["lens"]
+		if not p["summary"].get("head", "norm"):
+			raise RuntimeError(f"{os.path.basename(path)} ({p['summary'].get('arch')}) ends in neither a final norm nor a hyper-connection head: Pendulum does not know how this model turns its last layer into words, so it cannot be read or steered here. llama.cpp itself may load it")
 		for note in plan.get("notes") or []:
 			self.log(note, "warn")
 		if plan.get("spill"):
@@ -856,6 +885,11 @@ class Session:
 		self.strings = self.engine.vocab_strings()
 		self.word, self.english = masks(self.strings)
 		self.lens = None
+		if entry and self.engine.streams > 1:
+			self.log(f"this model keeps {self.engine.streams} residual streams side by side: a Jacobian lens only fits a single one, so the logit lens is used instead of {entry['base']}", "warn")
+			entry = None
+		if self.engine.streams > 1:
+			self.log(f"{self.engine.streams} residual streams per layer ({self.engine.res_node}, {self.engine.res_width} wide): read through the model's own output head, levers act on all of them alike")
 		if entry:
 			self.log(f"lens {entry['base']} ({entry.get('n_prompts') or '?'} prompts, {entry['source']})")
 			if entry.get("shared"):
@@ -1866,7 +1900,7 @@ class Session:
 		self.log(f"loading the judge {name} on CUDA{best}…")
 		self.set_judge_state(state="loading", name=name, path=path, gpu=best)
 		try:
-			self.judge_engine.load(path, {"n_gpu_layers": -1, "tensor_split": split, "n_ctx": 3072})
+			self.judge_engine.load(path, {"n_gpu_layers": -1, "tensor_split": split, "n_ctx": 3072, "shards": self.shards_for(path)})
 			judge = Judge(self.judge_engine, cs["judge_temperature"], custom)
 			judge.custom = custom
 			cached = judge.restore(known)
@@ -2090,7 +2124,7 @@ class Session:
 				build.skip(where[path][0], *bad[-1])
 				return None
 			caps, spans = got
-			agg = IW.aggregate(caps, IW.rows_of(spans, "after"), layers)
+			agg = IW.aggregate(caps, IW.rows_of(spans, "after"), layers, self.engine.fold)
 			self.keep_image(path, layers, agg, tag)
 			build.image(where[path][0], "read")
 			return agg
@@ -2233,7 +2267,7 @@ class Session:
 						continue
 					caps, spans = got
 					used.append(path)
-					self.keep_image(path, wide, IW.aggregate(caps, IW.rows_of(spans, "after"), wide), tag)
+					self.keep_image(path, wide, IW.aggregate(caps, IW.rows_of(spans, "after"), wide, self.engine.fold), tag)
 					if where == "both":
 						p = (IW.profile(self.readout, caps, IW.rows_of(spans, "image"), layers) + IW.profile(self.readout, caps, IW.rows_of(spans, "after"), layers)) / 2
 					else:
