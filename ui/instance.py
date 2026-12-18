@@ -112,9 +112,9 @@ def claim(folder, quiet=False):
 	pid = int(cell.value)
 	if pid == os.getpid():
 		return True
-	if quiet:
-		print(f"another Pendulum (process {pid}) already uses the working folder {folder}", file=sys.stderr)
-		return False
+	if quiet or os.environ.get("QT_QPA_PLATFORM", "").startswith("offscreen"):
+		print(f"another Pendulum (process {pid}) already uses the working folder {folder}: this run goes on without asking", file=sys.stderr)
+		return True
 	try:
 		return ask(cell, pid, folder)
 	except Exception:
