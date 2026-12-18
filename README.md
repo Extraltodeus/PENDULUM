@@ -7,7 +7,9 @@
 
 Pendulum is a desktop app that changes the personality of an AI model running on your own computer. You move a slider, and the model becomes warmer, funnier, ruder, more dramatic, or whatever you asked for. Then you talk to it and see for yourself.
 
-<p align="center"><img src="docs/screenshot.png" alt="The Pendulum window: the personality iris in the middle, the sliders at the bottom, the chat on the right" width="100%"></p>
+<p align="center"><img src="docs/screenshot.png" alt="The Pendulum window: the personality iris on the left, the chat on the right, the sliders at the bottom" width="100%"></p>
+
+*A small model with three sliders moved: warmer, more dramatic, more optimistic. Asked for its favorite season, it answers in that mood.*
 
 ## What problem does it solve?
 
@@ -28,6 +30,10 @@ Nothing is written in your model file. The change is a small separate file, appl
 **Give the model an identity.** In the GOALS window you describe who the model should be: who it is, what it wants, who you are to it, and facts it should know. TRAIN then teaches it, in about ten minutes for a small model. After that, the model answers as this character without any instruction. One of our tests: a small model that says, when asked who it is, that it is Bubulle, a goldfish living in a bowl on the kitchen table.
 
 **Watch the model think.** Several panels show what goes on inside while it writes: for each word it produces, which words each layer was leaning toward before the final choice, where your levers push, and how far the model has moved from its usual self.
+
+<p align="center"><img src="docs/layout_inside.png" alt="The lens grid: one column per word of the answer, one row per layer, each cell is the word that layer was leaning toward" width="100%"></p>
+
+*Each column is a word of the answer, each row a layer of the model. Read a column from top to bottom and you see the word take shape.*
 
 **Take the result with you.** EXPORT writes one small file that llama.cpp and LM Studio can load next to the original model. A ready-made launch script comes with it.
 
@@ -99,6 +105,11 @@ Two things to know. The command line only sets levers by amount (the DOSE mode o
 Every part of the window is a panel that you can move, stack, hide, or put in a window of its own. Drag a panel by its title. The **PANELS** button lists them all, and **LAYOUTS**, in the same menu, saves an arrangement under a name and brings it back in one click.
 
 Extra windows are ordinary windows: they have their own entry in the taskbar and in Alt+Tab, so one screen is enough to use them.
+
+Two arrangements among others, each on a single screen: the model's words as a cloud in space, and the gauges that tell whether what you asked, what was applied and what is measured agree.
+
+<p align="center"><img src="docs/layout_space.png" alt="A layout around the embedding space: a 3D cloud of words with three traits as axes" width="100%"></p>
+<p align="center"><img src="docs/layout_sync.png" alt="A layout around the sync panels: ratio, waves and graph" width="100%"></p>
 
 ## Going further
 

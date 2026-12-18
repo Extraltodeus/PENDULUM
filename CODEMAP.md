@@ -17,7 +17,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `Pendulum.pyw` | GUI entry, script args, one instance per working folder (`ui/instance.py`), splash stages, first-start wizard, clean exit |
 | `pendulum_cli.py` | Console entry without Qt (`cli/`): one-shot commands chained with `+`, `run FILE`, shell |
 | `config.py` | Working folder, paths, `settings.json`, `setup_env()` (also lowers the GIL switch interval: the engine thread calls Python for every graph node) |
-| `README.md`, `README_AGENTS.md`, `docs/` | README in plain words for people, dense one for models, full guide `docs/GUIDE.md` |
+| `README.md`, `README_AGENTS.md`, `docs/` | README in plain words for people, dense one for models, full guide `docs/GUIDE.md`; `docs/screenshot.png` and `docs/layout_*.png` are 1920×1080 captures of saved layouts |
 | `Dockerfile`, `docker-compose.yml` | Container (untested) |
 | `requirements.txt` | Python dependencies |
 
