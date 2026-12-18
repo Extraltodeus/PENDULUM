@@ -3828,7 +3828,7 @@ class Session:
 			self.log(f"EMBEDDING SPACE: rough word map ready on the CPU ({time.time() - t:.1f} s, the GPU had no room): {WM.LAND_CPU} words laid out, the others placed next to their closest ones; MAP again redraws it on the GPU when it has room", "warn")
 		return res
 
-	def chat(self, text, stop=None, live=True, retry=False, pick=None):
+	def chat(self, text, stop=None, live=True, retry=False, pick=None, seed=None):
 		if not retry and self.history and self.history[-1]["role"] == "user":
 			self.history.pop()
 		turn = sum(1 for m in self.history if m["role"] == "user")
@@ -3870,7 +3870,7 @@ class Session:
 						self.log(f"EMBEDDING SPACE: no live path ({exc})", "warn")
 			self.emit("frame", payload)
 
-		seed = SEED_LOCK if self.settings.get("chat_seed_lock") else int(np.random.default_rng().integers(1, 2**31 - 1))
+		seed = int(seed) if seed is not None else SEED_LOCK if self.settings.get("chat_seed_lock") else int(np.random.default_rng().integers(1, 2**31 - 1))
 		if live and parts["lens"]:
 			try:
 				self.live_lens.prepare(layers)

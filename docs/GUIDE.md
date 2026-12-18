@@ -122,6 +122,93 @@ llama-server -m model.gguf --control-vector name.cvec.gguf
 python Pendulum.pyw --load model.gguf --lever warmth=-1,humor=0.8 --measure --chat "Hello" --shot capture.png --quit
 ```
 
+## Command line (no window)
+`pendulum_cli.py` does the practical part of Pendulum without opening any window (no Qt is loaded at all): load a model, make levers and give them a value, TRAIN a goal, write replies. It is meant for scripts, servers without a screen, and coding agents running tests.
+
+```
+python pendulum_cli.py [options] COMMAND [arguments] [+ COMMAND ...]
+```
+
+Four ways to use it, all with the same commands:
+- **one command per call**: `python pendulum_cli.py lever set warmth=-1`, then `python pendulum_cli.py generate "Hello"`. Each call is a new process: a command that needs a model loads the last one loaded (said on stderr), and what was saved for that model (lever values, system prompt, dialogue) comes back with it. Simple, but each call pays the load (a few seconds for a small model).
+- **several commands in one call**, separated by a lone `+`: `python pendulum_cli.py load qwen + lever set warmth=-1 + generate "Hello"`. The model is loaded once. To pass a lone `+` as an argument, write `\+`.
+- **a file of commands**: `python pendulum_cli.py run session.txt`, one command per line (`#` starts a comment line, `+` works there too).
+- **the shell**: `python pendulum_cli.py` with no command opens a prompt where the model stays loaded between commands; `help` lists the commands, `quit` leaves, Ctrl+C stops the running command.
+
+### Options (before the command)
+| Option | What it does |
+|---|---|
+| `--data-dir FOLDER` | working folder for this run, as in the window (settings, levers, profiles, exports). The folder is created if needed; if it cannot be used the CLI stops with an error, it never falls back to another folder |
+| `--model MODEL` | loads this model before the commands |
+| `--no-lens` | every load uses the logit lens: no Jacobian lens, so never a lens download. A model first loaded with `--no-lens` should keep it: its saved levers belong to the lens they were built with, and loading it with another lens sets them aside (they come back with that lens) |
+| `--json` | one JSON object per command on stdout (`{"command", "ok", "result"}` or `{"command", "ok": false, "error", "code"}`); the reply is then inside `result.text` instead of being streamed |
+| `-q`, `--quiet` | only warnings and errors on stderr |
+| `--calibrate`, `--guard`, `--judge`, `--judge-model FILE`, `--coherence` | coherence tests, see below |
+| `--keep-going` | go on after a failed command (by default the first failure stops) |
+
+Replies and results go to stdout; messages and progress go to stderr, one plain line each (`info: …`, `warn: …`, `progress: load 40%`). Exit code: 0 done, 1 a command failed, 2 a command was mistyped, 3 the working folder is unusable, 130 stopped with Ctrl+C.
+
+### Commands
+| Command | What it does |
+|---|---|
+| `models` | lists the GGUF models found in the model folders of the settings |
+| `load [MODEL] [--ctx N] [--no-lens] [--profile] [--fresh]` | loads a model: a path, or a piece of its file name as shown by `models`; nothing = the last model loaded. Maps the workspace band (needed by the levers). `--profile` also measures the baseline personality when none is saved (slower). `--fresh` leaves the saved lever values and system prompt of this model aside |
+| `unload` | frees the model |
+| `status` | model, lens, band, lever values, system prompt, sampling, which coherence tests are on |
+| `profile [--quick]` | measures the personality profile: the baseline without levers, or the current one when levers are set |
+| `lever list` | every lever: id, value, built on this model or not, active or not, its two poles |
+| `lever create NAME --plus TEXT --minus TEXT [--seeds-plus w1,w2] [--seeds-minus w1,w2] [--desc-plus TEXT] [--desc-minus TEXT]` | defines a new lever from words, as the NEW LEVER dialog does. It is built on the model the first time it is used |
+| `lever build ID ... [--again]` | builds levers now (extraction and calibration), or again with `--again` |
+| `lever set ID=VALUE ... [--only]` | gives levers a value (DOSE mode), e.g. `warmth=-1 humor=0.8`, from −10 to +10; a lever not built yet is built first. Levers not named keep their value, `--only` puts them back to 0. Ids or names both work (`lever list`) |
+| `lever clear` | every lever back to 0 |
+| `lever on ID ...`, `lever off ID ...` | active / inactive levers (ACTIVE LEVERS in the window); an inactive lever stays at 0 |
+| `goal list` | goals and whether they are trained on this model |
+| `goal create NAME --who TEXT --want TEXT --me TEXT [--id ID]` | defines a goal (who the model is, what it wants, who the user is to it), or changes the one with that id |
+| `goal train ID [--carrier vector\|lora\|both] [--steps N] [--layers early\|band\|middle] [--width N] [--rank N] [--lam X] [--source MODEL]` | TRAIN: the model learns to be the goal's character; the result is the goal's lever, set to +1. Options not given come from the settings, as in the GOALS window. Then the goal's questions are asked once |
+| `goal check ID` | asks the goal's questions with the current levers (scored only with a judge, see below) |
+| `system [TEXT] [--clear]` | shows or sets the system prompt; it is saved with the model, so a model must be loaded to set it |
+| `sample [key=value ...] [--reset]` | shows or sets the sampling for the rest of this process (`temperature`, `top_p`, `top_k`, `repeat_penalty`, `max_tokens`); settings.json is not changed |
+| `generate TEXT [--new] [--seed N] [--system TEXT] [--temperature X] [--top-p X] [--top-k N] [--repeat-penalty X] [--max-tokens N]` | sends a message and streams the reply. It continues the dialogue saved for this model (the same one as in the window); `--new` clears it first. The sampling options count for this reply only |
+| `reset` | clears the dialogue of this model |
+| `export NAME [--kind cvec\|lora\|baked] [--dose X] [--split]` | exports the active levers, as the EXPORT dialog does, into `exports/` of the working folder |
+| `run FILE [--keep-going]` | runs the commands of a file |
+| `help [COMMAND [ACTION]]` | the list of commands, or the options of one (`help lever set`) |
+
+Not in the command line: TARGET mode (it needs a measured profile of the model and its solver), ALIGN, image levers, TRAIN A LENS (its settings are made in the training window) and everything about the display.
+
+### Coherence tests
+In the window, new levers are calibrated on real generations, and a guard (with or without a judge model) can check every change. On the command line they are **off** unless asked: `--calibrate` (new levers calibrated on generations), `--guard` (each change of the levers is checked and lowered if the replies fall apart), `--judge` (the judge model of the settings, for the guard, the calibration and `goal check`), `--judge-model FILE` (another judge), `--coherence` (all three). These options only count for that run: settings.json is not changed.
+
+A value means the same push as in the window: a lever calibrated in the window keeps its calibration; a lever built on the command line without `--calibrate` gets its basic calibration only (the window calibrates it on generations the first time it uses it).
+
+### Example
+```
+> python pendulum_cli.py --data-dir D:/work/pendulum
+pendulum> load Qwen3.5-2B --no-lens
+loaded Qwen3.5-2B-Uncensored-HauhauCS-Aggressive (qwen35, 24 layers) · band L12–L21 · lens logit lens (J = I)
+pendulum[…]> lever create Pirate --plus "a swashbuckling pirate" --minus "a prim librarian" --seeds-plus "arr,matey,treasure" --seeds-minus "quiet,books,polite"
+lever 'Pirate' created as pirate (built at its first use, or with `lever build pirate`)
+pendulum[…]> lever set warmth=-1 pirate=0.8
+levers: Pirate +0.80, Warmth -1.00 · KL 0.378
+pendulum[…]> goal create Captain --who "Captain Mora, an old sea captain" --want "to find the lost island" --me "a new deckhand"
+goal 'Captain' saved as captain (lever goal_captain)
+pendulum[…]> goal train captain --carrier vector --steps 30
+goal captain trained (vector, L10–L18) · closes 73% of the gap · KL 0.052 · lever goal_captain set to +1.00
+…
+pendulum[…]> lever set goal_captain=1 --only
+levers: Captain +1.00 · KL 0.052
+pendulum[…]> goal check captain
+pull toward the character 65%
+Q: Who are you?
+A: Ah, a curious soul! I am Captain Mora, …
+pendulum[…]> export captain
+pendulum[…]> quit
+```
+The same in one call: `python pendulum_cli.py --data-dir D:/work/pendulum load Qwen3.5-2B + lever set goal_captain=1 --only + generate "Who are you?" --new`.
+
+### Sharing a working folder with the window
+The command line and the window can open the same working folder, but they do not know about each other: there is no lock between two processes. Do not change the same model in both at the same time. The command line writes what the window writes for the same actions (the model's saved levers, values, dialogue and system prompt, `custom_traits.json`, `goals.json`, `last_model` and the active levers in `settings.json`, the reply history, exports); it never writes `ui.json`.
+
 ## What is measured
 - **Workspace band**: autocorrelation of the lens top-1 (persistent abstract content, compared to a shuffled order) up to the entry of the motor regime (the lens joins the real output, top-5 agreement ≥ 0.8).
 - **Profile**: log-odds (pole + vs pole −) of each trait's vocabulary in the lens readings, while speaking, compared to the reading of a neutral text. Each trait's lexicon is specific to the model: seeds, then single-token variants, then neighbors in W_U. Profile modes: WRITE (generated replies), READ (prewritten replies read, ≈ 6× faster, 0.98 correlation with writing) or READ + WRITE (default: reading, scaled per lever by one written probe).
