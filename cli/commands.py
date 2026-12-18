@@ -119,7 +119,7 @@ class Commands:
 		low = text.lower()
 		rows = [m for m in self.model_rows() if m.get("path") and not m.get("error")]
 		exact = [m["path"] for m in rows if os.path.basename(m["path"]).lower() == low]
-		hits = exact or [m["path"] for m in rows if low in os.path.basename(m["path"]).lower()]
+		hits = exact or [m["path"] for m in rows if low in os.path.basename(m["path"]).lower()] or [m["path"] for m in rows if low in m["path"].replace("\\", "/").lower()]
 		if len(hits) == 1:
 			return hits[0].replace("\\", "/")
 		if hits:
