@@ -16,6 +16,7 @@ def global_parser():
 	p.add_argument("-h", "--help", action="store_true", help="show this help")
 	p.add_argument("--data-dir", default="", help="working folder for this run (settings, levers, profiles, exports)")
 	p.add_argument("--model", default="", help="load this model before the commands")
+	p.add_argument("--no-lens", action="store_true", help="every load uses the logit lens (no Jacobian lens, never a lens download)")
 	p.add_argument("--json", action="store_true", help="one JSON object per command on stdout")
 	p.add_argument("-q", "--quiet", action="store_true", help="only warnings and errors on stderr")
 	p.add_argument("--calibrate", action="store_true", help="coherence test: calibrate new levers on real generations")
@@ -29,7 +30,7 @@ def global_parser():
 
 
 def utf8():
-	for f in (sys.stdout, sys.stderr):
+	for f in (sys.stdin, sys.stdout, sys.stderr):
 		try:
 			f.reconfigure(encoding="utf-8", errors="replace")
 		except (AttributeError, ValueError):
@@ -56,7 +57,7 @@ class App:
 		self.runner = Runner(on_stop=lambda: self.out.note("stopping at the next safe point (Ctrl+C again quits at once)", "warn"))
 		self.session = self.runner.call(lambda: Headless(self.out.event, force))
 		self.session.stop_event = self.runner.stop
-		self.cmds = Commands(self.session, self.runner, self.out, force)
+		self.cmds = Commands(self.session, self.runner, self.out, force, o.no_lens)
 		return self.cmds
 
 	def name(self, ns):

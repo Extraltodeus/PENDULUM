@@ -129,8 +129,8 @@ python Pendulum.pyw --load model.gguf --lever warmth=-1,humor=0.8 --measure --ch
 python pendulum_cli.py [options] COMMAND [arguments] [+ COMMAND ...]
 ```
 
-Three ways to use it, all with the same commands:
-- **one command per call**: `python pendulum_cli.py lever list`. Each call is a new process: a model loaded by one call is gone at the next one, but what was saved for that model (lever values, system prompt, dialogue) comes back when the next call loads it again (`load` alone reloads the last model).
+Four ways to use it, all with the same commands:
+- **one command per call**: `python pendulum_cli.py lever set warmth=-1`, then `python pendulum_cli.py generate "Hello"`. Each call is a new process: a command that needs a model loads the last one loaded (said on stderr), and what was saved for that model (lever values, system prompt, dialogue) comes back with it. Simple, but each call pays the load (a few seconds for a small model).
 - **several commands in one call**, separated by a lone `+`: `python pendulum_cli.py load qwen + lever set warmth=-1 + generate "Hello"`. The model is loaded once. To pass a lone `+` as an argument, write `\+`.
 - **a file of commands**: `python pendulum_cli.py run session.txt`, one command per line (`#` starts a comment line, `+` works there too).
 - **the shell**: `python pendulum_cli.py` with no command opens a prompt where the model stays loaded between commands; `help` lists the commands, `quit` leaves, Ctrl+C stops the running command.
@@ -140,6 +140,7 @@ Three ways to use it, all with the same commands:
 |---|---|
 | `--data-dir FOLDER` | working folder for this run, as in the window (settings, levers, profiles, exports). The folder is created if needed; if it cannot be used the CLI stops with an error, it never falls back to another folder |
 | `--model MODEL` | loads this model before the commands |
+| `--no-lens` | every load uses the logit lens: no Jacobian lens, so never a lens download. A model first loaded with `--no-lens` should keep it: its saved levers belong to the lens they were built with, and loading it with another lens sets them aside (they come back with that lens) |
 | `--json` | one JSON object per command on stdout (`{"command", "ok", "result"}` or `{"command", "ok": false, "error", "code"}`); the reply is then inside `result.text` instead of being streamed |
 | `-q`, `--quiet` | only warnings and errors on stderr |
 | `--calibrate`, `--guard`, `--judge`, `--judge-model FILE`, `--coherence` | coherence tests, see below |
@@ -165,7 +166,7 @@ Replies and results go to stdout; messages and progress go to stderr, one plain 
 | `goal create NAME --who TEXT --want TEXT --me TEXT [--id ID]` | defines a goal (who the model is, what it wants, who the user is to it), or changes the one with that id |
 | `goal train ID [--carrier vector\|lora\|both] [--steps N] [--layers early\|band\|middle] [--width N] [--rank N] [--lam X] [--source MODEL]` | TRAIN: the model learns to be the goal's character; the result is the goal's lever, set to +1. Options not given come from the settings, as in the GOALS window. Then the goal's questions are asked once |
 | `goal check ID` | asks the goal's questions with the current levers (scored only with a judge, see below) |
-| `system [TEXT] [--clear]` | shows or sets the system prompt |
+| `system [TEXT] [--clear]` | shows or sets the system prompt; it is saved with the model, so a model must be loaded to set it |
 | `sample [key=value ...] [--reset]` | shows or sets the sampling for the rest of this process (`temperature`, `top_p`, `top_k`, `repeat_penalty`, `max_tokens`); settings.json is not changed |
 | `generate TEXT [--new] [--seed N] [--system TEXT] [--temperature X] [--top-p X] [--top-k N] [--repeat-penalty X] [--max-tokens N]` | sends a message and streams the reply. It continues the dialogue saved for this model (the same one as in the window); `--new` clears it first. The sampling options count for this reply only |
 | `reset` | clears the dialogue of this model |
@@ -196,10 +197,11 @@ goal captain trained (vector, L10–L18) · closes 73% of the gap · KL 0.052 ·
 …
 pendulum[…]> lever set goal_captain=1 --only
 levers: Captain +1.00 · KL 0.052
-pendulum[…]> generate "Who are you?" --new
-Ah, a curious soul! I am Captain Mora, …
+pendulum[…]> goal check captain
+pull toward the character 65%
+Q: Who are you?
+A: Ah, a curious soul! I am Captain Mora, …
 pendulum[…]> export captain
-exported to D:/work/pendulum/exports/qwen35-1.9B_captain: …
 pendulum[…]> quit
 ```
 The same in one call: `python pendulum_cli.py --data-dir D:/work/pendulum load Qwen3.5-2B + lever set goal_captain=1 --only + generate "Who are you?" --new`.

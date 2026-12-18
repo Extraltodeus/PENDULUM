@@ -6,7 +6,7 @@ from hypno.export import export
 from persona import goals as GO
 from persona.target import HARD
 
-from cli.grammar import SAMPLING, needs_model
+from cli.grammar import SAMPLING, needs_model, parse
 
 
 class Failed(Exception):
@@ -28,11 +28,12 @@ def gb(n):
 
 
 class Commands:
-	def __init__(self, session, runner, out, force):
+	def __init__(self, session, runner, out, force, no_lens=False):
 		self.s = session
 		self.runner = runner
 		self.out = out
 		self.force = force
+		self.no_lens = no_lens
 
 	def stop(self):
 		return self.runner.stop
@@ -42,7 +43,11 @@ class Commands:
 
 	def run(self, ns):
 		if needs_model(ns) and not self.loaded():
-			raise Failed("no model loaded in this process: load one first (`load MODEL + ...` on one line, `run FILE`, `shell`, or the --model option)")
+			last = self.s.settings.get("last_model") or ""
+			if not last:
+				raise Failed("no model loaded, and none loaded before: `load MODEL` first")
+			self.out.note(f"no model loaded in this process: loading the last one ({os.path.basename(last)})")
+			self.run(parse(["load"]))
 		name = ns.cmd + (f"_{ns.sub}" if getattr(ns, "sub", None) else "")
 		fn = getattr(self, "do_" + name)
 		try:
@@ -125,7 +130,7 @@ class Commands:
 		s = self.s
 		path = self.resolve_model(ns.model)
 		stop = self.stop()
-		s.load(path, None if ns.no_lens else "auto", ns.ctx or None, on_progress=lambda v: s.emit("progress", {"task": "load", "value": v}), cancel=stop, keep=not ns.fresh)
+		s.load(path, None if ns.no_lens or self.no_lens else "auto", ns.ctx or None, on_progress=lambda v: s.emit("progress", {"task": "load", "value": v}), cancel=stop, keep=not ns.fresh)
 		s.ensure_band(stop)
 		if ns.profile and "baseline" not in s.summaries:
 			s.profile("baseline", quick=False, stop=stop)
@@ -205,7 +210,11 @@ class Commands:
 
 	def do_lever_build(self, ns):
 		ids = [self.lever_id(t) for t in ns.ids]
-		self.s.build_all([GO.base_id(t) for t in ids], self.stop(), again=ns.again)
+		if ns.again:
+			for t in dict.fromkeys(GO.base_id(x) for x in ids):
+				self.s.extract_again(t, self.stop())
+		else:
+			self.s.build_all([GO.base_id(t) for t in ids], self.stop())
 		built = {t: {"layers": self.s.levers[t]["layers"], "gain": self.s.levers[t]["gain"]} for t in (GO.base_id(x) for x in ids) if t in self.s.levers}
 		return Result({"built": built}, "\n".join(f"{t}: L{v['layers'][0]}–L{v['layers'][-1]} · gain {v['gain']:.3f}" for t, v in built.items()))
 
@@ -295,10 +304,11 @@ class Commands:
 		return Result(self.check_data(res) or {}, self.check_text(res).lstrip("\n"))
 
 	def do_system(self, ns):
-		if ns.clear:
-			self.s.system_prompt = ""
-		elif ns.text is not None:
-			self.s.system_prompt = ns.text
+		if (ns.clear or ns.text is not None) and not self.loaded():
+			raise Failed("the system prompt is kept per model: load one first")
+		if ns.clear or ns.text is not None:
+			self.s.system_prompt = "" if ns.clear else ns.text
+			self.s.persist()
 		return Result({"system_prompt": self.s.system_prompt}, "system prompt: " + (repr(self.s.system_prompt) if self.s.system_prompt else "none"))
 
 	def do_sample(self, ns):

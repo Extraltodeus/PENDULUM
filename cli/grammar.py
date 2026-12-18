@@ -90,7 +90,7 @@ def commands():
 	p.add_argument("--desc-minus", default="", help="description of the - character")
 	p = ls.add_parser("build", help="extract and calibrate levers now")
 	p.add_argument("ids", nargs="+")
-	p.add_argument("--again", action="store_true", help="extract them again even when built")
+	p.add_argument("--again", action="store_true", help="extract them again from their definition (the old version comes back if it fails)")
 	p = ls.add_parser("set", help="give levers a value (DOSE), e.g. warmth=-1 humor=0.8")
 	p.add_argument("values", nargs="+", type=pairs)
 	p.add_argument("--only", action="store_true", help="every other lever back to 0")

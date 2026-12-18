@@ -1,4 +1,5 @@
 import cmd
+import sys
 
 from cli.grammar import SUB
 
@@ -12,9 +13,12 @@ class Shell(cmd.Cmd):
 		super().__init__()
 		self.app = app
 		self.code = 0
+		self.piped = not sys.stdin.isatty() or app.opts.json
 
 	@property
 	def prompt(self):
+		if self.piped:
+			return ""
 		s = self.app.session
 		info = (s.info or {}) if s is not None and s.engine is not None and s.engine.loaded else {}
 		return f"pendulum[{info['name']}]> " if info.get("name") else "pendulum> "
@@ -25,7 +29,8 @@ class Shell(cmd.Cmd):
 			return True
 		if not line:
 			return False
-		self.code = self.app.line(line, keep_going=True)
+		got = self.app.line(line, keep_going=True)
+		self.code = max(self.code, got) if self.piped else got
 		return False
 
 	def completenames(self, text, *ignored):
@@ -43,7 +48,8 @@ class Shell(cmd.Cmd):
 		return [n for n in names if n.startswith(text)]
 
 	def loop(self):
-		print(self.intro, flush=True)
+		if not self.piped:
+			print(self.intro, flush=True)
 		while True:
 			try:
 				self.cmdloop("")
