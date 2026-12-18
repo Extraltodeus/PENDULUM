@@ -491,7 +491,7 @@ class JudgeBox(QWidget):
 			("read_fail", "READ · TOO FAR OVER", lambda v: spin(0.5, 12.0, float(v), 0.25, 2), "READ: a drop from this on is surely broken: the levers are scaled down by reading until it is under (on Qwen3.5-4B the judge gave ≤ 8% beyond 4)"),
 			("read_fallback", "READ · IN BETWEEN", None, "READ: the full check that runs when the drop lies between the two thresholds"),
 			("calib_questions", "CALIBRATION QUESTIONS", lambda v: spin(0, 4, int(v), special="all"), "test questions per calibration step (0 = all)"),
-			("calib_steps", "CALIBRATION STEPS", lambda v: spin(2, 8, int(v)), "tries of the calibration search per lever: fewer = faster, less precise (5 before)"),
+			("calib_steps", "CALIBRATION STEPS", lambda v: spin(2, 8, int(v)), "tries of the calibration search per lever: fewer = faster, less precise"),
 			("test_samples", "REPLIES PER QUESTION", lambda v: spin(1, 6, int(v)), "replies drawn for each test question: steadier scores, slower"),
 			("test_tokens", "REPLY LENGTH", lambda v: spin(12, 200, int(v), 4), "tokens per test reply: longer = more reliable, slower"),
 			("judge_temperature", "JUDGE TEMPERATURE", lambda v: spin(0.05, 5.0, float(v), 0.05, 2), "applied to the judge's answer probabilities · 1 = as read"),

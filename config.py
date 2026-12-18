@@ -226,7 +226,7 @@ DEFAULTS = {
 	"lens_device": "auto",
 	"last_model": "",
 	"sampling": {"temperature": 0.7, "top_p": 0.95, "top_k": 40, "repeat_penalty": 1.05, "max_tokens": 400},
-	"coherence": {"calibrate": True, "guard": True, "tolerance": 50, "absurdity": 30, "judge": ""},
+	"coherence": {"calibrate": False, "guard": False, "tolerance": 50, "absurdity": 30, "judge": ""},
 }
 
 

@@ -400,7 +400,7 @@ class Wizard(EvaDialog):
 		self._fill_judges()
 
 	def _judge_page(self):
-		w, v = self._page("A JUDGE · OPTIONAL", "A second, small model reads the test replies and says whether they still make sense, and whether a goal is reached. Without one, Pendulum measures how surprised the model is by its own replies: it works, only more cautiously. No need to decide now: the JUDGE panel and ⚙ settings change it any time.")
+		w, v = self._page("A JUDGE · OPTIONAL", "Not needed to start: the coherence checks are off by default, levers apply exactly as you set them. A judge is a second, small model that reads test replies and says whether they still make sense (when you turn the checks on in the JUDGE panel) and whether a goal is reached (GOALS). Leave it on none if unsure: the JUDGE panel and ⚙ settings set it any time.")
 		self.judge = guard_wheel(QComboBox())
 		self.judge.setFont(theme.mono(8.5))
 		v.addWidget(self.judge)
@@ -414,7 +414,7 @@ class Wizard(EvaDialog):
 			return
 		keep = self.judge.currentData() or (self.settings.get("coherence") or {}).get("judge") or ""
 		self.judge.clear()
-		self.judge.addItem("none for now: the surprise measure", "")
+		self.judge.addItem("none", "")
 		for p, s in sorted(self.found.items(), key=lambda kv: (kv[1], kv[0].lower())):
 			self.judge.addItem(f"{os.path.basename(p)}  ·  {s / GB:.1f} GB", p)
 		if keep and self.judge.findData(keep) < 0 and os.path.isfile(keep):

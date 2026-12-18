@@ -142,7 +142,7 @@ class MainWindow(Frameless, QMainWindow):
 		if "sync_strip" not in (self.ui.get("prefs") or {}):
 			self.prefs["sync_strip"] = self.prefs.get("sync_place") == "levers"
 		if "auto_measure" not in (self.ui.get("prefs") or {}):
-			self.prefs["auto_measure"] = bool(self.ui.get("auto_measure", True))
+			self.prefs["auto_measure"] = bool(self.ui.get("auto_measure", False))
 		set_tooltip_delay(self.prefs.get("tooltip_ms", 700))
 		theme.apply_accent(self.prefs.get("accent", "ember"))
 		self.setStyleSheet(theme.STYLE)
@@ -2129,7 +2129,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.plan_changed()
 		else:
 			it = self.plan_add("layers", label, run, {"off": off, "on": bool(on)})
-		if self.prefs.get("auto_measure", True) and any(self.strengths.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
+		if self.prefs.get("auto_measure", False) and any(self.strengths.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
 			self.measure(at=self.todo_plan.past_chats(it), auto=True)
 		self.show_layers()
 		return it
@@ -2175,7 +2175,7 @@ class MainWindow(Frameless, QMainWindow):
 			self.plan_changed()
 		else:
 			it = self.plan_add("layout", label, run, dict(want))
-		if self.prefs.get("auto_measure", True) and any(self.strengths.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
+		if self.prefs.get("auto_measure", False) and any(self.strengths.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
 			self.measure(at=self.todo_plan.past_chats(it), auto=True)
 		self.show_layout()
 		return it
@@ -2526,7 +2526,7 @@ class MainWindow(Frameless, QMainWindow):
 		it["hold_until"] = time.monotonic() + delay if delay > 0 else 0.0
 		if go and not (self.todo_plan.auto or self.todo_plan.going):
 			self.todo_plan.until = it["id"]
-		if self.prefs.get("auto_measure", True) and any(snap.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
+		if self.prefs.get("auto_measure", False) and any(snap.values()) and self.todo_plan.after(it, "measure", ("chat",)) is None:
 			self.measure(at=self.todo_plan.past_chats(it), auto=True)
 		self.supersede_for(it, ("levers", "measure"))
 		self.plan_changed()
