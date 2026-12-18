@@ -400,7 +400,7 @@ class Wizard(EvaDialog):
 		self._fill_judges()
 
 	def _judge_page(self):
-		w, v = self._page("A JUDGE · OPTIONAL", "Not needed to start: the coherence checks are off, levers apply exactly as you set them. A judge is a second, small model that reads test replies and says whether they still make sense (when you turn the checks on in the JUDGE panel) and whether a goal is reached (GOALS). Leave it on none if unsure: the JUDGE panel and ⚙ settings set it any time.")
+		w, v = self._page("A JUDGE · OPTIONAL", "Not needed to start: the coherence checks are off by default, levers apply exactly as you set them. A judge is a second, small model that reads test replies and says whether they still make sense (when you turn the checks on in the JUDGE panel) and whether a goal is reached (GOALS). Leave it on none if unsure: the JUDGE panel and ⚙ settings set it any time.")
 		self.judge = guard_wheel(QComboBox())
 		self.judge.setFont(theme.mono(8.5))
 		v.addWidget(self.judge)
