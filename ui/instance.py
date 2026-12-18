@@ -64,7 +64,7 @@ def windows_of(pid):
 		return True
 
 	u.EnumWindows(proc(each), 0)
-	return [(hwnd, title) for _a, hwnd, title in sorted(found, key=lambda f: -f[0])]
+	return [(hwnd, title) for _a, hwnd, title in sorted(found, key=lambda f: (" · " in f[2], -f[0]))]
 
 
 def box(text, flags):
