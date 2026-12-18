@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMenu, QMessage
 
 from ui import docktree as T
 from ui import theme
-from ui.frame import EDGE, EdgeFilter, Frameless
+from ui.frame import EDGE, EdgeFilter, Frameless, front_first
 from ui.widgets import WindowButton, button, menu_title
 
 TITLE = 25
@@ -56,10 +56,13 @@ def mark_icon(state):
 	pm.fill(Qt.GlobalColor.transparent)
 	p = QPainter(pm)
 	p.setRenderHint(QPainter.RenderHint.Antialiasing)
-	p.setPen(QPen(theme.qc(theme.DIM if state == "off" else (theme.ACCENT if state == "here" else theme.MUTED)), 1))
+	p.setPen(QPen(theme.qc(theme.DIM if state == "off" else (theme.ACCENT if state == "here" else theme.MUTED)), 1, Qt.PenStyle.DotLine if state == "parked" else Qt.PenStyle.SolidLine))
 	x = MARK_W - 14
 	p.drawRect(x + 1, 1, 11, 11)
-	if state != "off":
+	if state == "parked":
+		p.setPen(QPen(theme.qc(theme.MUTED), 2))
+		p.drawLine(QPoint(x + 4, 7), QPoint(x + 9, 7))
+	elif state != "off":
 		p.setPen(QPen(theme.qc(theme.ACCENT if state == "here" else theme.MUTED), 2))
 		p.drawPolyline([QPoint(x + 3, 7), QPoint(x + 6, 10), QPoint(x + 11, 3)])
 	p.end()
@@ -189,7 +192,7 @@ class WindowBar(QWidget):
 		theme.tag_font(self.name, 8, True)
 		self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 		row.addWidget(self.name, 1)
-		for kind, fn, hint in (("max", win.toggle_max, "full screen or back (double-click the bar does the same)"), ("close", win.close, "hide this window with its panels, as they are: WINDOWS shows it again")):
+		for kind, fn, hint in (("min", win.showMinimized, "minimize: this window has its own entry in the taskbar and in Alt+Tab"), ("max", win.toggle_max, "full screen or back (double-click the bar does the same)"), ("close", win.close, "hide this window with its panels, as they are: WINDOWS shows it again")):
 			b = WindowButton(kind)
 			b.setFixedSize(26, 20)
 			b.setToolTip(hint)
@@ -214,10 +217,11 @@ class WindowBar(QWidget):
 
 class PanelWindow(Frameless, QWidget):
 	def __init__(self, dock, key, number):
-		super().__init__(dock.win, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+		super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowMinimizeButtonHint)
 		self.dock = dock
 		self.key = key
 		self.number = number
+		self.heights = None
 		self.setWindowTitle(f"Pendulum · window {number}")
 		self.setStyleSheet(theme.STYLE)
 		self.setMinimumSize(320, 220)
@@ -368,10 +372,12 @@ class Dock(QObject):
 		return [n for n, _s, _b in self.windows[host].rows] if host in self.windows else list(self.main_rows)
 
 	def host_at(self, gpos):
-		for k, w in self.windows.items():
-			if w.isVisible() and w.frameGeometry().contains(gpos):
-				return k
-		return "main" if self.win.frameGeometry().contains(gpos) else None
+		under = [(k, w) for k, w in self.windows.items() if w.isVisible() and not w.isMinimized() and w.frameGeometry().contains(gpos)]
+		if self.win.frameGeometry().contains(gpos) and not self.win.isMinimized():
+			under.append(("main", self.win))
+		if not under:
+			return None
+		return under[0][0] if len(under) == 1 else front_first(under)
 
 	def fit_screen(self, r):
 		screen = QGuiApplication.screenAt(r.center()) or QGuiApplication.screenAt(r.topLeft()) or self.win.screen()
@@ -381,7 +387,7 @@ class Dock(QObject):
 		r.moveTop(max(avail.top(), min(r.top(), avail.bottom() - r.height() + 1)))
 		return r
 
-	def add_window(self, key=None, geom=None, maxed=False):
+	def add_window(self, key=None, geom=None, maxed=False, shown=True):
 		n = int(key[1:]) if key else next(i for i in range(2, 99) if f"w{i}" not in self.windows)
 		key = f"w{n}"
 		if key in self.windows:
@@ -399,7 +405,8 @@ class Dock(QObject):
 			r = QRect(0, 0, 960, 620)
 			r.moveCenter(self.win.frameGeometry().center() + QPoint(40 * (n - 1), 40 * (n - 1)))
 		w.setGeometry(self.fit_screen(r))
-		w.show()
+		if shown:
+			w.show()
 		if maxed:
 			w.toggle_max()
 		self.changed()
@@ -483,10 +490,20 @@ class Dock(QObject):
 		fw = self.floats.get(key)
 		return not (fw if fw is not None else self.panels[key]).isHidden()
 
+	def window_stacks(self, w):
+		return [k for k, c in self.stacks.items() if c.window() is w]
+
 	def hide_window(self, key):
 		w = self.windows.get(key)
 		if w is None or w.isHidden():
 			return
+		if not w.isMinimized():
+			for k in self.window_stacks(w):
+				self.remember(k)
+			w.heights = w.split.sizes()
+			for name, sp, box in w.rows:
+				if not box.isHidden() and sum(sp.sizes()) > 0:
+					self.sizes[name] = sp.sizes()
 		w.hide()
 		self.changed()
 
@@ -497,8 +514,35 @@ class Dock(QObject):
 			return
 		if w.isHidden():
 			w.show()
+			QTimer.singleShot(0, lambda: self.settle_window(key))
 			self.changed()
+		if w.isMinimized():
+			w.showNormal()
 		w.raise_()
+		w.activateWindow()
+
+	def settle_window(self, key):
+		w = self.windows.get(key)
+		if w is None or w.isHidden():
+			return
+		h = w.heights
+		if isinstance(h, list) and len(h) == w.split.count() and sum(h) > 0:
+			w.split.setSizes([int(v) for v in h])
+		self.restore_sizes([name for name, _sp, _box in w.rows])
+		for k in sorted(self.window_stacks(w), key=len):
+			want = self.saved_sizes(k)
+			if want:
+				QTimer.singleShot(0, lambda k=k, want=want: self.share(k, want))
+		w.heights = None
+
+	def ask_remove(self, key):
+		w = self.windows.get(key)
+		if w is None or not self.window_panels(key):
+			return w is not None
+		box = QMessageBox(QMessageBox.Icon.Question, "Remove the window", f"Remove {w.title()} for good?\n\nIts panels go back to the main window, hidden, and its arrangement is lost.\nTo keep it as it is, hide it instead: its ✕, or its button in WINDOWS.", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, w if not w.isHidden() else self.win)
+		box.setStyleSheet(theme.STYLE)
+		box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+		return box.exec() == QMessageBox.StandardButton.Yes
 
 	def name_window(self, key, name):
 		self.window_names[key] = " ".join(str(name or "").split())[:40]
@@ -1253,14 +1297,24 @@ class Dock(QObject):
 		self.move_to(key, row)
 		self.set_shown(key, True)
 
+	def parked_in(self, key):
+		if key in self.floats or not self.own_shown(key):
+			return None
+		w = self.windows.get(self.lives_in(key))
+		return w if w is not None and w.isHidden() else None
+
 	def state_in(self, key, host):
+		if self.parked_in(key) is not None:
+			return "parked"
 		if not self.is_shown(key):
 			return "off"
 		return "here" if key not in self.floats and self.lives_in(key) == host else "away"
 
 	def flip(self, key, host):
 		state = self.state_in(key, host)
-		if state == "here":
+		if state == "parked":
+			self.show_window(self.parked_in(key).key)
+		elif state == "here":
 			self.set_shown(key, False)
 		elif key not in self.floats and self.lives_in(key) == host:
 			self.set_shown(key, True)
@@ -1273,7 +1327,7 @@ class Dock(QObject):
 			state = self.state_in(k, host)
 			where = "its own window" if k in self.floats else self.host_label(self.lives_in(k)).lower()
 			a.setIcon(mark_icon(state))
-			a.setToolTip({"here": f"shown in {here}: click hides it", "away": f"shown in {where}: click brings it into {here}", "off": f"hidden: click shows it in {here}"}[state])
+			a.setToolTip({"here": f"shown in {here}: click hides it", "away": f"shown in {where}: click brings it into {here}", "off": f"hidden: click shows it in {here}", "parked": f"kept in {where}, which is hidden: click shows that window again, as it was"}[state])
 
 	def ask_reset(self, parent=None):
 		box = QMessageBox(QMessageBox.Icon.Question, "Reset the layout", "Put every panel back at its original place, shown, with its original size?\n\nExtra windows are closed and the current arrangement is lost (LAYOUTS → SAVE THIS LAYOUT keeps it).", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, parent or QApplication.activeWindow() or self.win)
@@ -1344,12 +1398,15 @@ class Dock(QObject):
 				u.triggered.connect(lambda _c=False, k=key: (m.close(), self.unstack(k)))
 		m.addSeparator()
 		n = m.addAction("NEW WINDOW")
-		n.setToolTip("an empty extra window with its own rows, to lay panels out on another screen: drag their titles into it, or right-click in it\nclosing it hides its panels")
+		n.setToolTip("an empty extra window with its own rows, to lay panels out on another screen or behind the main one (it has its own entry in the taskbar and in Alt+Tab): drag their titles into it, or right-click in it\nits ✕ hides it with its panels as they are, WINDOWS shows it again")
 		n.triggered.connect(lambda _c=False: m.redo(self.add_window))
 		if host in self.windows:
-			c = m.addAction(f"CLOSE WINDOW {self.windows[host].number}")
-			c.setToolTip("its panels are hidden: PANELS shows them again")
-			c.triggered.connect(lambda _c=False, h=host: (m.close(), self.close_window(h)))
+			c = m.addAction(f"HIDE WINDOW {self.windows[host].number}")
+			c.setToolTip("the window goes away with its panels, as they are: its button in WINDOWS shows it again")
+			c.triggered.connect(lambda _c=False, h=host: (m.close(), self.hide_window(h)))
+			c = m.addAction(f"REMOVE WINDOW {self.windows[host].number}")
+			c.setToolTip("deletes this window: its panels go back to the main window, hidden, and its arrangement is lost")
+			c.triggered.connect(lambda _c=False, h=host: (m.close(), QTimer.singleShot(0, lambda: self.ask_remove(h) and self.close_window(h))))
 		r = m.addAction("RESET THE LAYOUT")
 		r.setToolTip("every panel back to its original place in the main window, shown, with its original size (extra windows are closed)")
 		r.triggered.connect(lambda _c=False: m.redo(lambda: self.ask_reset() and self.reset()))
@@ -1449,11 +1506,12 @@ class Dock(QObject):
 				continue
 			g = fw.geometry()
 			geom[k] = [g.x(), g.y(), g.width(), g.height()]
-		sizes = {name: sp.sizes() for name, sp in self.rows.items() if sum(sp.sizes()) > 0 and not self.boxes[name].isHidden()}
+		away = {name for w in self.windows.values() if w.isHidden() or w.isMinimized() for name, _sp, _box in w.rows}
+		sizes = {name: sp.sizes() for name, sp in self.rows.items() if name not in away and sum(sp.sizes()) > 0 and not self.boxes[name].isHidden()}
 		wins = []
 		for k, w in self.windows.items():
-			g = w.normal_geom or w.geometry()
-			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "maxed": w.maxed(), "hidden": w.isHidden(), "name": w.label_name, "heights": w.split.sizes()})
+			g = w.normal_geom or (w.normalGeometry() if w.isMinimized() and w.normalGeometry().isValid() else w.geometry())
+			wins.append({"key": k, "geom": [g.x(), g.y(), g.width(), g.height()], "maxed": w.maxed(), "hidden": w.isHidden(), "name": w.label_name, "heights": w.heights if w.heights and (w.isHidden() or w.isMinimized()) else w.split.sizes()})
 		return {"v": 2, "windows": wins, "window_names": {k: v for k, v in self.window_names.items() if v}, "rows": {name: [T.leaves(s) for s in slots] for name, slots in self.slots.items()}, "trees": {name: T.copy(slots) for name, slots in self.slots.items()}, "hidden": [k for k in self.panels if not self.own_shown(k)], "floating": sorted(self.floats), "geom": geom, "home": dict(self.home), "stacks": {k: v for k, v in self.stack_h.items() if k in self.stacks}, "sizes": {**self.sizes, **sizes}}
 
 	def load(self, d):
@@ -1472,7 +1530,7 @@ class Dock(QObject):
 			if key[:1] == "w" and key[1:].isdigit():
 				if wd.get("name"):
 					self.window_names[key] = str(wd["name"])
-				self.add_window(key, wd.get("geom"), bool(wd.get("maxed")))
+				self.add_window(key, wd.get("geom"), bool(wd.get("maxed")), not wd.get("hidden"))
 				heights[key] = wd.get("heights")
 				if wd.get("hidden"):
 					hide.append(key)
@@ -1522,15 +1580,17 @@ class Dock(QObject):
 		for key, h in heights.items():
 			w = self.windows.get(key)
 			if w is not None and isinstance(h, list) and len(h) == w.split.count() and sum(h) > 0:
-				w.split.setSizes([int(v) for v in h])
+				w.heights = [int(v) for v in h]
+				if key not in hide:
+					w.split.setSizes(w.heights)
+					QTimer.singleShot(0, lambda key=key: self.settle_window(key))
 		self.restore_sizes()
-		for key in hide:
-			if key in self.windows:
-				self.windows[key].hide()
 		self.changed()
 
-	def restore_sizes(self):
+	def restore_sizes(self, only=None):
 		for name, sp in self.rows.items():
+			if only is not None and name not in only:
+				continue
 			want = self.sizes.get(name)
 			if not want or len(want) != sp.count():
 				continue

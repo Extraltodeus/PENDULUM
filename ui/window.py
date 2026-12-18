@@ -1214,12 +1214,13 @@ class MainWindow(Frameless, QMainWindow):
 			self.header.status = (label, theme.ACCENT)
 		if not self.chat.streaming:
 			self.chat.render()
-		for w in self.findChildren(QWidget):
+		everything = self.findChildren(QWidget) + [w for pw in self.dock.windows.values() for w in [pw] + pw.findChildren(QWidget)]
+		for w in everything:
 			if callable(getattr(w, "restyle", None)):
 				w.restyle()
 		self.iris.dirty = True
 		self.refresh_iris()
-		for w in self.findChildren(QWidget):
+		for w in everything:
 			w.update()
 
 	def on_heat_zoom(self, cell):

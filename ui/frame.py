@@ -1,9 +1,30 @@
+import ctypes
+
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
 
 EDGE = 5
 SHAPES = {Qt.Edge.LeftEdge: Qt.CursorShape.SizeHorCursor, Qt.Edge.RightEdge: Qt.CursorShape.SizeHorCursor, Qt.Edge.TopEdge: Qt.CursorShape.SizeVerCursor, Qt.Edge.BottomEdge: Qt.CursorShape.SizeVerCursor, Qt.Edge.LeftEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeFDiagCursor, Qt.Edge.RightEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeFDiagCursor, Qt.Edge.RightEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeBDiagCursor, Qt.Edge.LeftEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeBDiagCursor}
+
+
+def front_first(pairs):
+	if QGuiApplication.platformName() == "windows":
+		try:
+			ids = {int(w.winId()): k for k, w in pairs}
+			u = ctypes.windll.user32
+			u.GetTopWindow.restype = u.GetWindow.restype = ctypes.c_void_p
+			h = u.GetTopWindow(None)
+			for _n in range(5000):
+				if not h:
+					break
+				if h in ids:
+					return ids[h]
+				h = u.GetWindow(ctypes.c_void_p(h), 2)
+		except Exception:
+			pass
+	active = QApplication.activeWindow()
+	return next((k for k, w in pairs if w is active), pairs[0][0])
 
 
 def saved_pair(v):
