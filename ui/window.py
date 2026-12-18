@@ -464,7 +464,7 @@ class MainWindow(Frameless, QMainWindow):
 		self.scope_panel.body.addWidget(self.scope)
 		self.windows_panel = Panel("WINDOWS")
 		self.windows_box = WindowsBox()
-		self.windows_box.shown.connect(lambda k, on: self.dock.show_window(k) if on else self.dock.hide_window(k))
+		self.windows_box.shown.connect(lambda k, on: self.dock.show_window(k) if on else self.dock.toggle_window(k))
 		self.windows_box.added.connect(lambda k: self.dock.show_window(k))
 		self.windows_box.named.connect(lambda k, name: self.dock.name_window(k, name))
 		self.windows_panel.body.addWidget(self.windows_box)
@@ -1057,6 +1057,8 @@ class MainWindow(Frameless, QMainWindow):
 		self.edge_filter._set(None)
 		self.save_ui()
 		self.hide()
+		for w in self.dock.windows.values():
+			w.hide()
 		QApplication.processEvents()
 		self.planner.shutdown()
 		self.worker.shutdown()
