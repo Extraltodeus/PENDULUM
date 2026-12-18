@@ -48,7 +48,9 @@ python Pendulum.pyw
 
 The first line installs PyTorch for an NVIDIA card. If it does not suit your machine, [pytorch.org](https://pytorch.org/get-started/locally/) gives the right line for it.
 
-The first time you start Pendulum, an assistant asks a few questions: where to keep your work, where llama.cpp is (the program that actually runs the models; Pendulum finds it or downloads it for you), and where your models are. That is all the setup there is.
+The first time you start Pendulum, an assistant asks a few questions: where to keep your work, where llama.cpp is (the program that actually runs the models; Pendulum finds it or downloads it for you), and where your models are. A last screen offers to pick a *judge* model: you can leave it on "none", see below. That is all the setup there is.
+
+While Pendulum starts, a small bar names what it is loading. If you start it a second time by mistake, it tells you and brings the first one back to the front.
 
 ## Your first five minutes
 
@@ -79,7 +81,18 @@ This is off when you first start the app. When you are at the keyboard, you see 
 
 ## Without the window
 
-<!-- CLI -->
+Everything practical also works from a terminal, with no window at all: load a model, set levers, create one, train a goal, get an answer, export. This is handy for scripts, for a machine without a screen, or to let a coding agent test things without windows popping up.
+
+```bash
+python pendulum_cli.py models
+python pendulum_cli.py load qwen + lever set warmth=-1 humor=0.8 + generate "Hello, who are you?"
+```
+
+The first line lists the models Pendulum knows. The second one loads the model whose file name contains "qwen", makes it colder and more playful, and prints its answer. The `+` chains commands so that the model is loaded only once.
+
+Typing `python pendulum_cli.py` alone opens a prompt where the model stays loaded and you enter the same commands one at a time. `help` lists them. The [guide](docs/GUIDE.md#command-line-no-window) describes each one.
+
+Two things to know. The command line only sets levers by amount (the DOSE mode of the window). And do not run it on the same working folder as an open Pendulum window: the two would write over each other's files.
 
 ## Arrange the window your way
 

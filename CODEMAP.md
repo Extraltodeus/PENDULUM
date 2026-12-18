@@ -8,17 +8,28 @@ This file says where things live. It does not explain the logic: read the code f
 2. **Band**: per-layer metrics on neutral texts, then `detect_band`.
 3. **Profile**: battery replies read by the lens, trait × layer matrix, radar.
 4. **Lever**: contrastive persona direction per layer, 7-layer window, calibrated gain.
-5. **Apply**: sum of the levers, guard (KL, then judge per mode), `llama_set_adapter_cvec`.
+5. **Apply**: sum of the levers, guard (off by default; KL, then judge per mode), `llama_set_adapter_cvec`.
 6. **Chat**: steered generation, live lens frame per token (heat strip, lens grid, iris, token explorer, embedding space).
 
 ## Root
 | File | Role |
 |---|---|
-| `Pendulum.pyw` | GUI entry, script args, first-start wizard, clean exit |
+| `Pendulum.pyw` | GUI entry, script args, one instance per working folder (`ui/instance.py`), splash stages, first-start wizard, clean exit |
+| `pendulum_cli.py` | Console entry without Qt (`cli/`): one-shot commands chained with `+`, `run FILE`, shell |
 | `config.py` | Working folder, paths, `settings.json`, `setup_env()` (also lowers the GIL switch interval: the engine thread calls Python for every graph node) |
-| `README.md`, `docs/` | Short README, full guide `docs/GUIDE.md` |
+| `README.md`, `README_AGENTS.md`, `docs/` | README in plain words for people, dense one for models, full guide `docs/GUIDE.md` |
 | `Dockerfile`, `docker-compose.yml` | Container (untested) |
 | `requirements.txt` | Python dependencies |
+
+## cli/ : command line (no Qt)
+| File | Role |
+|---|---|
+| `grammar.py` | The one argparse grammar (both front ends), `+` chaining, shlex line split keeping backslashes, help |
+| `app.py` | Global options, `--data-dir` before `config`, `DATA_DIR_ERROR` = exit 3, one-shot / `run FILE` / shell dispatch, exit codes |
+| `commands.py` | Each command on `Session` (load recipe, lever / goal by id or name, DOSE checks, TRAIN wakes the goal, export `tag=True`), reload of `last_model` when a command needs a model |
+| `headless.py` | `Headless(Session)`: coherence tests forced in memory (`coh_settings`), `use_gen` kept as in the GUI; `Runner`: one worker thread, Ctrl+C = stop event |
+| `output.py` | Events to stderr (log, throttled progress, train steps), results to stdout, `--json` lines |
+| `shell.py` | `cmd` REPL on the same grammar, silent when piped |
 
 ## engine/ : llama.cpp and weights
 | File | Role |
@@ -96,7 +107,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `card.py` | IRIS CARD panel (`CardBox`, hidden by default): the card of the iris as a text document on a fixed grid: `poles` (`typed` on hover), `slots` (one line each, always there, `gauges` those with a gauge drawn from `scales`), `words` (two columns of `cardtext.LINES` lines), then the other rows; a card without `slots` just lists its rows. Fed by `IrisView.cardChanged` (`card_now` is the only source of the card, also for the iris itself); while the panel is shown the iris draws no card (`set_card_out`, from `on_dock_change`) |
 | `scope.py` | LEVER SCOPE panel (`ScopeView`, hidden by default): one oscilloscope trace per lever, layers top to bottom, agitation = strength of the effect at that layer, drift = its sign; `plan` (no Qt) picks the columns: active levers ranked by push, effect = current profile `delta` minus the baseline one (push when not measured), then the other traits furthest from neutral with their baseline `delta` (marked AUTO) to fill the panel; nothing read during a reply (`set_busy` only lowers the fps); options in `prefs["scope_*"]` (SETTINGS → STYLE · SYNC DISPLAY, also right-click; `opts_from` / `prefs_from`, old `ui.json["scope"]` read once by `legacy`): look, column size in % (as many as fit, stretched to the width), push in the bands, sign as drift, glow, theme colours; name in the lane beside its band (`lane_x`); only tooltip = the `?` chip top right (`HELP` in plain words, hover or click as in the iris, `evahud.help_html` in EVA mode), background baked (`eva.bake`), traces drawn by numpy into `sync.polyline`; fed by `MainWindow.feed_scope` |
 | `sync.py` | INTENT / APPLIED / MEASURED sync views; `SyncBand(part=…)` draws one of the three sync panels, `SyncGroup` feeds them together; `SyncView.set_theme` per panel (`prefs["sync_theme_info" / "_sine" / "_graph"]`, SETTINGS; old `sync_theme` read as their default): waves in theme colours (`theme_waves`, kept apart by `wave_gap`), SYNC GRAPH ramp (`theme_ramp`) and + / − lines (`theme_signs`), SYNCHRO RATIO trend arrow |
-| `judge.py` | JUDGE panel (OFF / MANUAL / AUTO, view and config) |
+| `judge.py` | JUDGE panel (OFF by default / MANUAL / AUTO, view and config) |
 | `mults.py` | STRENGTH × row: one signed multiplier for every lever (`ScaleSlider`, clickable scale) |
 | `mixview.py` | Mixing modes (labels, tips) and the WHAT THE LEVERS SHARE dialog (lever list, pairs with a verdict and the DECOUPLED/SUM push, words) |
 | `widgets.py` → `WorkspaceChart` | WORKSPACE panel: persistence bars, output line, PUSH strip (applied push per layer as a share of the residual norm, `Session.push_info`; a hovered lever shows its own, `shape` at +1 when not applied), one-line readout on top, click / press-and-slide to cut the levers on layers, right-click presets |
@@ -110,7 +121,7 @@ This file says where things live. It does not explain the logic: read the code f
 | `cardtext.py` | Words, poles and missing words of a lever card, shared by the iris, the lever table and the panel (no Qt) |
 | `docktree.py` | Tree of panels inside a slot: find, place, remove, tidy, names, extents (no Qt) |
 | `imagelist.py` | `ImageList`: image grid of one side of a lever (drag to reorder, pair numbers, lit pair) |
-| `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`, export / import as .json) |
+| `dock.py`, `snap.py` | Panels layout: three rows, two side columns, extra windows (`PanelWindow`: top-level windows of their own, not owned by the main one), floating panels (move, stack, hide, drop on an empty row or column, reset), host-aware PANELS menu, splitter snapping; saved layouts live in `window.py` (`layout_menu`, export / import as .json) |
 | `windows.py` | WINDOWS panel (`WindowsBox`, main window only: `main_only` in the dock defs): one button per extra window slot W2-W4 (lit shown, dim hidden, dashed + empty), click opens / hides / shows, right-click renames; fed by `Dock.slot_state`, acts through `Dock.show_window` / `hide_window` / `name_window` (names and hidden state saved in the dock dump, so in layouts; `is_shown` = seen on screen, `own_shown` = the panel's own state, used for saves and row boxes so a hidden window keeps its panels) |
 | `layoutstore.py` | Saved layouts, one `.json` each in `<working folder>/layouts` (file name = name shown); `MainWindow.layouts` moves the old `ui.json["layouts"]` there once (`layouts_moved`, the ui.json copy is kept for older versions) |
 | `presets.py`, `history.py`, `trace.py`, `assets.py`, `active.py` | Dialogs: presets, history, trace, assets, active levers |
@@ -118,7 +129,9 @@ This file says where things live. It does not explain the logic: read the code f
 | `workfolder.py` | Startup dialog when the working folder cannot be reached |
 | `theme.py`, `eva.py` | Styles, accents (`ACCENTS`, `COOLS`, tinted grounds `GROUNDS`), + / − colours `PLUS` / `MINUS` apart from the chrome (`signs`: the redder of the two is always −), NERV drawing primitives |
 | `frame.py` | Frameless window helpers |
-| `splash.py`, `icon.py`, `qtlog.py` | Splash, drawn icon, Qt error log |
+| `splash.py` | Startup splash: no-activate tool window on the saved geom's screen, saved theme read from `ui.json` (never written), named `STAGES`; repaints from a background import thread, a main-thread import hook and an event filter during `MainWindow(stage=…)` and `show()` |
+| `instance.py` | One Pendulum per working folder: named shared memory holding the PID (gone with the process), native message box + main window brought forward, or "start anyway"; scripts and offscreen runs only warn |
+| `icon.py`, `qtlog.py` | Drawn icon, Qt error log |
 | `shutdown.py` | Shutdown at the end of the list |
 | `sfx.py` | Sound playback front |
 
@@ -171,6 +184,9 @@ This file says where things live. It does not explain the logic: read the code f
 - **Words of a lever**: `reads_as` / `reads_as_minus` stay raw strings (saved, traced, exported). Every lever payload adds `words_plus` / `words_minus` through `Session.shown_words`: [shown, token] pairs read again with their ids, translated by `Session.translate`, cached in `word_cache` until the lever or the model changes.
 - **AIM bases**: `Session.aim_bases` holds what AIM compares its windows to; it is only valid for the same `self.reference` object, which every change of model, lens or traits replaces. An interrupted search (`aim_work`) is resumed only when `aim_where` is the same.
 - **Keys**: `MainWindow.shortcut_key` holds the shortcuts; floating and extra windows forward their unhandled keys to it.
+- **CLI**: never imports Qt; coherence tests off unless `--calibrate` / `--guard` / `--judge` (only `Headless.coh_settings`, never settings.json); no lock with a GUI on the same working folder; `ui.json` never written.
+- **First-launch test defaults**: `config.DEFAULTS["coherence"]` and `persona/coherence.py` `EXTRA_DEFAULTS` (checks off, read mode, 1 question); `with_defaults` gives them to any older folder that lacks a key. The splash falls back to the default accent / style (`splash.apply_theme`): change both together.
+- **Extra windows**: a hidden `PanelWindow` keeps its panels (`own_shown`), its heights (`w.heights`, taken in `hide_window`, put back by `settle_window` once shown) and its stack sizes; from another window's PANELS menu its panels read `parked` (`parked_in`), a click shows that window. `close_window` is the only thing that empties one (REMOVE WINDOW n, RESET, loading a layout). They are not children of the main window: `MainWindow.restyle` walks `dock.windows` itself, and `host_at` asks the real z-order (`frame.front_first`).
 - **Panels**: every panel belongs to `Dock`; hidden state is the widget's own `isHidden()`, never `isVisible()`.
 - **Row widths**: `Dock.fit_mins` scales the minimum widths of a row to the screen (handles included) after every visibility change, else Qt widens the window past the screen.
 - **Row heights**: `MainWindow.row_h` + `apply_rows`; the middle row keeps its height, the two others share the rest.
