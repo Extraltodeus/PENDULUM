@@ -521,21 +521,6 @@ class Dock(QObject):
 		w.raise_()
 		w.activateWindow()
 
-	def covered(self, key):
-		w = self.windows.get(key)
-		if w is None or w.isHidden():
-			return False
-		if w.isMinimized():
-			return True
-		return w.frameGeometry().intersects(self.win.frameGeometry()) and front_first([(key, w), ("main", self.win)]) == "main"
-
-	def toggle_window(self, key):
-		w = self.windows.get(key)
-		if w is None or w.isHidden() or self.covered(key):
-			self.show_window(key)
-		else:
-			self.hide_window(key)
-
 	def settle_window(self, key):
 		w = self.windows.get(key)
 		if w is None or w.isHidden():

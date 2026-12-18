@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QLineEdit, QMenu, QWidg
 from ui import theme
 from ui.widgets import button
 
-TIPS = {"empty": "empty slot: click to open this window\nright-click: rename", "hidden": "hidden: click to show it again, exactly as it was\nright-click: rename", "shown": "shown: click brings it to the front when the main window covers it or when it is minimized,\notherwise hides it with its panels, as they are\nright-click: rename"}
+TIPS = {"empty": "empty slot: click to open this window\nright-click: rename", "hidden": "hidden: click to show it again, exactly as it was\nright-click: rename", "shown": "shown: click to hide it with its panels, as they are (click again to show it, in front)\nright-click: rename"}
 
 
 class WindowsBox(QWidget):
