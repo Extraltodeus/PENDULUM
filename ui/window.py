@@ -130,9 +130,10 @@ def _nvml():
 
 
 class MainWindow(Frameless, QMainWindow):
-	def __init__(self, args):
+	def __init__(self, args, stage=None):
 		super().__init__()
 		self.args = args
+		self._stage = stage or (lambda key: None)
 		self.setWindowTitle("Pendulum")
 		self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
 		self.ui = _load_ui()
@@ -213,10 +214,13 @@ class MainWindow(Frameless, QMainWindow):
 		self.gpu_timer = QTimer(self)
 		self.gpu_timer.timeout.connect(self.poll_gpus)
 		self.gpu_timer.start(1500)
+		self._stage("gpus")
 		self.poll_gpus()
+		self._stage("settings")
 		self.apply_prefs()
 		self.refresh_iris()
 		self.update_hud()
+		self._stage("geometry")
 		self._restore_geometry()
 		QTimer.singleShot(700, lambda: SFX.play("start"))
 
@@ -296,6 +300,7 @@ class MainWindow(Frameless, QMainWindow):
 		for i, s in enumerate((0, 1, 0)):
 			self.hsplit.setStretchFactor(i, s)
 		self.split.addWidget(top)
+		self._stage("top")
 		self.sync_box = QWidget()
 		sb = QHBoxLayout(self.sync_box)
 		sb.setContentsMargins(6, 3, 6, 3)
@@ -617,6 +622,7 @@ class MainWindow(Frameless, QMainWindow):
 		panels.append({"key": "grid", "label": "LENS GRID", "panel": self.grid_panel, "row": "bottom", "stretch": 4, "minw": 260, "menu": "", "float": True, "hidden": True, "size": (1100, 700)})
 		for key, label, part, stretch in SYNC_PANELS:
 			panels.append({"key": key, "label": label, "panel": self.sync_parts[part], "row": "middle", "stretch": stretch, "minw": self.sync_parts[part].minimumWidth(), "menu": "", "cue": True})
+		self._stage("layout")
 		self.dock = Dock(self, [("top", self.hsplit, self.top_box), ("middle", self.msplit, self.sync_box), ("bottom", self.bsplit, self.bottom_box)], panels, on_change=self.on_dock_change, more=self.layout_menu, sizes={"top": [260, -1, 420, 430], "middle": [270, -1, 620], "bottom": [500, 300, 300, 200, 300, 430]}, area=self.split, on_reset=self.rows_reset, cols=[(name, self.col_splits[name], self.col_boxes[name]) for name in ("left", "right")], col_area=self.csplit, blank=self.centralWidget())
 		self.dock.add_grip(self.iris, "iris", self.iris_grip)
 		saved = self.renamed_dock(self.legacy_dock())

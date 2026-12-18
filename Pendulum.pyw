@@ -37,12 +37,17 @@ import config
 
 config.setup_env()
 
+from ui import instance
+
+QUIET = bool(ARGS.quit or ARGS.shot)
+if not config.DATA_DIR_ERROR and not instance.claim(config.DATA_DIR, QUIET):
+	sys.exit(3)
+
 from PySide6.QtCore import QLocale, QTimer
 from PySide6.QtWidgets import QApplication
 
 from engine import crashlog
 from ui import qtlog
-from ui.worker import leave
 
 
 def main():
@@ -65,25 +70,46 @@ def main():
 		if not use_default():
 			sys.exit(1)
 		qtlog.install(os.path.join(config.DATA_DIR, "qt_errors.log"))
-	from ui.splash import loading, preload
-	splash = loading(app)
-	preload(app)
+		if not instance.claim(config.DATA_DIR, QUIET):
+			sys.exit(3)
+	from ui.splash import Loading
+
+	splash = Loading(config.DATA_DIR)
+	splash.open()
+	try:
+		win = start(args, splash)
+	except BaseException:
+		splash.close()
+		raise
+	if args.shot and not args.load:
+		QTimer.singleShot(4000, win._shot)
+	from ui.worker import leave
+
+	leave(app.exec(), win.worker)
+
+
+def start(args, splash):
+	from ui.splash import saved
+
+	splash.preload()
 	from ui import wizard
 
 	if wizard.wanted():
 		splash.hide()
+		splash.stage("wizard")
 		wizard.first_start()
+		if not instance.claim(config.DATA_DIR, QUIET):
+			sys.exit(3)
+		splash.place(saved(config.DATA_DIR))
 		splash.show()
 	crashlog.install(config.DATA_DIR)
 	qtlog.install(os.path.join(config.DATA_DIR, "qt_errors.log"))
+	splash.load_window()
 	from ui.window import MainWindow
 
-	win = MainWindow(args)
-	win.show()
-	splash.finish(win)
-	if args.shot and not args.load:
-		QTimer.singleShot(4000, win._shot)
-	leave(app.exec(), win.worker)
+	win = splash.build(lambda: MainWindow(args, stage=splash.stage))
+	splash.hand_over(win)
+	return win
 
 
 if __name__ == "__main__":
